@@ -850,6 +850,7 @@ export function focusedRoomPanel(context) {
     if (!poolSection) return;
     if (!pool) {
       poolSection.hidden = true;
+      context.policyRead?.(null);
       return;
     }
     poolSection.hidden = false;
@@ -1000,6 +1001,9 @@ export function focusedRoomPanel(context) {
   function renderVisibility(room, manageable) {
     if (!visibilityCurrent || !visibilityForm) return;
     const isPrivate = (pool?.visibility ?? room?.visibility) === "private";
+    context.policyRead?.({
+      manageable, revision: pool.policy_revision, visibility: isPrivate ? "private" : "public",
+    });
     if (visibilitySub) {
       visibilitySub.textContent = isPrivate ? "Currently private (invite-only)" : "Currently public";
     }

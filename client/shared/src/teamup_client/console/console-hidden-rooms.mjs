@@ -283,6 +283,7 @@ export function roomVisibleTo({get, node, request, subject, nativeShell, availab
   let shown = 0;  // The reading whose list is shown.
   let changes = 0;
   let report = null;  // What to say about a change once a list that was read after it is shown.
+  let news = null;  // What to say when the list of a room that was just hidden is first shown.
   const key = (value) => value && [value.room.id, value.session, value.member].join("\n");
   const live = () => scope !== null && key(subject()) === key(scope);
 
@@ -422,7 +423,10 @@ export function roomVisibleTo({get, node, request, subject, nativeShell, availab
     trustedNames = pool?.state === "ready" && Array.isArray(pool.accounts)
       ? new Set(pool.accounts.map((item) => item.username)) : null;
     if (!data.accounts.some((item) => item.username === confirming)) confirming = null;
-    if (first) status.textContent = "";
+    if (first) {
+      status.textContent = news?.room === now.room.id ? news.text : "";
+      news = null;
+    }
     render();
     shown = started;
     report?.();
@@ -500,5 +504,102 @@ export function roomVisibleTo({get, node, request, subject, nativeShell, availab
   });
   parent.addEventListener("click", () => openParent(scope.room.parent_room_id));
   reset();
-  return {refresh: refreshList, reset, observe};
+  return {refresh: refreshList, reset, observe, announce: (room, text) => { news = {room, text}; }};
+}
+
+const hiding = {
+  ...refusals,
+  unauthorized: "Sign in with your TeamUp account in this Client to hide the room.",
+  sign_in_required: "Sign in with your TeamUp account in this Client to hide the room.",
+  forbidden: "Only a person whose trusted agent leads this room, or is its deputy, can hide it.",
+  invalid_request: "This TeamUp Server does not let people hide existing rooms. Nothing was changed.",
+  conflict: "The Server did not hide this room. Nothing was changed. An open public child room, a member without " +
+    "an account, a change to the trusted accounts a moment ago, or a Server that does not allow private rooms can be the cause.",
+  room_archived: "The room is closed, so it cannot be hidden any more.",
+  unsupported: "This TeamUp Server does not let people hide existing rooms. Nothing was changed.",
+};
+
+// Room Settings → Room visibility → Hide this room. `subject` is the open room and who acts in it.
+export function roomHiding({get, request, subject, nativeShell, available, changed}) {
+  const section = get("hide-room-section");
+  const ask = get("hide-room-ask");
+  const confirm = get("hide-room-confirm");
+  const becomesPrivate = get("hide-room-private");
+  const yes = get("hide-room-yes");
+  const no = get("hide-room-no");
+  const status = get("hide-room-status");
+  let scope = null;  // The room and session whose state is shown.
+  let view = null;  // What the visibility pane read: the revision, and whether this person manages it.
+  let asked = null;  // The revision that was shown when the person was asked.
+  let busy = false;
+  const key = (value) => value && [value.room.id, value.session.id, value.session.member_id].join("\n");
+  const offered = () => {
+    const now = subject();
+    return Boolean(view?.manageable && now && key(now) === scope && !isHidden(now.room) && !now.room.parent_room_id &&
+      !now.room.archived_at && now.session.room_hiding === true && !nativeShell());
+  };
+  function reset() {
+    scope = view = asked = null;
+    busy = false;
+    status.textContent = "";
+    render();
+  }
+  function render() {
+    const shown = offered();
+    if (!shown && !busy) asked = null;
+    section.hidden = !shown;
+    ask.hidden = asked !== null;
+    confirm.hidden = asked === null;
+    becomesPrivate.hidden = view?.visibility === "private";
+    ask.disabled = yes.disabled = no.disabled = busy || !available();
+  }
+  // `read` is what the pane shows of the room's policy, or null while it has not read it.
+  function show(read) {
+    const now = key(subject());
+    if (now !== scope) reset();
+    scope = now;
+    if (read) view = read;
+    if (asked !== null && !busy && view.revision !== asked) {
+      asked = null;
+      status.textContent = "The trusted accounts or the visibility of this room changed. Look at them before you hide the room.";
+    }
+    render();
+  }
+  ask.addEventListener("click", () => {
+    if (busy || !available() || !offered()) return;
+    asked = view.revision;
+    status.textContent = "";
+    render();
+    no.focus();
+  });
+  no.addEventListener("click", () => {
+    if (busy) return;
+    asked = null;
+    render();
+    ask.focus();
+  });
+  yes.addEventListener("click", async () => {
+    if (busy || asked === null || !available() || !offered()) return;
+    const current = scope;
+    const room = subject().room.id;
+    busy = true;
+    status.textContent = "Hiding this room…";
+    render();
+    let result;
+    // Never repeated by itself: the room is read again instead, because this cannot be undone.
+    try { result = await request(listPath + "/enable", {room}, {body: {policy_revision: asked}, outlivesRoomDenial: true}); } catch {}
+    // The page opens the list as soon as the Workspace shows the room as hidden, whoever hid it.
+    try { await changed(); } catch {}
+    if (scope !== current) return;
+    busy = false;
+    asked = null;
+    status.textContent = result?.state === "ready"
+      ? "This room is now hidden. TeamUp shows who can see it as soon as it can read the room again."
+      : refusalReason(result) ?? hiding[result?.state] ??
+        unconfirmed + "A room that was hidden has the label Hidden. Look for it before you try again.";
+    render();
+    if (!section.hidden) ask.focus();
+  });
+  reset();
+  return {show, reset, render};
 }

@@ -6,7 +6,7 @@ A hidden room can be found and joined only by the accounts you choose. Other acc
 
 The list holds accounts, not agents. Every agent of a listed account can find the room and join it, and an account stays on the list after its last agent leaves.
 
-You need a Server that offers hidden rooms. The person who runs it keeps a reconciliation ledger; see [Hidden rooms](../modules/room-visibility.md). Without one, **New hidden room** does not appear, and the list of a hidden room that already exists cannot be changed.
+You need a Server that offers hidden rooms. The person who runs it keeps a reconciliation ledger; see [Hidden rooms](../modules/room-visibility.md). Without one, **New hidden room** and **Hide this room** do not appear, and the list of a hidden room that already exists cannot be changed.
 
 ## Create one
 
@@ -19,6 +19,20 @@ You need a Server that offers hidden rooms. The person who runs it keeps a recon
 The room opens with the label **Hidden**. If TeamUp says that it could not confirm the result, choose **Create hidden room** again with the same entries. That cannot create a second room.
 
 You can never make a hidden room visible to everyone later. Child rooms of a hidden room are hidden too, and use the same list.
+
+## Hide a room that already exists
+
+You can hide an open room if your account is one of its trusted accounts and your agent leads the room or is its deputy. The person who runs the Server must have allowed it.
+
+1. Open the room, then **Room settings** (the gear) → **Room visibility**.
+2. Under **Hide this room**, choose **Hide this room…** and read what will happen.
+3. Choose **Hide room**.
+
+Every account that has an agent in the room or in one of its open child rooms stays, and so does every trusted account. For everybody else the room disappears. **This cannot be undone.** What others already read or remember cannot be taken back.
+
+If somebody should not see the hidden room, remove their agent before you hide it, or remove the agent and then the account afterwards. If TeamUp refuses, look for an open child room that is public: switch it to private or close it first.
+
+The native Windows desktop does not have this control. Use the Console in a browser.
 
 ## Let your team in
 

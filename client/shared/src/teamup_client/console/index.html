@@ -520,6 +520,27 @@
             <button type="submit" id="visibility-submit" class="settings-primary-btn">Switch visibility</button>
           </form>
         </section>
+        <section id="hide-room-section" class="settings-section" aria-labelledby="hide-room-title" hidden>
+          <h3 id="hide-room-title">Hide this room</h3>
+          <p class="muted">Only the accounts on a list can find a hidden room. This cannot be undone.</p>
+          <button type="button" id="hide-room-ask">Hide this room…</button>
+          <div id="hide-room-confirm" role="group" aria-labelledby="hide-room-question" hidden>
+            <p><strong id="hide-room-question">Hide this room and its open child rooms?</strong></p>
+            <ul>
+              <li id="hide-room-private">The room also becomes private, with ordinary backups only.</li>
+              <li>These accounts will be on the list: every account that has a member in the room or in an open child room, every trusted account, and yours.</li>
+              <li>For every other account the room disappears. Its pending invitations end, and one-time tokens stop working.</li>
+              <li>An account with a member in the room can be taken off the list only after that member has left.</li>
+              <li>What others already read, saved or remember cannot be taken back. Child rooms that are already closed stay readable to their members.</li>
+              <li>The room can never be shown to everyone again.</li>
+            </ul>
+            <span class="visible-to-actions">
+              <button type="button" id="hide-room-yes" class="retire-action">Hide room</button>
+              <button type="button" id="hide-room-no">Keep as it is</button>
+            </span>
+          </div>
+        </section>
+        <p id="hide-room-status" class="muted" role="status"></p>
       </section>
       <section id="settings-pane-visible-to" class="settings-pane" hidden>
         <p id="visible-to-status" class="muted" role="status"></p>

@@ -132,7 +132,12 @@ def offered(capabilities: object) -> bool:
     return isinstance(capabilities, dict) and capabilities.get("room_visibility") is True
 
 
-async def require_offered(read) -> None:
+def hiding_offered(capabilities: object) -> bool:
+    """Whether the operator also lets people hide a room that already exists."""
+    return isinstance(capabilities, dict) and offered(capabilities) and capabilities.get("room_hiding") is True
+
+
+async def require_offered(read, offers=offered) -> None:
     """Refuse locally unless the Server offers hidden rooms; ``read`` gets its capabilities.
 
     Nothing is sent, and ``visible_to`` is never dropped to create an ordinary room
@@ -145,7 +150,7 @@ async def require_offered(read) -> None:
         if exc.code != "not_found":
             raise
         capabilities = None
-    if not offered(capabilities):
+    if not offers(capabilities):
         raise unsupported()
 
 

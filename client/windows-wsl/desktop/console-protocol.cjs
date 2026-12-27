@@ -41,7 +41,7 @@ const actions = new Set([
   "/api/room-trusted-pool/proposals", "/api/room-trusted-pool/confirm",
   "/api/room-trusted-pool/reject", "/api/room-trusted-pool/update", "/api/room-visibility", "/api/room-recover-leadership",
   "/api/room-revive", "/api/private-retention-approvals",
-  "/api/hidden-rooms", "/api/room-visible-to/grant", "/api/room-visible-to/revoke",
+  "/api/hidden-rooms", "/api/room-visible-to/grant", "/api/room-visible-to/revoke", "/api/room-visible-to/enable",
 ]);
 const requestLimit = 128 * 1024;
 const headers = {

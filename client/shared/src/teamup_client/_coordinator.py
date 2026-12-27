@@ -114,12 +114,22 @@ class Coordinator:
     async def console_change_visible_to(self, room_id: str, username: str, *, revoke: bool) -> dict:
         """The signed-in human lets an account see a hidden room, or no longer."""
         path = f"/account/rooms/{room_id}/visible-to" + ("/revoke" if revoke else "")
+        return await self._hidden_room_post(path, {"username": username}, _hidden_rooms.offered)
+
+    async def console_hide_room(self, room_id: str, policy_revision: int) -> dict:
+        """The signed-in human turns an existing room into a hidden one. It cannot be undone."""
+        return await self._hidden_room_post(
+            f"/account/rooms/{room_id}/visible-to/enable", {"policy_revision": policy_revision},
+            _hidden_rooms.hiding_offered,
+        )
+
+    async def _hidden_room_post(self, path: str, body: dict, offers) -> dict:
         if self.secure_private and self.bindings.account_token:
             await _hidden_rooms.require_offered(partial(
                 self._upstream.request, "GET", "/auth/capabilities",
                 self.bindings.account_token, member_auth=False,
-            ))
-        return await self.console_account_post(path, {"username": username})
+            ), offers)
+        return await self.console_account_post(path, body)
 
     async def verify_console_bindings(self):
         """Populate the first workspace with bindings checked at sign-in."""

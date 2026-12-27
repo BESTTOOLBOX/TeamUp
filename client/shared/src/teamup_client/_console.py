@@ -1754,6 +1754,16 @@ class Handler(BaseHTTPRequestHandler):
             )
             return change(params["room"], body["username"])
 
+        if path == "/api/room-visible-to/enable":
+            params = self._params(query)
+            if set(params) != {"room"} or not is_uuid(params["room"]):
+                raise ValueError
+            body = self._action_body(required=True)
+            if set(body) != {"policy_revision"} or type(body["policy_revision"]) is not int or body["policy_revision"] < 1:
+                raise ValueError
+            self._private()
+            return self._reader.hide_room(params["room"], body["policy_revision"])
+
         if path == "/api/room-invitations/revoke":
             params = self._params(query)
             self._focused_room_scope(params)
