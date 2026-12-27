@@ -161,7 +161,10 @@ def test_no_connection_change_reaches_a_personal_server(socket_dir, data_dir, mo
     ):
         with pytest.raises(ProviderError, match="invalid_request"):
             asyncio.run(step)
-    assert asyncio.run(_connection_move.resume(path))["state"] == "unchanged"
+    # The desktop writes this into its catalog, so the entry must stay a personal one.
+    assert asyncio.run(_connection_move.resume(path)) == {
+        "state": "unchanged", "provider": "personal", "fields": {},
+    }
     assert opened == [] and path.read_bytes() == before
 
     # No way back leads to a personal profile, and none is made from a changed one.
