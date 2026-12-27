@@ -212,6 +212,7 @@ def test_native_id_shapes():
     assert shapes["str"] == {
         "deployment",
         "account",
+        "local_owner",
         "member",
         "retention_approval",
         "room",

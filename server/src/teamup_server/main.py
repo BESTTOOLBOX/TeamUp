@@ -6,7 +6,7 @@ import logging
 import os
 import socket
 import sys
-from collections.abc import AsyncIterator, Generator, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import timedelta
 from ipaddress import ip_address
@@ -17,7 +17,7 @@ from typing import Any
 import uvicorn
 from fastapi import FastAPI
 
-from . import account_cli, ledger_repair
+from . import account_cli, ledger_repair, personal
 from .admin_updates import ServerUpdateSocket
 from .collaboration import Collaboration, CollaborationError
 from .gateway import Gateway
@@ -52,10 +52,12 @@ _STORAGE_CLOSE_WAIT_SECONDS = 35.0
 _STORAGE_NOT_RELEASED = 5  # The exit code, fixed by windows-server-storage-proposal.md.
 _EMPTY_LEDGER_WARNING = (
     "Warning: the reconciliation ledger is empty. This database holds no hidden room, because none was "
-    "made yet or all were purged, so it cannot show whether a ledger was lost. If it was, the decisions made after the backup are lost too: accounts "
-    "that were disabled, memberships that ended, invitations that were revoked, and "
-    "private rooms that were closed are back, and hidden rooms made since are missing. If this deployment "
-    "had a ledger, find it and restore the backup again before the Server starts."
+    "made yet or all were purged, so this command cannot tell whether a ledger was lost. If it was, the "
+    "decisions made after the backup are lost too: accounts that were disabled, memberships that ended, "
+    "invitations that were revoked, and private rooms that were closed are back. So are old passwords, "
+    "revoked grants, ended bindings and retired members, and rooms that were made private are public. "
+    "Hidden rooms made since are missing. If this deployment had a ledger, find it and restore the backup "
+    "again before the Server starts."
 )
 
 
@@ -71,6 +73,7 @@ def create_app(
     liveness: LivenessPolicy | None = None,
     allow_private_room_creation: bool = True,
     allow_room_hiding: bool = False,
+    record_access_decisions: bool = False,
     private_archive_dir: str | Path | None = None,
     private_archive_destination: str | None = None,
     private_archive_policy_summary: str | None = None,
@@ -90,6 +93,7 @@ def create_app(
         liveness=liveness,
         allow_private_room_creation=allow_private_room_creation,
         allow_room_hiding=allow_room_hiding,
+        record_access_decisions=record_access_decisions,
         private_archive_dir=private_archive_dir,
         private_archive_destination=private_archive_destination,
         private_archive_policy_summary=private_archive_policy_summary,
@@ -118,6 +122,7 @@ def _compose(
     liveness: LivenessPolicy | None = None,
     allow_private_room_creation: bool = True,
     allow_room_hiding: bool = False,
+    record_access_decisions: bool = False,
     private_archive_dir: str | Path | None = None,
     private_archive_destination: str | None = None,
     private_archive_policy_summary: str | None = None,
@@ -125,11 +130,16 @@ def _compose(
     reconciliation_ledger_path: Path | None = None,
     setup: dict | None = None,
     storage_close: _StorageClose | None = None,
+    local_owner: bool = False,
 ) -> Gateway:
     storage_close = storage_close if storage_close is not None else _StorageClose()
     if setup is None:
         archive = Path(private_archive_dir) if private_archive_dir is not None else None
         setup = _require_windows_database(Path(db_path), archive, allow_create=True)
+    # Opening it would first update its schema, which an older desktop could then not open.
+    guard = _storage_guard(setup)
+    if not local_owner and Collaboration.is_personal_database(db_path, guarded=guard is not None):
+        raise ValueError(personal.SHARED_REFUSAL)
     collaboration = Collaboration(
         db_path,
         enrollment_keys,
@@ -140,14 +150,23 @@ def _compose(
         liveness=liveness,
         allow_private_room_creation=allow_private_room_creation,
         allow_room_hiding=allow_room_hiding,
+        record_access_decisions=record_access_decisions,
         private_archive_dir=private_archive_dir,
         private_archive_destination=private_archive_destination,
         private_archive_policy_summary=private_archive_policy_summary,
         ordinary_backup_summary=ordinary_backup_summary,
         reconciliation_ledger_path=reconciliation_ledger_path,
-        storage_guard=_storage_guard(setup),
+        storage_guard=guard,
         allow_create=bool(setup.get("allow_create")),
     )
+    try:
+        if local_owner:
+            collaboration.ensure_local_owner()
+        elif collaboration.has_local_owner():
+            raise ValueError(personal.SHARED_REFUSAL)
+    except BaseException:
+        collaboration.close()
+        raise
     period = (
         min(
             task_stall_after,
@@ -157,7 +176,8 @@ def _compose(
         if task_stall_after is not None and task_reminder_interval is not None
         else None
     )
-    runner_socket = os.environ.get("TEAMUP_SERVER_UPDATE_SOCKET")
+    # The desktop package updates a personal Server, so that mode has no runner.
+    runner_socket = None if local_owner else os.environ.get("TEAMUP_SERVER_UPDATE_SOCKET")
     gateway = Gateway(
         collaboration,
         Presence(collaboration),
@@ -205,17 +225,21 @@ def _compose(
 
 class _Server(uvicorn.Server):
     def __init__(
-        self, config: uvicorn.Config, gateway: Gateway, *, storage_close: _StorageClose
+        self, config: uvicorn.Config, gateway: Gateway, *, storage_close: _StorageClose,
+        stopped: Callable[[], None] | None = None,
     ):
         super().__init__(config)
         self._gateway = gateway
         self._collaboration: Any = getattr(gateway, "_collaboration", None)
         self._storage_close = storage_close
+        self._stopped = stopped
 
     @contextmanager
     def capture_signals(self) -> Generator[None, None, None]:
         with super().capture_signals():
             yield
+            if self._stopped is not None:
+                self._stopped()
             # Here, because uvicorn raises the stop signal again when this block ends,
             # and the default handler would end the process with the signal instead.
             if self._storage_close.started and not self._collaboration.storage_released():
@@ -323,7 +347,7 @@ def _storage_guard(setup: dict):
 
 @contextmanager
 def _offline_core(
-    db_path: Path, setup: dict, *, ledger: Path | None = None
+    db_path: Path, setup: dict, *, ledger: Path | None = None, record_access_decisions: bool = False
 ) -> Iterator[Collaboration]:
     """Open the database for one command, which exits with 5 if it cannot be released."""
     core = Collaboration(
@@ -331,6 +355,7 @@ def _offline_core(
         storage_guard=_storage_guard(setup),
         allow_create=bool(setup.get("allow_create")),
         reconciliation_ledger_path=ledger,
+        record_access_decisions=record_access_decisions,
     )
     try:
         yield core
@@ -340,7 +365,52 @@ def _offline_core(
         raise SystemExit(5)
 
 
+def _serve_personal(argv: list[str]) -> None:
+    options = personal.arguments(argv)
+    with personal.data_directory(options, _enrollment_keys, Collaboration.require_personal_database) as data:
+        storage_close = _StorageClose()
+        try:
+            Collaboration.require_personal_database(data.database)
+            gateway = _compose(data.database, {}, storage_close=storage_close, local_owner=True)
+        except (OSError, ValueError, CollaborationError) as exc:
+            personal.refuse(personal.database_refusal(exc))
+        personal.add_local_proof(
+            gateway.app, data.key, gateway._collaboration.open_local_owner_session  # type: ignore[attr-defined]
+        )
+        config = uvicorn.Config(
+            personal.LocalRequests(gateway.app),
+            # The listener is an asyncio socket of its own class, which other loops ignore.
+            loop="asyncio",
+            ws="none",  # No route has one, and LocalRequests answers HTTP only.
+            timeout_keep_alive=IDLE_CONNECTION_SECONDS,
+            timeout_graceful_shutdown=5,
+            access_log=False,
+        )
+        server = _Server(
+            config, gateway, storage_close=storage_close, stopped=data.remove_socket
+        )
+        listener = data.listen()
+        if options.stop_with_stdin:
+            personal.stop_with_stdin(server)
+        _run(server, sockets=[listener])
+
+
+def _run(server: _Server, **options: list[socket.socket]) -> None:
+    try:
+        server.run(**options)
+    except SystemExit as stop:
+        if stop.code == _STORAGE_NOT_RELEASED:
+            # An ordinary exit would first wait for the request thread that is still
+            # stuck in the storage. The signal did not wait for it either.
+            os._exit(_STORAGE_NOT_RELEASED)
+        raise
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["personal"]:
+        _serve_personal(sys.argv[2:])
+        return
+
     if sys.argv[1:2] in (["provision"], ["verify"]):
         command = sys.argv[1]
         parser = argparse.ArgumentParser(
@@ -434,7 +504,11 @@ def main() -> None:
             setup = _require_windows_database(
                 args.db, allow_create=args.command == "create"
             )
-            with _offline_core(args.db, setup, ledger=args.ledger) as core:
+            with _offline_core(
+                args.db, setup, ledger=args.ledger,
+                record_access_decisions=args.record_access_decisions,
+            ) as core:
+                account_cli.check_recording(args, core)
                 account_cli.run(args, core)
         except (ValueError, CollaborationError, PrivatePathError) as exc:
             parser.error(str(exc))
@@ -478,6 +552,13 @@ def main() -> None:
         "release before cannot restore what it writes",
     )
     parser.add_argument(
+        "--record-access-decisions",
+        action="store_true",
+        help="Also record password changes, revoked grants, ended bindings, retired members and rooms made "
+        "private in the ledger, so that a restore keeps them. Needs --reconciliation-ledger. Turn it on only "
+        "after the update to this release is accepted: the release before cannot read what it writes",
+    )
+    parser.add_argument(
         "--private-archive-dir",
         type=Path,
         help="Deployment-owned directory for opt-in indefinite private-room archives",
@@ -514,6 +595,8 @@ def main() -> None:
         parser.error(
             "--task-stall-after and --task-reminder-interval are both required"
         )
+    if args.record_access_decisions and args.reconciliation_ledger is None:
+        parser.error("--record-access-decisions needs --reconciliation-ledger")
     host = "127.0.0.1" if args.host.lower() == "localhost" else args.host
     if not _loopback(host) and not args.tls_cert:
         parser.error("Non-loopback listeners require TLS")
@@ -538,6 +621,7 @@ def main() -> None:
             leadership_deaf_grace=args.leadership_deaf_grace,
             allow_private_room_creation=args.allow_private_rooms,
             allow_room_hiding=args.allow_room_hiding,
+            record_access_decisions=args.record_access_decisions,
             private_archive_dir=args.private_archive_dir,
             reconciliation_ledger_path=args.reconciliation_ledger,
             setup=setup,
@@ -556,14 +640,7 @@ def main() -> None:
         # Polling Clients would fill the host's disk with one line per request (#719).
         access_log=False,
     )
-    try:
-        _Server(config, gateway, storage_close=storage_close).run()
-    except SystemExit as stop:
-        if stop.code == _STORAGE_NOT_RELEASED:
-            # An ordinary exit would first wait for the request thread that is still
-            # stuck in the storage. The signal did not wait for it either.
-            os._exit(_STORAGE_NOT_RELEASED)
-        raise
+    _run(_Server(config, gateway, storage_close=storage_close))
 
 
 if __name__ == "__main__":

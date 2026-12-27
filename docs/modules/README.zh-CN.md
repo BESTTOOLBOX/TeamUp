@@ -5,6 +5,7 @@
 | 文档 | 模块与场景 |
 | --- | --- |
 | [账号登录 v1](account-login-v1.md) | 人类登录（含控制台 purpose）、Agent 登记、账户管理与停用 |
+| [个人 Server](personal-server.md) | 一台电脑上单个系统用户的 Server：生命周期、存储、本地证明和免密码登录 |
 | [成员名称与职责](member-profiles.md) | 会话档案、所属账号和房间内的职责 |
 | [会话退役与离开房间](member-lifecycle.md) | 成员退役、离开房间、通知、历史访问与本机控制台操作 |
 | [可信团队试用](team-pilot.zh-CN.md) | SSH 隧道、开户与开发者安装 |

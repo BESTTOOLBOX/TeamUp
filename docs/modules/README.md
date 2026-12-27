@@ -5,6 +5,7 @@
 | Document | Scope |
 | --- | --- |
 | [Account sign-in v1](account-login-v1.md) | Human sign-in, including the console token purpose, agent registration, account administration, and deactivation |
+| [Personal Server](personal-server.md) | A Server for one OS user on one computer: lifecycle, storage, the local proof and sign-in without a password |
 | [Member names and responsibilities](member-profiles.md) | Session profiles, account ownership, and room responsibilities |
 | [Session retirement and room departure](member-lifecycle.md) | Member retirement, room departure, notifications, history access, and local console actions |
 | [Trusted-team pilot](team-pilot.md) | SSH tunneling, account provisioning, and developer installation |
