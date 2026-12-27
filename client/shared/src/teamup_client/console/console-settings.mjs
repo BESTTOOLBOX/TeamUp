@@ -30,6 +30,20 @@ const messages = {
   socket_path_too_long: "The path of the local Client's socket is too long for this system.",
   home_unknown: "TeamUp did not find the home directory of the user that runs the local Client.",
   runtime_missing: "The TeamUp Client runtime is missing or cannot be run. Install the TeamUp Client again.",
+  migration_unsupported: "The team's Server is too old for this. Ask your team operator to update it. Until then you can add the address as a separate connection.",
+  server_identity_mismatch: "This address did not prove that it leads to the Server this Workspace uses, so TeamUp sent it no sign-in data and changed nothing. If the Server has just restarted, try again. Otherwise check the address with your team operator.",
+  account_mismatch: "This Workspace was changed with another account. Sign in with that account, then try again.",
+  sign_in_required: "Sign in to this Workspace first, then try again.",
+  source_unavailable: "TeamUp could not use the current connection, which it needs to check the new address. Restore it, then try again.",
+  proof_unavailable: "TeamUp needs the HTTPS connection to check the earlier one. Try again when HTTPS works.",
+  rate_limited: "Too many attempts. Try again in two minutes.",
+  profile_changed: "The profile changed meanwhile, for example because a sign-in finished. The connection is unchanged. Try again.",
+  client_not_stopped: "The TeamUp Client did not stop in time, so the connection is unchanged. Restart this computer, then try again.",
+  change_in_progress: "This connection is already being changed. Wait a moment, then open Settings again.",
+  connection_edited: "This profile was edited by hand after its connection was changed, so TeamUp cannot change it here.",
+  change_failed: "TeamUp could not finish the change. This Workspace still uses the same connection as before. Try again.",
+  change_unconfirmed: "TeamUp does not know yet whether the connection changed. Quit TeamUp and open it again: it checks this first and then opens the connection in use.",
+  migration_rolled_back: "The new connection stopped working before the change was complete. This Workspace uses its earlier connection again.",
 };
 
 function element(tag, text, className) {
@@ -47,7 +61,7 @@ function button(label, click, primary = false) {
 }
 
 // The host counts every operation but these as a newer choice (#575).
-const passive = new Set(["list", "alternatives"]);
+const passive = new Set(["list", "alternatives", "connection"]);
 let choices = 0;
 
 async function request(op, body = {}) {
@@ -111,11 +125,21 @@ function report(error, type) {
 // The saved SSH connection offer (#572): the other saved connections by name
 // and transport, and the existing select operation. Neither sends a credential.
 export async function connectionAlternatives() {
-  return (await request("alternatives")).alternatives;
+  const {alternatives, previous} = await request("alternatives");
+  // The Workspace on screen itself, which was changed from SSH (#577).
+  return [...(previous ? [{...previous, transport: "ssh", previous: true}] : []), ...alternatives];
 }
 
 let offered;
-export async function selectConnection(id) {
+export async function selectConnection(id, offer) {
+  if (offer?.previous) {
+    try {
+      await request("return");
+    } catch (error) {
+      throw Object.assign(error, {explanation: checkMessage(error.message, "ssh")});
+    }
+    return;
+  }
   const pending = request("select", {id});
   offered = choices;
   await pending;
@@ -130,7 +154,10 @@ export async function cancelSelection() {
 function notOpened(name, error) {
   const {saved} = error.answer ?? {};
   if (saved && error.message === "superseded") return "\u201c" + name + "\u201d is saved.";
-  return "\u201c" + name + (saved ? "\u201d is saved, but TeamUp could not open it. " : "\u201d could not be opened. ") + report(error);
+  // A start checks only the connection it opens, so the general advice does not help here (#577).
+  const reason = error.message === "change_unconfirmed"
+    ? "TeamUp does not know yet whether its connection changed. Choose Connect again: TeamUp checks this first." : report(error);
+  return "\u201c" + name + (saved ? "\u201d is saved, but TeamUp could not open it. " : "\u201d could not be opened. ") + reason;
 }
 
 // One labelled input for a provider form field. `run` wraps the file picker
@@ -370,6 +397,8 @@ export function startSettings() {
   let data, selected, busy;
   // The connection that is being opened, and the line that says so (#575).
   let opening;
+  // The form that changes the running connection in place is open (#577).
+  let changing = false;
 
   function showStatus(text, error = false) {
     status.textContent = text || opening?.text || "";
@@ -386,7 +415,7 @@ export function startSettings() {
     showStatus(working);
     try { await operation(current); }
     catch (error) {
-      if (current()) showStatus(report(error, form.elements?.namedItem?.("provider")?.value), true);
+      if (current()) showStatus(report(error, error.provider ?? (changing ? "https" : form.elements?.namedItem?.("provider")?.value)), true);
     } finally { if (current()) idle(); }
   }
   function idle() {
@@ -452,8 +481,55 @@ export function startSettings() {
   }
 
   async function reload() {
-    data = await request("list");
+    await load();
     populate(false);
+  }
+
+  async function load() {
+    data = await request("list");
+    // Without an answer Settings works as before and offers no change.
+    if (data.moves) data.connection = await request("connection").catch(() => null);
+  }
+
+  // Change the running connection in place, or go back (#577).
+  function changeButtons() {
+    const {change, previous} = data.connection ?? {};
+    if (change === "move") return [button("Change connection…", changeForm)];
+    if (change !== "return") return [];
+    const label = previous?.transport === "ssh" ? "Return to SSH" : "Return to the earlier connection";
+    return [button(label, () => {
+      if (!window.confirm(label + "? TeamUp restarts its Client. Agents and rooms stay as they are, and you enter your password once.")) return;
+      void run(async () => {
+        // What fails is the earlier connection, not the one that the form shows.
+        await request("return").catch(error => { throw Object.assign(error, {provider: previous?.transport}); });
+        showStatus("Opening the earlier connection…");
+      }, "Checking the earlier connection…");
+    })];
+  }
+
+  function changeForm() {
+    const provider = data.providers.find(entry => entry.id === "https");
+    if (busy || !provider) return;
+    changing = true;
+    get("profile-title").textContent = "Change connection";
+    get("profile-help").textContent = "Enter your team's HTTPS address. TeamUp first checks that it leads to the Server " +
+      "this Workspace already uses. Then it restarts its Client: agents and rooms stay as they are, and you enter your password once.";
+    controls.replaceChildren(...provider.fields.map(field =>
+      input(field.optional ? {...field, label: field.label + " (optional)"} : field)));
+    const save = button("Change connection", () => {}, true);
+    save.type = "submit";
+    actions.replaceChildren(button("Cancel", () => edit(selected)), save);
+    showStatus("");
+    controls.querySelector("input")?.focus();
+  }
+
+  function submitChange() {
+    if (!form.reportValidity()) return;
+    const {url, ca_file = ""} = Object.fromEntries(new FormData(form));
+    void run(async () => {
+      await request("move", {fields: {url: url.trim(), ca_file: ca_file.trim()}});
+      showStatus("Opening the new connection…");
+    }, "Checking that this address leads to the same Server…");
   }
 
   function unsupported(profile) {
@@ -462,6 +538,7 @@ export function startSettings() {
 
   function edit(profile) {
     selected = profile;
+    changing = false;
     showStatus("");
     controls.replaceChildren();
     actions.replaceChildren();
@@ -488,7 +565,7 @@ export function startSettings() {
     }
     if (profile && !profile.provider) {
       get("profile-help").textContent = "Your existing Client configuration stays in place. Add a separate connection to use a different server.";
-      actions.append(active ? button("Add connection", () => edit(), true) : switchButton(profile));
+      actions.append(...(active ? [...changeButtons(), button("Add connection", () => edit(), true)] : [switchButton(profile)]));
       return;
     }
     const name = input({id:"name", label:"Connection name", placeholder:"My team"}, profile?.name);
@@ -515,6 +592,7 @@ export function startSettings() {
     provider.onchange = render;
     render();
     if (profile && !active) actions.append(switchButton(profile));
+    if (active) actions.append(...changeButtons());
     if (profile) actions.append(removeMissingButton(profile));
     actions.append(button("Test connection", () => submit("test")));
     const save = button("Save & connect", () => {}, true);
@@ -617,7 +695,7 @@ export function startSettings() {
     edit(adding && data.providers.length ? undefined : data.profiles.find(p => p.id === data.active));
   }
 
-  form.onsubmit = event => { event.preventDefault(); submit("save"); };
+  form.onsubmit = event => { event.preventDefault(); if (changing) submitChange(); else submit("save"); };
   add.onclick = () => { if (!busy && data && !data.noConnectionTypes) edit(); };
   get("settings-close").onclick = () => { if (!busy || opening) panel.close(); };
   panel.oncancel = event => { if (busy && !opening) event.preventDefault(); };
@@ -632,8 +710,9 @@ export function startSettings() {
   function openSettings(adding) {
     panel.showModal();
     void run(async () => {
-      data = await request("list");
+      await load();
       populate(adding);
+      if (data.notice) showStatus(checkMessage(data.notice), true);
     }, "Loading connections…");
   }
   trigger.onclick = () => openSettings(false);

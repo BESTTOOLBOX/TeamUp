@@ -89,6 +89,7 @@ function createProfileView({config, key, shown, endpoints: endpointsOf, ...page}
   }
 
   async function prepareConsole(connection) {
+    await settings.changeSettled(config);
     // Selecting the profile again opens it like a start of the app.
     unconfirmedUpdate = null;
     let stdout;
@@ -440,6 +441,7 @@ if (!app.requestSingleInstanceLock()) {
       views: {
         prepare: config => views.prepare(config),
         show: config => views.show(config),
+        renew: () => views.renew(),
         ready: () => !preparingUpdate && !passwordWindow,
       },
       // The original profile exists now, published by first run

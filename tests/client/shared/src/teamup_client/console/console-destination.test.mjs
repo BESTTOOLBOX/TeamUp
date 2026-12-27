@@ -476,7 +476,7 @@ function noticeFixture({first = https, alternatives, settings = true, withAction
     // Leaves the next switch unanswered; the function returned refuses it.
     holdSelect() {
       let refuse;
-      const answer = new Promise((_, reject) => { refuse = code => reject(new Error(code)); });
+      const answer = new Promise((_, reject) => { refuse = (code, details) => reject(Object.assign(new Error(code), details)); });
       select = () => answer;
       return refuse;
     },
@@ -897,4 +897,41 @@ test("the offer can be withdrawn while its connection is being opened (#575)", a
   assert.equal(fx.result.textContent, "");
   assert.equal(fx.cancelled.length, 2);
   assert.deepEqual(fx.labels(), [offer, "Open Settings"]);
+});
+
+test("a Workspace that was changed from SSH offers to go back, and says that its agents go too (#577)", async () => {
+  const back = {id: "work", name: "Work", transport: "ssh", previous: true};
+  const alone = noticeFixture({first: outage("connection_failed"), alternatives: [back], settings: false});
+  await alone.settle();
+  assert.deepEqual(alone.labels(), ["Return \u201cWork\u201d to SSH"]);
+  assert.match(alone.note.textContent, /its agents go back to SSH together, and you enter your password once\.$/);
+  assert.doesNotMatch(alone.note.textContent, /Only this window|cannot check/);
+  const refuse = alone.holdSelect();
+  await alone.click("Return \u201cWork\u201d to SSH");
+  assert.deepEqual(alone.selected, ["work"]);
+  refuse("proof_unavailable");
+  await alone.settle();
+  assert.match(alone.result.textContent, /^TeamUp could not switch connections/);
+  const refuseAgain = alone.holdSelect();
+  await alone.click("Return \u201cWork\u201d to SSH");
+  refuseAgain("sign_in_required", {explanation: "Sign in first."});
+  await alone.settle();
+  assert.equal(alone.result.textContent, "Sign in first.");
+
+  const both = noticeFixture({first: outage("connection_failed"), alternatives: [back, OFFICE], settings: false, withCancel: true});
+  await both.settle();
+  assert.equal(both.labels().length, 2);
+  // A switch can be withdrawn. A change that was sent cannot, so nothing offers that (#575).
+  const later = both.holdSelect();
+  await both.click("Return \u201cWork\u201d to SSH");
+  assert.equal(both.labels().includes("Cancel"), false);
+  await both.answer(https);
+  assert.deepEqual(both.cancelled, []);
+  await both.answer(outage("connection_failed"));
+  later("source_unavailable");
+  await both.settle();
+  both.holdSelect();
+  await both.click(both.labels()[1]);
+  assert.equal(both.labels().at(-1), "Cancel");
+  assert.match(both.note.textContent, /go back to SSH together.* Only this window switches to another connection\..*cannot check/);
 });
