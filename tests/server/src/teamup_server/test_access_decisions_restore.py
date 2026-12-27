@@ -939,16 +939,77 @@ def test_a_decision_is_refused_if_the_ledger_cannot_be_written(world, monkeypatc
 
 def test_an_entry_holds_no_secret(world):
     room = world.public_room()
+    secrets = {OLD, NEW, world.lead, world.agent, *world.session.values()}
     world.core.reset_account_password("alice", NEW)
     world.session["alice"] = world.sign_in(world.core, "alice", NEW)
     world.core.revoke_transcript_read("bobby", room)
     world.set_visibility(room, "private")
-    world.bind(world.core, world.session["bobby"], force=True)
+    secrets |= {world.session["alice"], world.bind(world.core, world.session["bobby"], force=True)}
     world.core.retire_member(world.session["bobby"], world.agent_id)
     fields = {"owner_id", "member_id", "room_id", "access", "binding_epoch", "policy_revision", "trusted"}
     assert len(world.entries()) == 5
     for entry in world.entries():
         assert set(entry["payload"]) <= fields
+        values = json.dumps(list(entry["payload"].values()))
+        assert not [secret for secret in secrets if secret in values]
+
+
+def record_every_kind(world):
+    """One decision of every kind, all made after the backup that is returned."""
+    core, alice = world.core, world.session["alice"]
+    opened, closing_room = world.public_room(), private_room(world, "Closing")
+    hidden = core.create_room(
+        world.lead, "Hidden", "R", "P", visibility="private", visible_to=["bobby"],
+    )["room_id"]
+    for room in (closing_room, hidden):
+        core.confirm_board(world.lead, room, core.read_board(world.lead, room)["version"])
+    core.join_room(world.agent, hidden)
+    core.create_account("carol", OLD)
+    invitation = core.invite_to_room(world.lead, closing_room, world.agent_id, "invite")["invitation_id"]
+    core.grant_console_read("bobby")
+    before = len(world.entries())
+    backup = world.backup()
+
+    core.create_room(world.lead, "Later", "R", "P", visibility="private", visible_to=["bobby"])
+    core.enable_room_visible_to(alice, world.public_room("Listed"), 1)
+    with closing(sqlite3.connect(world.db)) as connection:
+        ((membership,),) = connection.execute(
+            "SELECT membership_id FROM room_members WHERE room_id = ? AND member_id = ?",
+            (hidden, world.agent_id),
+        ).fetchall()
+    core.remove_room_member(world.lead, hidden, world.agent_id, membership)
+    core.revoke_room_visibility(alice, hidden, "bobby")
+    core.revoke_room_invitation(world.lead, closing_room, invitation)
+    core.archive_room(world.lead, closing_room)
+    world.set_visibility(opened, "private")
+    core.revoke_console_read("bobby")
+    core.retire_member(world.session["bobby"], world.agent_id)
+    core.disable_account("carol")
+    recorded = {entry["kind"] for entry in world.entries()[before:]}
+    assert recorded == reconciliation_ledger.VALID_DECISION_KINDS
+    return backup
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_replay_never_writes_to_the_ledger(world, monkeypatch, fails):
+    """Also not in a core that keeps the ledger and records, and that records again afterwards."""
+    backup = record_every_kind(world)
+    before = world.ledger.read_bytes()
+    core = world.open(backup)
+    if fails:
+        def fail(*_):
+            raise RuntimeError("the replay fails at its end")
+
+        monkeypatch.setattr("teamup_core.collaboration.rotate_generation", fail)
+        with pytest.raises(RuntimeError):
+            core.reconcile_restored_database(ledger_path=world.ledger, require_ledger=True)
+    else:
+        core.reconcile_restored_database(ledger_path=world.ledger, require_ledger=True)
+    assert world.ledger.read_bytes() == before
+
+    core.reset_account_password("alice", NEW)
+    assert world.ledger.read_bytes().startswith(before)
+    assert world.entries()[-1]["payload"] == {"owner_id": world.owner["alice"], "access": "password"}
 
 
 def test_an_unknown_access_is_refused_and_an_unknown_field_is_not(world, tmp_path):
