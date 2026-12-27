@@ -17,9 +17,10 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing, contextmanager, suppress
+from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from itertools import pairwise
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 
@@ -37,6 +38,7 @@ from tests.scenarios._stack import (
     command,
     new_secret,
     wait_for,
+    wake_prompts,
 )
 
 # Forwards its private socket to the port written in the file beside it, as the packaged
@@ -128,6 +130,9 @@ class Https:
         for one in open_now:
             with suppress(OSError):
                 one.shutdown(socket.SHUT_RDWR)
+
+    def mend(self):
+        self.down = False
 
     def _accept(self):
         with suppress(OSError):
@@ -385,6 +390,11 @@ class Moving(Installation):
         return found
 
 
+def keys_of(ledger):
+    """The keys alone: a table that was empty may fill, but only under a key already known."""
+    return {key for values in ledger.values() for key in values}
+
+
 def answer(process):
     output, errors = process.communicate(timeout=allow(120))
     assert process.returncode == 0, errors
@@ -437,6 +447,113 @@ class Stand:
             one.close()
 
 
+class Traffic:
+    """A room in which an agent posts and is mentioned without a pause.
+
+    The agent repeats a post that failed under the same ``client_message_id``, as the MCP
+    contract asks it to. The peer talks to the Server directly, so its mentions also arrive
+    while the Client does not run.
+    """
+
+    def __init__(self, stand, harness, agent):
+        self.stand, self.harness, self.agent = stand, harness, agent
+        self.posts, self.mentions = [], []
+        self._ending = asyncio.Event()
+
+    async def open(self):
+        desk, agent = self.stand.desk, self.agent
+        self.member = (await agent("register", name="Reviewer", description="Reviews"))["member_id"]
+        self.room = (await agent("create_room", name="Moving room"))["room_id"]
+        board = await agent("get_board", room_id=self.room)
+        await agent("ack_board", room_id=self.room, version=board["version"])
+        await desk.owner("wake", desk.name, self.harness.session_id, f"--room={self.room}")
+        self.api = Api(self.stand.server.url, trust_env=False)
+        self.peer = self.api.enroll(login(self.stand.server, "ada", self.stand.password), "Lead")
+        self.api.join(self.peer, self.room)
+        self.api.read_and_ack_board(self.peer, self.room)
+        return self
+
+    async def _post(self):
+        while not self._ending.is_set():
+            text, key = f"post {len(self.posts):05d}", str(uuid4())
+            await eventually(lambda text=text, key=key: self.agent(
+                "send_message", room_id=self.room, text=text, client_message_id=key,
+            ), seconds=120)
+            self.posts.append(text)
+            await asyncio.sleep(0.3)
+
+    async def _mention(self):
+        while not self._ending.is_set():
+            text = f"mention {len(self.mentions):05d}"
+            await asyncio.to_thread(
+                self.api.send, self.peer, self.room, text, mention=self.member
+            )
+            self.mentions.append(text)
+            await asyncio.sleep(1)
+
+    @asynccontextmanager
+    async def flowing(self):
+        async with asyncio.TaskGroup() as group:
+            group.create_task(self._post())
+            group.create_task(self._mention())
+            try:
+                yield self
+            finally:
+                self._ending.set()
+
+    async def progress(self):
+        """Wait for one more post, and for a mention sent from now on to wake the agent."""
+        posts, mentions = len(self.posts), len(self.mentions)
+        await asyncio.to_thread(
+            wait_for,
+            lambda: len(self.posts) > posts + 1 and len(self.mentions) > mentions + 1
+            and wake_prompts(self.harness, self.mentions[mentions + 1]),
+            None, allow(60), "the agent to work again",
+        )
+
+    async def check(self, stops):
+        """Nothing is lost or stored twice. Returns how many wakes a stop interrupted.
+
+        A Client tries each wake once. One that it was submitting when it stopped is not
+        repeated and stays in ``teamup_notifications`` (mcp-client-v1.md, Wake delivery).
+        Wakes go out one at a time, so each stop can interrupt one at most.
+        """
+        history, after = [], 0
+        while page := self.api.history(self.peer, self.room, after=after):
+            history += [row["text"] for row in page]
+            after = page[-1]["message_id"]
+        for kind, sent in (("post ", self.posts), ("mention ", self.mentions)):
+            assert [text for text in history if text.startswith(kind)] == sent
+
+        notices = await self._notices()
+        deadline = time.monotonic() + allow(60)
+        while any(state in ("waiting", "submitting") for _, state in notices):
+            assert time.monotonic() < deadline, "a mention still waits for its wake"
+            await asyncio.sleep(0.5)
+            notices = await self._notices()
+        assert [text for text, _ in notices] == self.mentions
+        prompts = "\n".join(wake_prompts(self.harness))
+        silent = [(text, state) for text, state in notices if text not in prompts]
+        assert all(state in ("unknown", "failed") for _, state in silent), silent
+        assert len(silent) <= stops, silent
+        return len(silent)
+
+    async def _notices(self):
+        """Every mention the Client holds for the agent, by the agent's own tool."""
+        found, after = [], 0
+        while True:
+            page = (await self.agent("notifications", after=after, limit=50))["notifications"]
+            found += [
+                (row["preview"], row["harness_state"]) for row in page if "kind" not in row
+            ]
+            if len(page) < 50:
+                return found
+            after = page[-1]["event_id"]
+
+    def close(self):
+        self.api.close()
+
+
 def login(server, username, password):
     with closing(Api(server.url, trust_env=False)) as api:
         return api.call(
@@ -461,6 +578,6 @@ async def eventually(call, *, seconds=40):
 
 
 __all__ = [
-    "FORWARD", "Https", "Moving", "Path", "Stand", "answer", "clean_env", "digest",
-    "eventually", "frozen", "kill", "login", "ssl",
+    "FORWARD", "Https", "Moving", "Path", "Stand", "Traffic", "answer", "clean_env", "digest",
+    "eventually", "frozen", "keys_of", "kill", "login", "ssl",
 ]

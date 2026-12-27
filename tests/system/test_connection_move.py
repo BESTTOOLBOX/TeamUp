@@ -22,6 +22,7 @@ from tests.scenarios._connection_move import (
     login,
 )
 from tests.scenarios._scenario_browser import account_cli
+from tests.scenarios._ssh_fixture import SSHFixture
 from tests.scenarios._stack import (
     Api,
     Server,
@@ -88,9 +89,12 @@ def signed_in(stand):
     return stand.desk, stand.desk.config_path.read_bytes()
 
 
-@pytest.mark.parametrize("source", ["ssh", "http"])
+@pytest.mark.parametrize("source", ["ssh", "openssh", "http"])
 def test_a_move_and_the_way_back_keep_every_identity_and_a_running_agent(ws, source):
-    stand = Stand(ws, source=source)
+    if source == "openssh":  # The packaged program over a real OpenSSH server.
+        source, stand = "ssh", Stand(ws, ssh=SSHFixture)
+    else:
+        stand = Stand(ws, source=source)
     desk, https = stand.desk, stand.https
     desk.start().sign_in()
 
