@@ -476,6 +476,42 @@ def test_the_personal_mode_refuses_a_shared_database(data_dir):
     assert not {"owner.key", "server.lock", "server.sock"} & {path.name for path in data_dir.iterdir()}
 
 
+@pytest.mark.parametrize("statements", [
+    ["CREATE TABLE notes (text)", "INSERT INTO notes VALUES ('mine')", "PRAGMA user_version = 3"],
+    ["CREATE TABLE members (id)", "CREATE TABLE rooms (id)", "CREATE TABLE accounts (id)"],
+    ["PRAGMA journal_mode = WAL", "CREATE TABLE notes (text)"],
+    ["PRAGMA user_version = 99"],
+], ids=["rows", "names like ours", "WAL", "a mark only"])
+def test_the_personal_mode_leaves_the_file_of_another_program_unchanged(data_dir, statements):
+    data_dir.mkdir(0o700)
+    database = data_dir / "teamup.db"
+    with closing(sqlite3.connect(database)) as other:
+        for statement in statements:
+            other.execute(statement)
+        other.commit()
+    database.chmod(0o600)
+    before = database.read_bytes()
+    assert before
+    status, message = personal.refused(data_dir)
+    assert status == 2 and "another program" in message and "Traceback" not in message
+    assert database.read_bytes() == before
+    assert not {"owner.key", "server.lock", "server.sock"} & {path.name for path in data_dir.iterdir()}
+
+
+def test_a_database_without_its_owner_is_refused_unchanged(data_dir):
+    with personal.personal_server(data_dir):
+        pass
+    database = data_dir / "teamup.db"
+    with closing(sqlite3.connect(database)) as damage:
+        damage.execute("DELETE FROM accounts")
+        damage.execute("DELETE FROM local_owner")
+        damage.commit()
+    before = older(database)
+    status, message = personal.refused(data_dir)
+    assert status == 2 and "Traceback" not in message
+    assert database.read_bytes() == before
+
+
 def test_the_command_line_cannot_disable_the_local_owner(data_dir):
     with personal.personal_server(data_dir):
         pass
