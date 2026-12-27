@@ -555,6 +555,35 @@ def test_an_older_entry_gives_no_trust_back(world, monkeypatch, hidden):
     assert state(core, room)[0] == "private" and state(core, room)[3] == {world.owner["alice"]}
 
 
+def test_trust_given_after_a_failed_attempt_stays(world, monkeypatch):
+    """The backup is not older than the entry, so it knows better who is trusted."""
+    room = world.public_room()
+    with monkeypatch.context() as patch:
+        patch.setattr(Collaboration, "_note_access_decision", lambda *args: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            world.set_visibility(room, "private")
+    trust(world, room, add=["bobby"])
+    core, _ = world.reconcile(world.backup())
+    assert state(core, room)[0] == "private" and state(core, room)[3] == set(world.owner.values())
+
+
+def test_the_backup_decides_if_nobody_of_the_entry_is_left(world):
+    """Otherwise the room would close at once; the answer names who is trusted instead."""
+    world.core.create_account("carol", OLD)
+    world.owner = {row["username"]: row["owner_id"] for row in world.core.list_accounts()}
+    room = world.public_room()
+    trust(world, room, add=["bobby"])
+    backup = world.backup()
+    trust(world, room, remove=["bobby"])
+    world.set_visibility(room, "private")
+    trust(world, room, add=["carol"])
+    world.core.disable_account("alice")
+    _, checks = world.reconcile(backup)
+    assert checks["private_rooms_to_check"] == [
+        {"room_id": room, "accounts": ["bobby"], "needs_leader": True}
+    ]
+
+
 def test_a_removal_that_only_the_backup_knows_counts(world):
     """A second history: the backup's own log shows a removal, at a lower revision."""
     room = world.public_room()

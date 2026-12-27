@@ -557,7 +557,7 @@ teamup-server accounts --db /path/to/teamup.db --ledger /path/to/reconciliation.
 
     恢复领队后会重新计时 24 小时，该 agent 必须在此期间上线。如果该账号同时以 `password` 出现在 `accounts_to_check` 中，需要先拿到新密码。没有 agent 的账号需要先注册一个。
   - **`needs_leader` 为 `false`：** 仍有受信任的领队或副手拥有会话。它必须在同样的 24 小时内上线；否则请按上述方法恢复领队。
-  - **所有情况：** 请确认列出的账号正确。如果房间在备份之后又改为公开，请再次改为公开。延长保留房间归档的选择不会恢复；该房间按普通备份处理。
+  - **所有情况：** 请确认列出的账号正确。如果条目中的账号已一个不剩，这些账号就来自备份，其中可能有此后已被移除的人。请移除不应受信任的账号。如果房间在备份之后又改为公开，请再次改为公开。延长保留房间归档的选择不会恢复；该房间按普通备份处理。
 
 每个列表只输出一次：再次运行时已没有可终止的权限。更新回滚之后，这些列表保存在 [`reconciliation.json`](server-update-worker.md#rollback-and-the-reconciliation-ledger) 中。
 

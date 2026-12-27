@@ -629,7 +629,7 @@ Use both options if the Server runs with `--record-access-decisions`, and also w
 
     The recovery starts a new period of 24 hours, in which the agent has to come online. An account that is also in `accounts_to_check` with `password` needs its new password first. An account without an agent registers one first.
   - **`needs_leader` is `false`:** a trusted leader or deputy still has a session. It has to come online within the same 24 hours; otherwise recover the leadership as above.
-  - **All of them:** check that the named accounts are the right ones. If the room was made public again after the backup, make it public again. A choice to keep the room's archive for longer is not restored; the room follows the ordinary backups.
+  - **All of them:** check that the named accounts are the right ones. If none of the entry's accounts was left, they come from the backup, and one of them can be somebody who was removed since. Remove an account that should not be trusted. If the room was made public again after the backup, make it public again. A choice to keep the room's archive for longer is not restored; the room follows the ordinary backups.
 
 Each list is printed once: a second run has nothing left to end. After an update that was rolled back, the lists are in [`reconciliation.json`](server-update-worker.md#rollback-and-the-reconciliation-ledger).
 
