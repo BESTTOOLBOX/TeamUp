@@ -12800,6 +12800,27 @@ class Collaboration:
                     connection, row["owner_id"], row["username"], now_dt, now_text, notified_reconcile
                 )
                 cleaned_accounts += 1
+            # A snapshot can already name a leader whose membership row it does not hold:
+            # the replays above only see the rows that are still there. The leadership of
+            # such a room ends here the way a departure of a leader ends it, so that no
+            # restored room goes on naming somebody who is not one of its members.
+            for state in connection.execute(
+                """
+                SELECT l.* FROM room_leadership AS l
+                WHERE l.leader_member_id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM room_members AS rm
+                    WHERE rm.room_id = l.room_id AND rm.member_id = l.leader_member_id
+                )
+                ORDER BY l.room_id
+                """
+            ).fetchall():
+                self._departing_room_leader(
+                    connection, state, notified_reconcile,
+                    reason="left", actor=state["leader_member_id"],
+                )
+                notified_reconcile.update(self._reconcile_room_roles(
+                    connection, state["room_id"], now_us, cause="restore_reconcile"
+                ))
             # Told as it is now that everything is applied. A room that a recorded closure
             # closed took its accounts from that entry, so there is nothing to check in it.
             closed = {str(entry.payload["room_id"]) for entry in entries if entry.kind == "private_room_closed"}
