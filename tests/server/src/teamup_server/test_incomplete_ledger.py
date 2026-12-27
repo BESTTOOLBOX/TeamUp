@@ -1103,7 +1103,8 @@ def test_whatever_was_lost_nobody_keeps_access(world, decision):
     assert {name: item["visibility"] for name, item in named.items()} == {
         "Open": "public", "Private": "private", "Hidden": "private",
     }
-    for item in named.values():
+    for name, item in named.items():  # the visibility alone does not tell a hidden room from a private one
+        assert item["visible_to_enabled"] is (name == "Hidden")
         assert item["accounts"] == ["alice"] and item["needs_leader"] and item["closes_at"]
     assert all(kept(core, room[each]) for each in ("public", "private", "hidden"))
     for each in ("private", "hidden"):  # who is trusted stays inside, everybody else is out

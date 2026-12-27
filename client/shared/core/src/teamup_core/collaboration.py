@@ -13632,7 +13632,7 @@ class Collaboration:
         found = []
         for room in connection.execute(
             """
-            SELECT room_id, name, visibility, archived_at, last_chat_at, c.expires_us
+            SELECT room_id, name, visibility, visible_to_enabled, archived_at, last_chat_at, c.expires_us
             FROM rooms LEFT JOIN child_rooms AS c USING (room_id)
             WHERE archived_at IS NULL OR room_id IN (SELECT value FROM json_each(?)) ORDER BY room_id
             """,
@@ -13642,6 +13642,7 @@ class Collaboration:
             found.append({
                 **self._private_room_to_check(connection, room["room_id"], room["room_id"] not in trust_recorded),
                 "name": room["name"], "visibility": room["visibility"],
+                "visible_to_enabled": bool(room["visible_to_enabled"]),
                 **({"closes_at": _rfc3339(_EPOCH + timedelta(microseconds=closes_us))}
                    if room["archived_at"] is None else {}),
             })
