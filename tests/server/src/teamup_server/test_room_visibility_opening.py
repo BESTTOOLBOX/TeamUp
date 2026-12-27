@@ -441,15 +441,17 @@ def test_hiding_again_lists_who_is_there_and_names_what_it_replaces(world: World
     assert "replaces" not in first["payload"]
     world.ok(family.lead, "POST", f"/v1/rooms/{root}/visible-to", {"username": "erin"})
     world.remove(family.lead, root, family.bob)
+    world.remove(family.lead, family.child, family.carol)
+    # The first hiding, and a removal from the room and from its child.
+    noted = world.rows("SELECT digest, room_id FROM room_visible_to_decisions ORDER BY digest")
+    assert sorted(room_id for _, room_id in noted) == sorted([root, root, family.child])
     assert _open(world, family.human, root).status_code == 200
-    assert _convert(world, family.human, root).json()["visible_to"] == ["alice", "carol", "dave"]
+    assert _convert(world, family.human, root).json()["visible_to"] == ["alice", "dave"]
 
     entries = [json.loads(line) for line in (world.root / "reconciliation.jsonl").read_text("utf-8").splitlines()]
-    noted = sorted(row[0] for row in world.rows("SELECT digest FROM room_visible_to_decisions WHERE room_id = ?", root))
     last = entries[-1]["payload"]
     assert entries[-1]["kind"] == "visible_to_enabled"
-    assert len(last["replaces"]) == 2 and last["replaces"] == sorted(last["replaces"])
-    assert set(last["replaces"]) < set(noted) and len(noted) == 3
+    assert last["replaces"] == [digest for digest, _ in noted]
     for outsider in (family.bob, family.erin):
         assert root not in world.directory_ids(outsider)
         assert _error(world.post(outsider, f"/v1/rooms/{root}/join")) == NOT_FOUND

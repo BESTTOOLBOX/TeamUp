@@ -175,6 +175,20 @@ def test_a_replaced_revoke_does_not_reach_the_second_list(live: Deployment, back
     assert summary["applied_visibility_revocations"] == 0
 
 
+def test_the_first_list_does_not_limit_the_second(live: Deployment) -> None:
+    """erin is trusted in the backup and at the second hiding, and was not at the first."""
+    root = live.room("private")
+    live.trust(root, add=("erin",))
+    backup = live.backup()
+    live.trust(root, remove=("erin",))  # not in the ledger
+    assert live.convert(root) == ["alice"]
+    _open(live, root)
+    live.trust(root, add=("erin",))
+    assert live.convert(root) == ["alice", "erin"]
+    _, database, _ = live.restore(backup)
+    assert names(database, "room_visible_to", root) == {"alice", "erin"}
+
+
 def test_before_a_hidden_room_was_created(live: Deployment) -> None:
     story = Story(live, "created")
     story.revoke_carol()
@@ -531,6 +545,20 @@ def test_a_second_attempt_that_failed_hides_the_open_room(
     live.convert(story.room)
     _, database, _ = live.restore(story.backups["before U"], name="repeated.db")
     assert names(database, "room_visible_to", story.room) == {"alice", "bobby", "dave"}
+
+
+def test_a_failed_second_attempt_does_not_change_the_list_of_a_later_backup(
+    live: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its entry replaces the first hiding, and not the one that the backup holds."""
+    story = Story(live, "converted")
+    story.open()
+    _fail_after_the_entry(live, story.room, monkeypatch)  # its entry does not list erin
+    story.hide_again()
+    story.backup("after H2")
+    _, database, summary = story.restore("after H2")
+    assert names(database, "room_visible_to", story.room) == {"alice", "bobby", "erin"}
+    assert summary["hidden_rooms_to_check"] == []
 
 
 def test_a_trial_that_opened_and_hid_the_room_adds_nobody(live: Deployment) -> None:
