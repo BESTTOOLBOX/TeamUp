@@ -942,7 +942,7 @@ class Gateway:
         )
 
         transport_tickets.register(
-            app, server_id=collaboration.server_identity(), bearer=_bearer,
+            app, server_id=collaboration.server_identity, bearer=_bearer,
             account_owner=collaboration.account_owner, reject_body=_reject_body,
             require_utf8=_require_utf8,
         )

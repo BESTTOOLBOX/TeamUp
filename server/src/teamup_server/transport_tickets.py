@@ -92,7 +92,7 @@ class TransportTickets:
 def register(
     app: FastAPI,
     *,
-    server_id: str,
+    server_id: Callable[[], str],
     bearer: Callable[..., str],
     account_owner: Callable[[str], str],
     reject_body: Callable[[Request], Coroutine],
@@ -103,7 +103,7 @@ def register(
     @app.get(IDENTITY_PATH, dependencies=[Depends(reject_body)])
     def server_identity(response: Response) -> ServerIdentity:
         response.headers["Cache-Control"] = "no-store"
-        return ServerIdentity(server_id=server_id)
+        return ServerIdentity(server_id=server_id())
 
     @app.post(TICKET_PATH, dependencies=[Depends(reject_body)])
     def issue_transport_ticket(
@@ -112,11 +112,11 @@ def register(
         response.headers["Cache-Control"] = "no-store"
         owner_id = account_owner(token)
         return TransportTicket(
-            ticket=tickets.issue(owner_id), server_id=server_id, owner_id=owner_id,
+            ticket=tickets.issue(owner_id), server_id=server_id(), owner_id=owner_id,
             expires_in=TICKET_SECONDS,
         )
 
     @app.post(REDEEM_PATH, dependencies=[Depends(require_utf8)])
     def redeem_transport_ticket(body: TicketRedemption, response: Response) -> RedeemedTicket:
         response.headers["Cache-Control"] = "no-store"
-        return RedeemedTicket(server_id=server_id, owner_id=tickets.redeem(body.ticket))
+        return RedeemedTicket(server_id=server_id(), owner_id=tickets.redeem(body.ticket))
