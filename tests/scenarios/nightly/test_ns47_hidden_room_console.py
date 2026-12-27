@@ -288,6 +288,9 @@ def test_a_hidden_room_is_managed_with_the_keyboard_and_in_a_narrow_window(ws):
                 expect(page.locator("#unhide-room-confirm")).to_contain_text(
                     "New members of this room read messages from when they join, and the current Board and all tasks"
                 )
+                expect(page.locator("#unhide-room-names")).to_have_text(
+                    "Everyone on this Server will see that this room and its open child rooms exist, and their names."
+                )
                 # The child room shows more than its parent, and the question says that it can.
                 expect(page.locator("#unhide-room-children")).to_have_text(
                     "Each child room has its own history setting. It may let people who are invited there read "

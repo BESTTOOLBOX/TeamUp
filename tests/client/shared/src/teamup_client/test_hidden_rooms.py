@@ -1129,6 +1129,32 @@ def test_the_mark_of_an_ended_session_goes_too_when_the_room_was_opened(tmp_path
     asyncio.run(scenario())
 
 
+@ENDINGS
+def test_an_older_answer_does_not_clear_the_newer_mark_of_a_session_that_ended_meanwhile(tmp_path, way):
+    """The room was hidden again: what is stored about it must still go with the account's access."""
+    async def scenario():
+        named = {("GET", "/rooms"): {"rooms": [OPENED]}}
+        async with two_sessions(tmp_path, results={**GONE, **named}) as app:
+            app.notices.remember_room(app.scope, ROOM, "Launch plan")
+
+            class Slow:
+                @staticmethod
+                async def request(verb, path, token=None, **options):
+                    answer = await app.upstream.request(verb, path, token, **options)
+                    if path == "/rooms":
+                        app.client._remember_rooms(app.session, "list_rooms", {"rooms": [HIDDEN]})
+                        end(app, app.session, way)
+                    return answer
+
+            await one_check(app.client, app.second, Slow)
+            assert app.notices.hidden_rooms(app.scope) == {ROOM}
+            app.upstream.results |= {("GET", "/rooms"): {"rooms": []}, **GONE}
+            await one_check(app.client, app.second, app.upstream)
+            assert not app.shown() and naming(app.notices, ROOM) == []
+
+    asyncio.run(scenario())
+
+
 def test_the_answer_to_one_account_leaves_the_marks_of_another(tmp_path):
     async def scenario():
         named = {("GET", "/rooms"): {"rooms": [OPENED]}}

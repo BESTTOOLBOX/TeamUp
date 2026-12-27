@@ -683,6 +683,15 @@ test("the question is true for a child room that shows more than its parent", as
   assert.match(question, /<li id="unhide-room-children">Each child room has its own history setting\. It may let people who are invited there read everything that was written in it, even if this room does not\.<\/li>/);
 });
 
+test("both questions name the open child rooms where they count too", async () => {
+  const html = await readFile(join(consoleDir, "index.html"), "utf8");
+  const said = (id) => new RegExp(`<li id="${id}">([^<]*)</li>`).exec(html)?.[1];
+  assert.equal(said("unhide-room-names"),
+    "Everyone on this Server will see that this room and its open child rooms exist, and their names.");
+  assert.equal(said("hide-room-members"),
+    "An account with a member in the room or in an open child room can be taken off the list only after that member has left.");
+});
+
 test("a room that is hidden again before the page saw it open keeps its control", async (t) => {
   const {c, plan} = await askedToOpen(t);
   c.server.planned["/api/room-visible-to/disable"] = Promise.resolve({state: "ready", policy_revision: 8});

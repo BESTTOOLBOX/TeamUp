@@ -530,7 +530,7 @@
               <li id="hide-room-private">The room also becomes private, with ordinary backups only.</li>
               <li>These accounts will be on the list: every account that has a member in the room or in an open child room, every trusted account, and yours.</li>
               <li>For every other account the room disappears. Its pending invitations end, and one-time tokens stop working.</li>
-              <li>An account with a member in the room can be taken off the list only after that member has left.</li>
+              <li id="hide-room-members">An account with a member in the room or in an open child room can be taken off the list only after that member has left.</li>
               <li>What others already read, saved or remember cannot be taken back. Child rooms that are already closed stay readable to their members.</li>
               <li id="hide-room-again"></li>
             </ul>
@@ -565,7 +565,7 @@
           <div id="unhide-room-confirm" role="group" aria-labelledby="unhide-room-question" hidden>
             <p><strong id="unhide-room-question">Stop hiding this room and its open child rooms?</strong></p>
             <ul>
-              <li>Everyone on this Server will see that the room exists, and its name.</li>
+              <li id="unhide-room-names">Everyone on this Server will see that this room and its open child rooms exist, and their names.</li>
               <li><strong>Whatever was written while it was hidden is no longer secret. Whoever gets in from now on can see it under the room’s normal rules.</strong> <span id="unhide-room-history"></span></li>
               <li id="unhide-room-children">Each child room has its own history setting. It may let people who are invited there read everything that was written in it, even if this room does not.</li>
               <li>The list ends. Accounts on it without an agent inside need an invitation, and so do accounts that were removed.</li>
