@@ -354,6 +354,9 @@ def room_requests(ids: dict[str, str]) -> dict[str, list[tuple[str, dict | None]
         "POST /v1/account/rooms/{room_id}/visible-to/enable": [
             ("", {"policy_revision": 1}), ("", {"policy_revision": 99}),
         ],
+        "POST /v1/account/rooms/{room_id}/visible-to/disable": [
+            ("", {"policy_revision": 1}), ("", {"policy_revision": 99}),
+        ],
         "POST /v1/account/rooms/{room_id}/visible-to/revoke": [("", {"username": "alice"})],
         "POST /v1/rooms/{room_id}/archive": [("", None)],
         "POST /v1/rooms/{room_id}/board": [("", {"version": 1, "rules": "r", "protocol": "p"})],
