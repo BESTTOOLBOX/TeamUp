@@ -379,7 +379,7 @@ def test_a_complete_change_of_the_trusted_accounts_does_not_close_the_restored_r
     assert rows(database, closed) == [(0,)]
 
 
-def _bobby_takes_over(live: Deployment, room_id: str) -> None:
+def _bobby_takes_over(live: Deployment, room_id: str) -> dict[str, str]:
     """bobby is new since the snapshot, takes alice's trust, removes her and hides the room."""
     bob = live.enroll("bobby", "Bob")
     live.invite(room_id, bob)
@@ -395,6 +395,7 @@ def _bobby_takes_over(live: Deployment, room_id: str) -> None:
     assert live.svc.enable_room_visible_to(live.sessions["bobby"], room_id, live.revision(room_id))[
         "visible_to"] == ["bobby"]
     assert live.entries()[-1]["payload"]["rooms"][0]["fenced"] == [live.owners["alice"]]
+    return bob
 
 
 def test_a_removed_owner_does_not_come_back_beside_another_trusted_account(live: Deployment) -> None:
@@ -426,6 +427,145 @@ def test_a_removed_owner_who_is_the_only_one_left_is_kept_and_named(live: Deploy
     # Said once: the next restore of this database finds the decision applied.
     _, _, again = live.restore(database, name="again.db")
     assert (again["hidden_rooms_to_check"], again["trust_to_check"]) == ([], [])
+
+
+def test_a_removed_owner_is_kept_if_the_other_account_was_disabled_later(live: Deployment) -> None:
+    """The choice looks at the whole ledger: dave cannot keep the room, so alice does."""
+    root = live.room("private")
+    live.trust(root, add=("dave",))
+    backup = live.backup()
+    _bobby_takes_over(live, root)
+    live.svc.disable_account("dave")
+
+    svc, database, summary = live.restore(backup)
+
+    assert names(database, "room_trusted_pool", root) == names(database, "room_visible_to", root) == {"alice"}
+    assert summary["trust_to_check"] == [{"room_id": root, "accounts": ["alice"]}]
+    svc.sweep_private_rooms()
+    assert rows(database, "SELECT archived_at FROM rooms WHERE room_id = ?", root) == [(None,)]
+
+
+def test_an_account_that_was_revoked_later_does_not_keep_the_room(live: Deployment) -> None:
+    root = live.room("private")
+    live.trust(root, add=("dave",))
+    backup = live.backup()
+    _bobby_takes_over(live, root)
+    live.svc.grant_room_visibility_as_account(live.sessions["bobby"], root, "dave")
+    live.svc.revoke_room_visibility(live.sessions["bobby"], root, "dave")
+
+    _, database, summary = live.restore(backup)
+
+    assert names(database, "room_trusted_pool", root) == names(database, "room_visible_to", root) == {"alice"}
+    assert summary["trust_to_check"] == [{"room_id": root, "accounts": ["alice"]}]
+
+
+def test_a_room_that_loses_every_trusted_account_is_reported_as_such(live: Deployment) -> None:
+    root = live.room("private")
+    backup = live.backup()
+    _bobby_takes_over(live, root)
+    live.svc.disable_account("alice")
+
+    _, database, summary = live.restore(backup)
+
+    assert names(database, "room_trusted_pool", root) == names(database, "room_visible_to", root) == set()
+    assert summary["trust_to_check"] == [{"room_id": root, "accounts": []}]
+
+
+def test_trust_moves_on_from_an_account_that_was_disabled_after_the_conversion(live: Deployment) -> None:
+    """dave is the only one whom both sides trust, but carol was trusted beside him."""
+    root = live.room("private")
+    carol = live.enroll("carol", "Carol")
+    live.invite(root, carol)
+    live.join(carol, root)
+    live.trust(root, add=("dave",))
+    backup = live.backup()
+    live.trust(root, add=("carol",))
+    live.deputy(root, carol)
+    live.svc.update_trusted_pool_directly(
+        live.sessions["carol"], root, live.revision(root), [], [live.owners["alice"]]
+    )
+    live.svc.recover_room_leadership(live.sessions["carol"], root, carol["member_id"])
+    live.svc.enable_room_visible_to(live.sessions["carol"], root, live.revision(root))
+    live.svc.disable_account("dave")
+
+    _, database, summary = live.restore(backup)
+
+    assert names(database, "room_trusted_pool", root) == {"carol"}
+    assert (summary["hidden_rooms_to_check"], summary["trust_to_check"]) == ([root], [])
+
+
+def test_an_account_removed_after_the_conversion_stays_out_beside_others(live: Deployment) -> None:
+    root = live.room("private")
+    dave = live.enroll("dave", "Dave")
+    live.trust(root, add=("dave", "erin"))
+    live.invite(root, dave)
+    live.join(dave, root)
+    backup = live.backup()
+    bob = live.enroll("bobby", "Bob")
+    live.invite(root, bob)
+    live.join(bob, root)
+    live.trust(root, add=("bobby",))
+    live.deputy(root, bob)
+    live.svc.update_trusted_pool_directly(
+        live.sessions["bobby"], root, live.revision(root), [],
+        [live.owners[name] for name in ("alice", "dave", "erin")],
+    )
+    live.svc.recover_room_leadership(live.sessions["bobby"], root, bob["member_id"])
+    live.svc.enable_room_visible_to(live.sessions["bobby"], root, live.revision(root))
+    live.remove(root, dave, by=bob)
+
+    svc, database, summary = live.restore(backup)
+
+    assert names(database, "room_trusted_pool", root) == {"alice", "erin"}
+    assert summary["trust_to_check"] == [{"room_id": root, "accounts": ["alice", "erin"]}]
+    # He was inside when the room was hidden, so he may find it, but the fence keeps him out.
+    assert "dave" in names(database, "room_visible_to", root)
+    assert (root, "dave") in fences(database)
+    assert dave["member_id"] not in inside(database, root)
+    assert code(lambda: svc.join_room(dave["token"], root)) == "forbidden"
+
+
+def test_a_room_that_was_closed_after_the_conversion_needs_no_check(live: Deployment) -> None:
+    root = live.room("private")
+    backup = live.backup()
+    bob = _bobby_takes_over(live, root)
+    live.svc.archive_room(bob["token"], root)
+
+    _, database, summary = live.restore(backup)
+
+    assert rows(database, "SELECT archived_at IS NOT NULL FROM rooms WHERE room_id = ?", root) == [(1,)]
+    assert (summary["hidden_rooms_to_check"], summary["trust_to_check"]) == ([], [])
+
+
+def test_the_operator_steps_hand_a_restored_room_over(live: Deployment) -> None:
+    """Exactly the steps of server-backup.md, in their order."""
+    root = live.room("private")
+    backup = live.backup()
+    _bobby_takes_over(live, root)
+    svc, database, _ = live.restore(backup)
+    revision = lambda: rows(database, "SELECT policy_revision FROM rooms WHERE room_id = ?", root)[0][0]
+    membership = lambda member: rows(
+        database, "SELECT membership_id FROM room_members WHERE room_id = ? AND member_id = ?", root, member)[0][0]
+    ready = lambda token: svc.confirm_board(token, root, svc.read_board(token, root)["version"])
+    alice, bobby = live.sessions["alice"], live.sessions["bobby"]
+    svc.join_room(live.lead["token"], root)
+    ready(live.lead["token"])
+    svc.update_trusted_pool_directly(alice, root, revision(), [live.owners["bobby"]], [])
+    token = token_urlsafe(32)
+    bob = svc.enroll(bobby, harness_instance_id="new", session_key="new", member_token=token, name="B", description="b")
+    svc.join_room(token, root)
+    ready(token)
+    epoch = rows(database, "SELECT leadership_epoch FROM room_leadership WHERE room_id = ?", root)[0][0]
+    svc.appoint_room_deputy(live.lead["token"], root, epoch, bob["member_id"], membership(bob["member_id"]))
+    svc.update_trusted_pool_directly(bobby, root, revision(), [], [live.owners["alice"]])
+    svc.recover_room_leadership(bobby, root, bob["member_id"])
+    svc.remove_room_member(token, root, live.lead["member_id"], membership(live.lead["member_id"]))
+
+    assert names(database, "room_trusted_pool", root) == {"bobby"}
+    assert inside(database, root) == {bob["member_id"]}
+    with pytest.raises(CollaborationError) as refused:
+        svc.revoke_room_visibility(bobby, root, "alice")
+    assert (refused.value.code, refused.value.reason) == ("conflict", "creator")
 
 
 def test_a_child_whose_trust_changed_completely_goes_to_the_trusted_accounts_of_the_root(

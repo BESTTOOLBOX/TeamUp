@@ -542,7 +542,17 @@ teamup-server accounts --db /path/to/teamup.db --ledger /path/to/reconciliation.
   "trust_to_check": [{"room_id": "<room ID>", "accounts": ["alice"]}]
   ```
 
-  **请先查看 `trust_to_check`，再让任何人使用 Server。** 它列出在快照之后受信账号全部更换的房间，以及现在仅凭备份而受信的账号。**其中可能有人在房间隐藏之前已被移出。** 该账号会重新能够阅读和管理这个隐藏房间。请询问该房间的人应由谁管理。如果账号正确，则无需操作。如果不正确，可由列出的账号在 **Trusted accounts** 中添加正确的账号，再由后者在那里移除它、移除它的成员，并把它移出名单。如果列出的账号绝不能再看到该房间，请不要启用这个恢复后的数据库，而应恢复更新的备份，即受信账号更换之后的备份。
+  **请先查看 `trust_to_check`，再让任何人使用 Server。** 它列出在快照之后受信账号全部更换的房间，以及现在仅凭备份而受信的账号。**其中可能有人在房间隐藏之前或之后已被移出。** 该账号会重新能够阅读和管理这个隐藏房间。请询问该房间的人应由谁管理。如果账号正确，则无需操作。
+
+  如果列出的账号绝不能再看到该房间，或者 `accounts` 为空，请不要启用这个恢复后的数据库，而应恢复更新的备份，即受信账号更换之后的备份。`accounts` 为空表示已没有任何受信账号，该房间会关闭。
+
+  如果列出的账号可以看到该房间，但不应再管理它，则必须由它自己移交：
+
+  1. 如果列出的账号没有 agent 在房间里，先让它的一个 agent 加入。
+  2. 列出的账号在 **Trusted accounts** 中添加正确的账号。
+  3. 正确账号的一个 agent 加入房间，由列出账号的负责人任命它为副手。
+  4. 正确的账号在 **Trusted accounts** 中移除列出的账号，恢复负责人身份，并把列出账号的 agent 移出房间。
+  5. 正确的账号把列出的账号移出可以看到该房间的名单。**创建该房间的账号无法移出名单。** 它会留在名单上，仍然能找到该房间。
 
   请让该房间的一位受信任的人打开房间设置，查看受信账号和可以看到该房间的账号，并补上缺少的账号。如果 Server 恰好在有人隐藏房间的那一刻停止，这里也可能列出恢复之前仍然开放的房间；它现在已经隐藏。[具体规则](room-visibility.md#a-room-that-was-hidden-after-the-backup)见契约。
 - **替换账本文件会被拒绝。** 数据库按账本条目的摘要记录每个隐藏房间的创建，以及它已经应用的每一次撤销和重新加入限制，只有在所属房间被清除时才会删除对应的记录。如果数据库里有这样的记录而账本文件里没有对应条目，Server 不会启动，`reconcile-restore` 也会拒绝这份账本并且不做任何改动。两者都会报告：`Reconciliation blocked: this database holds hidden-room decisions (visible_to) that the reconciliation ledger does not contain. The ledger file was replaced or cut back. Use this deployment's original ledger file. A Server started without --reconciliation-ledger keeps hidden rooms readable and closed to changes.` 不要用新的、空的或被截短的账本文件启动持有隐藏房间的 Server；请把原来的文件放回去。

@@ -95,7 +95,7 @@ Change the option of the service only between updates.
 
 - `members_to_check`: each entry names a room and a member that the replay removed although the member had joined again. Look at each one, and invite again those who belong there. The [backup contract](server-backup.md#reconcile-surviving-decisions-before-promotion-316) says when this happens.
 - `hidden_rooms_to_check`: rooms that the replay made hidden, because they were hidden after the backup. A person who is trusted there adds the accounts that are missing. The [operator guide](server-backup.md#hidden-rooms-need-the-ledger-795) explains it.
-- `trust_to_check`: hidden rooms that are managed only by accounts from the backup, with their usernames. One of them can be somebody who was removed since. Check them before the others; the [operator guide](server-backup.md#hidden-rooms-need-the-ledger-795) says what to do.
+- `trust_to_check`: hidden rooms that are managed only by accounts from the backup, with their usernames. One of them can be somebody who was removed since. An empty list means that nobody trusted is left and the room closes. Check these rooms before the others; the [operator guide](server-backup.md#hidden-rooms-need-the-ledger-795) says what to do.
 - Another `*_to_check` field: read the backup contract of the release that wrote it.
 - `earlier_result_lost: true`: a replay in a used database was stopped before its result was kept, so the lists can be incomplete. Check the members of every room.
 

@@ -10143,11 +10143,12 @@ class Collaboration:
 
     def _replay_conversion(
         self, connection: sqlite3.Connection, entries: list[LedgerEntry], now_us: int, now_text: str,
-        notified: set[str],
-    ) -> list[dict] | None:
+        notified: set[str], removed_later: Callable[[str, str], set[str]],
+    ) -> list[str] | None:
         """Hide a room that is still open in a restored snapshot; None if there is none.
 
-        Returns the rooms of the family whose trust no entry confirms, with those accounts.
+        Returns the rooms of the family whose trust no entry confirms. ``removed_later`` gives
+        the accounts that the ledger's decisions of one kind remove from a room.
 
         ``entries`` are its conversions, more than one if the first did not commit. All of
         them have to list an account. An entry may come from a conversion that never
@@ -10175,28 +10176,28 @@ class Collaboration:
             (*family, *family),
         )}.intersection(*(entry.payload["owner_ids"] for entry in entries))
         pools: dict[str, set[str]] = {}
-        unconfirmed: list[dict] = []
+        unconfirmed: list[str] = []
+        # The replay takes these out of the family anyway, so they cannot keep a room.
+        gone = removed_later("account_disabled", "") | removed_later("visible_to_revoked", room_id)
         for family_room in sorted(family, key=lambda each: each != room_id):  # the root first
             before = set(self._trusted_owners(connection, family_room))
             chosen = set.intersection(*(
                 set(rooms.get(family_room, rooms[room_id])["trusted"]) for rooms in recorded
-            ))
+            )) - gone
             # If the pool changed completely, it goes to whom the snapshot has inside. Without
             # anybody of them a child goes to whom the root trusts. Only the root keeps the
             # snapshot's own trust, so that somebody can act.
             pools[family_room] = before & chosen or chosen & listed
             if not pools[family_room]:
                 fallback = pools.get(room_id, before) if family_room != room_id else before
+                fallback = fallback - gone
                 removed = {owner for rooms in recorded for owner in rooms.get(family_room, {}).get("fenced", ())}
+                for fenced_room in (room_id, family_room):
+                    removed |= removed_later("visible_to_fenced", fenced_room)
                 # Whoever was removed comes back only if nobody else is left: a fence does not
                 # bind a trusted account, and a room that trusts nobody closes and is purged.
                 pools[family_room] = fallback - removed or fallback
-                unconfirmed.append({"room_id": family_room, "accounts": [
-                    row["username"] for row in connection.execute(
-                        "SELECT username FROM accounts WHERE owner_id IN (SELECT value FROM json_each(?)) ORDER BY username",
-                        (json.dumps(sorted(pools[family_room])),),
-                    )
-                ]})
+                unconfirmed.append(family_room)
         for family_room, trusted in pools.items():
             listed |= trusted
             connection.execute(
@@ -12479,6 +12480,7 @@ class Collaboration:
         applied_visibility_revocations = 0
         applied_visibility_fences = 0
         hidden_rooms_to_check: list[str] = []
+        unconfirmed_trust: list[str] = []
         trust_to_check: list[dict] = []
         applied_closures = 0
         applied_account_disables = 0
@@ -12533,6 +12535,16 @@ class Collaboration:
             for entry in entries:
                 if entry.kind == "visible_to_enabled" and not self._decision_in_snapshot(connection, entry):
                     conversions.setdefault(str(entry.payload["room_id"]), []).append(entry)
+            removals: dict[tuple[str, str], set[str]] = {("account_disabled", ""): {
+                row["owner_id"] for row in connection.execute(
+                    "SELECT owner_id FROM accounts WHERE disabled = 1 UNION SELECT owner_id FROM revoked_accounts"
+                )
+            }}
+            for entry in entries:
+                if entry.kind in ("account_disabled", "visible_to_revoked", "visible_to_fenced"):
+                    removals.setdefault((entry.kind, str(entry.payload.get("room_id", ""))), set()).add(
+                        str(entry.payload["owner_id"])
+                    )
             for entry in entries:
                 payload = entry.payload
                 if entry.kind == "private_room_closed":
@@ -12617,11 +12629,12 @@ class Collaboration:
                     self._note_visibility_decision(connection, rid, entry)
                     undecided = conversions.pop(rid, None)
                     unconfirmed = self._replay_conversion(
-                        connection, undecided, now_us, now_text, notified_reconcile
+                        connection, undecided, now_us, now_text, notified_reconcile,
+                        lambda kind, room: removals.get((kind, room), set()),
                     ) if undecided else None
                     if unconfirmed is not None:
                         hidden_rooms_to_check.append(rid)
-                        trust_to_check += unconfirmed
+                        unconfirmed_trust += unconfirmed
                 elif entry.kind == "visible_to_fenced":
                     rid = str(payload["room_id"])
                     oid = str(payload["owner_id"])
@@ -12753,6 +12766,17 @@ class Collaboration:
                     connection, row["owner_id"], row["username"], now_dt, now_text, notified_reconcile
                 )
                 cleaned_accounts += 1
+            # Told as it is now that everything is applied. A room that a recorded closure
+            # closed took its accounts from that entry, so there is nothing to check in it.
+            closed = {str(entry.payload["room_id"]) for entry in entries if entry.kind == "private_room_closed"}
+            hidden_rooms_to_check = [rid for rid in hidden_rooms_to_check if rid not in closed]
+            trust_to_check = [
+                {"room_id": rid, "accounts": [row["username"] for row in connection.execute(
+                    "SELECT username FROM room_trusted_pool JOIN accounts USING (owner_id) "
+                    "WHERE room_id = ? ORDER BY username", (rid,),
+                )]}
+                for rid in unconfirmed_trust if rid not in closed
+            ]
             rotate_generation(connection, self._new_id)
             connection.execute("DELETE FROM room_command_receipts")
             reconciled_seq = entries[-1].seq if entries else 0
