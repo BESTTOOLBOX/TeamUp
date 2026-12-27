@@ -114,6 +114,38 @@ def test_a_busy_database_is_not_taken_for_a_shared_one(
     assert Collaboration.is_personal_database(path) is True
 
 
+def test_a_shared_server_starts_while_a_backup_reads_its_database(tmp_path):
+    path = tmp_path / "team.sqlite3"
+    with live_server(path):
+        pass
+    with closing(sqlite3.connect(path, isolation_level=None)) as backup:
+        backup.execute("BEGIN")
+        backup.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        with live_server(path) as (http, _):
+            assert http.get("/v1/version").status_code == 200
+        backup.execute("COMMIT")
+
+
+@pytest.mark.parametrize("keep_shm", [True, False])
+def test_a_shared_server_starts_again_after_a_kill(tmp_path, keep_shm):
+    path = tmp_path / "team.sqlite3"
+    wal, shm = (tmp_path / f"team.sqlite3{end}" for end in ("-wal", "-shm"))
+    with live_server(path) as (_, process):
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute("CREATE TABLE kept (x)")
+            writer.execute("INSERT INTO kept VALUES ('committed')")
+            writer.commit()
+        process.kill()
+        process.wait()
+    assert wal.stat().st_size  # What was committed is still in there.
+    if not keep_shm:
+        shm.unlink()
+    with live_server(path) as (http, _):
+        assert http.get("/v1/version").status_code == 200
+    with closing(sqlite3.connect(path)) as database:
+        assert database.execute("SELECT x FROM kept").fetchall() == [("committed",)]
+
+
 def test_a_room_alone_keeps_a_database_shared(tmp_path):
     with closing(sqlite3.connect(tmp_path / "team.sqlite3")) as database:
         database.row_factory = sqlite3.Row
