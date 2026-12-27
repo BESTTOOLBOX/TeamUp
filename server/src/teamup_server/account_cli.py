@@ -109,6 +109,12 @@ def _read_password(username: str) -> str:
     return password
 
 
+_LOCAL_OWNER = (
+    "This is the local owner of a personal Server. It has no password and stays enabled, "
+    "because nobody could sign in afterwards."
+)
+
+
 def run(args: argparse.Namespace, collaboration: Collaboration) -> None:
     try:
         if args.command == "list":
@@ -152,6 +158,8 @@ def run(args: argparse.Namespace, collaboration: Collaboration) -> None:
                     f"The ledger could not be written ({exc.strerror}). The command changed nothing."
                 ) from None
     except CollaborationError as exc:
+        if exc.reason == "local_owner":
+            raise ValueError(_LOCAL_OWNER) from None
         raise ValueError(_failure_message(args.command, exc.code)) from None
     print(f"{args.command} succeeded for {args.username}")
     if args.command == "disable" and args.ledger is None:
