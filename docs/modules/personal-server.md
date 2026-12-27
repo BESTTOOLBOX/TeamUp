@@ -39,11 +39,12 @@ With `--stop-with-stdin` the Server stops in the ordinary way when its standard 
 The Server starts in this order. The first step that fails ends the start.
 
 1. Refuse native Windows, a set enrollment key, and a path that is not absolute.
-2. Create the data directory, and every missing directory above it, with mode `0700`. Resolve the path. Refuse it unless it is a directory of this OS user that gives no access to the group or others, and unless every directory above it belongs to this user or root and cannot be written by the group or others (a sticky directory such as `/tmp` is accepted). Refuse a path whose socket would be too long for the system.
-3. Take the lock. If another process holds it, exit with status 3 and change nothing. So two starts at once give one Server.
-4. Read the key, or create it. See [The key](#the-key).
-5. Open the database and make sure that it is a personal one. See [Local owner](#local-owner).
-6. Remove a socket that an ended Server left, bind a new one with mode `0600`, and serve.
+2. Create the data directory, and every missing directory above it, with mode `0700`. Resolve the path. Refuse it unless it is a directory of this OS user that gives no access to the group or others, and unless every directory above it belongs to this user or root and cannot be written by the group or others (a sticky directory such as `/tmp` is accepted). The refusal names the directory above and the command that closes it. Refuse a path whose socket would be too long for the system.
+3. Look at `teamup.db` without writing. If it is a shared Server's database, refuse it before a lock or key file is created beside it.
+4. Take the lock. If another process holds it, exit with status 3 and change nothing. So two starts at once give one Server.
+5. Read the key, or create it. See [The key](#the-key).
+6. Look at the database again, now under the lock, then open it and make sure that it is a personal one. See [Local owner](#local-owner).
+7. Remove a socket that an ended Server left, bind a new one with mode `0600`, and serve.
 
 | Exit status | Meaning |
 | --- | --- |
@@ -52,7 +53,7 @@ The Server starts in this order. The first step that fails ends the start.
 | 3 | Another personal Server holds this data directory |
 | 5 | The storage was not released, as for [every Server](server-backup.md#windows-host-492) |
 
-A stop closes the listener, ends the event streams, closes the storage and removes the socket. After a crash the lock is free, because the operating system releases it, and step 6 removes the old socket. Committed data is kept as for any Server.
+A stop closes the listener, ends the event streams, closes the storage and removes the socket. After a crash the lock is free, because the operating system releases it, and step 7 removes the old socket. Committed data is kept as for any Server.
 
 ## Storage
 
@@ -65,7 +66,7 @@ The data directory holds everything that belongs to the personal Server:
 | `server.sock` | The only listener | `0600` |
 | `server.lock` | The lock that a running Server holds. Its presence says nothing | `0600` |
 
-The desktop uses `~/.local/share/teamup/personal`. Deleting the directory deletes the personal Server with its rooms and history.
+The desktop uses `~/.teamup/personal`. Both directories are created with mode `0700`, so only the home directory itself must be closed to others for writing. A path below `~/.local` would fail step 2 on Linux systems where `umask 002` makes `~/.local` writable by the group. Deleting the directory deletes the personal Server with its rooms and history.
 
 ### The key
 
@@ -87,7 +88,7 @@ The account has three differences:
 - **It cannot be disabled.** The command line answers `conflict` and says why. Nobody could sign in afterwards. The [Admin Console's account operations](admin-console.md) answer 403 `forbidden`, as for every operator account.
 - **Operator rights on this Server only.** It holds `console_read`, account administration, `maintenance_read` and `logs_read`. Every start of the Server restores a grant that the command line revoked. It has no Server deployment grant, because the desktop package updates this Server. Granting one has no effect here, because this mode has no update runner.
 
-**A personal Server stays personal.** `teamup-server --db` refuses to serve a database that has a local owner and exits with status 2. The personal mode refuses a database that has no local owner and is not empty. It looks before it opens the database for writing, so a shared database that was put there keeps its schema. To work on a shared Server, add a profile for that Server.
+**A personal Server stays personal.** `teamup-server --db` refuses to serve a database that has a local owner and exits with status 2. The personal mode refuses a database that has no local owner and is not empty. Both look read-only before they open the database for writing, so a refused database keeps its schema and content. To work on a shared Server, add a profile for that Server.
 
 Do not run `teamup-server --db` on a file inside a personal data directory. That command does not take `server.lock` and checks for a local owner only when it starts. It has no proof routes, so it can never open a session for the local owner.
 
@@ -129,7 +130,7 @@ A web page cannot open a Unix socket. As a second line, the personal Server answ
 
 ```json
 {
-  "personal_server": "/Users/alex/.local/share/teamup/personal",
+  "personal_server": "/Users/alex/.teamup/personal",
   "socket_path": "/Users/alex/.config/teamup/.teamup-0123456789abcdef/client.sock",
   "bindings": []
 }
@@ -202,7 +203,7 @@ The desktop packages contain the Server of the same build. An update replaces bo
 
 | Attempt | Outcome |
 | --- | --- |
-| Another program listens where the Server should be | It cannot create a socket in the owner-only directory. If it runs as the same user, it fails the proof and receives one nonce |
+| Another program listens where the Server should be | Another user's program cannot create a socket in the owner-only directory. A program of the same user without the key fails the proof and receives one nonce. If it forwards everything to the real Server, the proof succeeds through it, because the proof is not bound to a connection, and it sees the session. That gives it nothing new: it could read the key itself |
 | A personal Server with another key | Refused by the Client before it sends its proof |
 | Another OS user connects | Stopped by the directory mode, then by the socket mode, then by the kernel's peer user ID |
 | A web page | Cannot reach the socket. `Origin` and a foreign `Host` are refused |
@@ -210,8 +211,9 @@ The desktop packages contain the Server of the same build. An update replaces bo
 | A profile names a loopback URL | It is a shared profile and shows the password form |
 | Someone knows the account name | No password signs in to it |
 | Another process of the same OS user | Accepted. It has the personal identity by design |
+| A macOS access control list opens the data directory | Not detected. The checks read the owner and the mode, as elsewhere in TeamUp. Another user could then read the files, including the key, but the peer user ID still stops their connection |
 | root | Not defended against, as everywhere in TeamUp |
 
 ## Verification
 
-Tests cover the rules above with the real Server process, Client process and socket. Two cases cannot run in the ordinary test environment, which has one OS user: a real connection from a second user, and a data directory owned by a second user. Tests replace the reported user ID there and check the refusal. This is a check of the rule, not of the kernel.
+Tests cover the rules above with the real Server process, Client process and socket. Some cases cannot run in the ordinary test environment, which has one OS user: a real connection from a second user, and a data directory, a directory above it, or a key or lock file owned by a second user. Tests replace the reported user ID there and check the refusal. This is a check of the rule, not of the kernel.

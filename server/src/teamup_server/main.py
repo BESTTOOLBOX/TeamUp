@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import socket
-import sqlite3
 import sys
 from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, nullcontext
@@ -132,6 +131,9 @@ def _compose(
     if setup is None:
         archive = Path(private_archive_dir) if private_archive_dir is not None else None
         setup = _require_windows_database(Path(db_path), archive, allow_create=True)
+    # Opening it would first update its schema, which an older desktop could then not open.
+    if not local_owner and Collaboration.is_personal_database(db_path):
+        raise ValueError(personal.SHARED_REFUSAL)
     collaboration = Collaboration(
         db_path,
         enrollment_keys,
@@ -357,12 +359,12 @@ def _offline_core(
 
 def _serve_personal(argv: list[str]) -> None:
     options = personal.arguments(argv)
-    with personal.data_directory(options, _enrollment_keys) as data:
+    with personal.data_directory(options, _enrollment_keys, Collaboration.require_personal_database) as data:
         storage_close = _StorageClose()
         try:
             Collaboration.require_personal_database(data.database)
             gateway = _compose(data.database, {}, storage_close=storage_close, local_owner=True)
-        except (OSError, sqlite3.Error, ValueError, CollaborationError) as exc:
+        except (OSError, ValueError, CollaborationError) as exc:
             personal.refuse(personal.database_refusal(exc))
         personal.add_local_proof(
             gateway.app, data.key, gateway._collaboration.open_local_owner_session  # type: ignore[attr-defined]
