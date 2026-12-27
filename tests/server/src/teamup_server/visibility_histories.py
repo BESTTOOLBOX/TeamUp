@@ -110,14 +110,18 @@ class History:
         listed = name is not None or self.rng.random() < 0.7
         name, room = name or self._other(), room or self._somewhere()
         member = self.members[name]
-        if self.hidden and listed:
+        granted = self.hidden and listed
+        if granted:
             self.live.svc.grant_room_visibility_as_account(self.live.sessions[self.owner], self.root, name)
         else:
             self.live.svc.invite_to_room(
                 self.members[self.owner]["token"], room, member["member_id"], str(uuid4())
             )
         self.live.join(member, room)
-        self.put_out = {(where, who) for where, who in self.put_out if who != name}
+        # A trusted person's grant lifts the fences of the whole family, an invitation those of one room.
+        self.put_out = {
+            (where, who) for where, who in self.put_out if who != name or not (granted or where == room)
+        }
         return name
 
     def leave(self) -> str:
@@ -382,7 +386,7 @@ class History:
             account for item in summary["trust_to_check"] if item["room_id"] == root
             for account in item["accounts"]
         }
-        if self.hidden and self.committed and self.committed[-1] > copy.ledger_length:
+        if self.committed and self.committed[-1] > copy.ledger_length:
             allowed = {by_id[owner] for owner in entries[self.committed[-1] - 1]["payload"]["owner_ids"]}
             assert listed <= allowed | named, f"listed without the last hiding: {listed - allowed - named}"
 

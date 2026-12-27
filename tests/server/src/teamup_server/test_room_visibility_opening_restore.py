@@ -680,23 +680,19 @@ def _closed_child(live: Deployment) -> ClosedChild:
 def test_a_replaced_revoke_and_fence_still_count_in_a_closed_child(live: Deployment, backup: str) -> None:
     closed = _closed_child(live)
     erin, carol, dave = (closed.people[name] for name in ("erin", "carol", "dave"))
-    databases = [(live.svc, live.db)]
     svc, database, _ = live.restore(closed.backups[backup])
-    databases.append((svc, database))
-    for core, db in databases:  # the live Server first: the restored one gives the same answers
+    answer = {"before H1": "forbidden", "before U": "not_found"}[backup]
+    for core, db, refusal in ((live.svc, live.db, "forbidden"), (svc, database, answer)):
         ((frozen,),) = rows(db, "SELECT frozen_trusted_pool FROM rooms WHERE room_id = ?", closed.child)
         assert set(json.loads(frozen)) == {live.owners["bobby"], live.owners["carol"]}
         assert code(lambda core=core: core.revive_private_room(
             live.sessions["erin"], closed.child, erin["member_id"]
-        )) in ("forbidden", "not_found")
+        )) == refusal
         successor = core.revive_private_room(
             live.sessions["carol"], closed.child, carol["member_id"]
         )["successor_room_id"]
         assert code(lambda core=core, s=successor: core.join_room(dave["token"], s)) == "forbidden"
-        assert (successor, "dave") in fences(db) or rows(
-            db, "SELECT 1 FROM room_share_owner_fences WHERE room_id = ? AND owner_id = ?",
-            closed.child, live.owners["dave"],
-        )
+        assert (successor, "dave") in fences(db)
 
 
 def test_a_child_that_closed_while_the_room_was_open_is_not_hidden(live: Deployment) -> None:
@@ -864,7 +860,7 @@ def test_a_trial_that_opened_and_hid_the_room_adds_nobody(live: Deployment) -> N
     story.open()
     story.hide_again()  # with erin, whom only the trial let in
     svc, database, summary = live.restore(story.backups["before U"])
-    assert names(database, "room_visible_to", story.room) <= {"alice", "bobby"}
+    assert names(database, "room_visible_to", story.room) == {"alice", "bobby"}
     assert summary["hidden_rooms_to_check"] == [story.room]
     for name in ("carol", "erin"):
         absent(svc, story.people[name], story.room)
