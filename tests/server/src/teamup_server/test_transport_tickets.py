@@ -3,6 +3,7 @@
 import secrets
 import shutil
 import sqlite3
+from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
@@ -70,7 +71,7 @@ def test_a_ticket_names_the_server_and_the_account_once(server):
 
 def test_the_identity_does_not_show_the_ledger_id(server):
     client, _, database, _ = server
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection:
         (deployment,) = connection.execute("SELECT deployment_id FROM deployment_identity").fetchone()
     assert deployment not in client.get(IDENTITY).text
 
@@ -104,7 +105,7 @@ def test_a_malformed_redemption_is_refused(server):
 def test_a_restored_copy_states_the_same_identity_and_cannot_redeem(server, tmp_path):
     client, core, database, keys = server
     copy = private_data_dir(tmp_path, "copy") / "copy.db"
-    with sqlite3.connect(database) as source, sqlite3.connect(copy) as target:
+    with closing(sqlite3.connect(database)) as source, closing(sqlite3.connect(copy)) as target:
         source.backup(target)
     shutil.copymode(database, copy)
     ticket = client.post(ISSUE, headers=bearer(account(core))).json()["ticket"]
