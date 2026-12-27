@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from copy import copy
 from datetime import UTC, datetime, timedelta
 from secrets import token_urlsafe
 from uuid import uuid4
@@ -48,6 +49,19 @@ class World:
         self.session = {name: self.sign_in(self.core, name, OLD) for name in ("alice", "bobby")}
         self.lead, self.lead_id = self.enroll("alice", "lead")
         self.agent, self.agent_id = self.enroll("bobby", "agent")
+
+    def copy(self, path, **options):
+        """The same Server in another folder, before it recorded anything. Quicker than a new one."""
+        assert not self.ledger.exists()
+        other = copy(self)
+        other.path, other.copies = path, 0
+        other.recording = options.pop("recording", self.recording)
+        other.options = self.options | options
+        other.ledger, other.db = path / self.ledger.name, path / self.db.name
+        self.backup().replace(other.db)
+        other.member_token, other.owner, other.session = dict(self.member_token), dict(self.owner), dict(self.session)
+        other.core = other.open()
+        return other
 
     def open(self, db=None):
         return Collaboration(

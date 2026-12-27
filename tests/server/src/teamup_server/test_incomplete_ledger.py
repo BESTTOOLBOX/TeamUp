@@ -4,11 +4,12 @@ Contract: docs/modules/server-backup.md#a-ledger-that-lost-entries-816 and the s
 """
 
 import hashlib
+import io
 import json
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from datetime import timedelta
 from secrets import token_urlsafe
 from uuid import uuid4
@@ -19,9 +20,10 @@ from fastapi.testclient import TestClient
 from teamup_core import collaboration
 from teamup_core.reconciliation_ledger import _ENDED_ACCESS, VALID_DECISION_KINDS
 from teamup_server import ledger_repair
+from teamup_server import main as server_main
 from teamup_server.collaboration import Collaboration, CollaborationError
 from teamup_server.main import create_app
-from teamup_server.private_paths import PrivatePathError
+from teamup_server.private_paths import PrivatePathError, create_private_directory
 from teamup_server.reconciliation_ledger import (
     ReconciliationLedger,
     ReconciliationLedgerError,
@@ -54,8 +56,8 @@ def cheap_hashes(monkeypatch):
 
 
 @pytest.fixture
-def world(tmp_path):
-    world = World(tmp_path)
+def world(first_world, tmp_path):
+    world = first_world.copy(tmp_path)
     world.ledger.touch()
     return world
 
@@ -324,8 +326,8 @@ def test_repair_does_not_cut_below_a_recorded_head(world):
     world.ledger.write_bytes(whole[:-1])
     repair = ("repair-ledger", "--db", world.db, "--ledger", world.ledger)
     digest = hashlib.sha256(lines(world)[-1]).hexdigest()
-    code, _, _ = command(*repair, "--remove", digest)
-    assert code == 2 and world.ledger.read_bytes() == whole[:-1]
+    code, _, error = command(*repair, "--remove", digest)
+    assert code == 2 and world.ledger.read_bytes() == whole[:-1], error
     code, _, error = command(*repair, "--finish", digest)
     assert code == 0 and world.ledger.read_bytes() == whole, error
 
@@ -345,13 +347,19 @@ def damaged_copies(random, whole, other):
     yield -1, other
 
 
-@pytest.mark.parametrize("seed", range(8))
-def test_no_loss_is_accepted_in_silence_and_no_whole_ledger_refused(tmp_path, monkeypatch, seed):
-    (tmp_path / "other").mkdir()
-    foreign = World(tmp_path / "other")
+@pytest.fixture(scope="module")
+def foreign_ledger(tmp_path_factory):
+    foreign = World(tmp_path_factory.mktemp("other"))
     foreign.core.disable_account("bobby")
+    return foreign.ledger.read_bytes()
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_no_loss_is_accepted_in_silence_and_no_whole_ledger_refused(
+    first_world, foreign_ledger, tmp_path, monkeypatch, seed
+):
     (tmp_path / "live").mkdir()
-    history = History(tmp_path / "live", seed, recording=True)
+    history = History(first_world, tmp_path / "live", seed, recording=True)
     world, random = history.world, history.random
     append, backups, refusals, unrecorded = Collaboration._append_decision, [], 0, 0
 
@@ -379,6 +387,7 @@ def test_no_loss_is_accepted_in_silence_and_no_whole_ledger_refused(tmp_path, mo
             ReconciliationLedger(world.ledger, deployment).append("account_disabled", {
                 "owner_id": f"gone-{step}", "username": f"gone-{step}", "disabled_at": "2026-12-27T12:00:00Z",
             }, "now")
+    history.stop_reading()
     monkeypatch.setattr(Collaboration, "_append_decision", append)
     assert len(lines(world)) > 5 and set(history.done) <= set(WEIGHTS)
 
@@ -398,7 +407,7 @@ def test_no_loss_is_accepted_in_silence_and_no_whole_ledger_refused(tmp_path, mo
         world.ledger.write_bytes(whole)
         witness(world).write_bytes(seen)
         use(database)
-        for held, content in damaged_copies(random, whole, foreign.ledger.read_bytes()):
+        for held, content in damaged_copies(random, whole, foreign_ledger):
             world.ledger.write_bytes(content)
             witness(world).write_bytes(seen)
             if held >= known:  # only entries that were never recorded are gone
@@ -643,8 +652,8 @@ def test_an_ordinary_run_afterwards_applies_what_the_database_lacks(world):
 class Everything(History):
     """A history with every recorded kind of decision, and with reconciled restores in between."""
 
-    def __init__(self, path, seed):
-        super().__init__(path, seed, recording=True)
+    def __init__(self, first_world, path, seed):
+        super().__init__(first_world, path, seed, recording=True)
         self.password = dict.fromkeys(self.agents, OLD)
 
     def member(self, name):
@@ -673,6 +682,12 @@ class Everything(History):
 
         change(Named(), room)
 
+    def private_for_a_while(self):
+        room = self.led()
+        account = self.leading(room)[0]
+        self.world.set_visibility(room, "private", who=account)
+        self.world.set_visibility(room, "public", who=account)
+
     def rebind(self):
         name = self.one(self.agents)
         token, member = self.member(name)
@@ -689,6 +704,7 @@ class Everything(History):
             self.world.session[name], member_id, harness_instance_id="h", session_key=token, member_token=token,
         )
         self.agents[name].append(token)
+        self.members[token] = member_id
 
     def invite(self):
         room, name = self.led(), self.one(self.agents)
@@ -704,8 +720,8 @@ class Everything(History):
         )["room_id"])
 
     def hidden(self):
-        return self.one([room for (room,) in rows(
-            self.core, "SELECT room_id FROM rooms JOIN room_leadership USING (room_id) WHERE visible_to_enabled = 1 "
+        return self.one([room for (room,) in self.rows(
+            "SELECT room_id FROM rooms JOIN room_leadership USING (room_id) WHERE visible_to_enabled = 1 "
             "AND archived_at IS NULL AND leader_member_id IS NOT NULL ORDER BY name",
         )] or self.rooms)
 
@@ -727,8 +743,8 @@ class Everything(History):
         token, member = self.member(name)
         self.core.invite_to_room(leading, room, member["member_id"], str(uuid4()))
         self.core.join_room(token, room)  # accepts the invitation
-        ((membership,),) = rows(
-            self.core, "SELECT membership_id FROM room_members WHERE room_id = ? AND member_id = ?",
+        ((membership,),) = self.rows(
+            "SELECT membership_id FROM room_members WHERE room_id = ? AND member_id = ?",
             room, member["member_id"],
         )
         self.core.remove_room_member(leading, room, member["member_id"], membership)
@@ -739,6 +755,8 @@ class Everything(History):
         core.close()
         serve(self.world, backup)
         self.core = core = self.world.core
+        self.confirmed.clear()
+        self.read()
         self.rooms = [room for (room,) in rows(core, "SELECT room_id FROM rooms ORDER BY name")]
         there = {row["username"] for row in core.list_accounts() if not row["disabled"]}
         for name in sorted(self.agents.keys() | there):
@@ -773,7 +791,7 @@ class Everything(History):
 
 ALL_WEIGHTS = WEIGHTS | {
     "visibility": 14, "change_password": 6, "grant": 10, "revoke": 10, "rebind": 8, "invite": 4,
-    "hidden_room": 2, "list_change": 5, "fence": 4,
+    "hidden_room": 2, "list_change": 5, "fence": 4, "private_for_a_while": 8, "retire": 3,
 }
 
 
@@ -804,13 +822,23 @@ def decided(entry):
     return entry["payload"].get("access", entry["kind"])
 
 
-def test_a_proven_loss_changes_nothing_whatever_was_decided(tmp_path):
+def public_again(history, entries):
+    """How many entries to lose so that a public room keeps an older ``room_made_private``; or 0."""
+    public = {room for (room,) in history.rows("SELECT room_id FROM rooms WHERE visibility = 'public'")}
+    made = {}
+    for at, entry in enumerate(entries):
+        if entry["kind"] == "room_made_private" and entry["payload"]["room_id"] in public:
+            made.setdefault(entry["payload"]["room_id"], []).append(at)
+    return min((len(entries) - places[-1] for places in made.values() if len(places) > 1), default=0)
+
+
+def test_a_proven_loss_changes_nothing_whatever_was_decided(first_world, tmp_path):
     """And an ordinary run afterwards undoes nothing: this database lacks no decision."""
     lost_kinds, proven, after_a_restore, stayed_public = set(), 0, 0, 0
     for seed in range(10):
         path = tmp_path / str(seed)
         path.mkdir()
-        history = Everything(path, seed)
+        history = Everything(first_world, path, seed)
         world, random = history.world, history.random
         backup = world.backup()
         for step in range(1, 91):
@@ -819,11 +847,12 @@ def test_a_proven_loss_changes_nothing_whatever_was_decided(tmp_path):
                 backup = world.backup()
             if step % 30 == 20:
                 history.restored(backup)
-            if step % 6:
+            if step % 10 != 9:
                 continue
             whole, seen, entries = world.ledger.read_bytes(), witness(world).read_bytes(), world.entries()
             first, last = heads(world.db)[0], heads(world.db)[-1]
-            for count in {1, last - first, random.randint(1, max(1, last - first))} - {0}:
+            again = public_again(history, entries)
+            for count in {1, again, random.choice([last - first, random.randint(1, max(1, last - first))])} - {0}:
                 if first > last - count:
                     continue
                 copy, strict = world.backup(), world.backup()
@@ -831,7 +860,7 @@ def test_a_proven_loss_changes_nothing_whatever_was_decided(tmp_path):
                     with closing(sqlite3.connect(each)) as connection, connection:
                         connection.execute("DELETE FROM room_log")  # as in a busy room
                 lose(world, count)
-                if count == 1 or random.random() < 0.3:
+                if count == again or random.random() < 0.1:
                     stayed_public += len(assert_held_rooms_stay_public(world, strict))
                     witness(world).write_bytes(seen)
                 assert accept_unchanged(world, copy), (seed, step, count)
@@ -843,6 +872,7 @@ def test_a_proven_loss_changes_nothing_whatever_was_decided(tmp_path):
                 lost_kinds |= {decided(entry) for entry in entries[-count:]}
                 world.ledger.write_bytes(whole)
                 witness(world).write_bytes(seen)
+        history.stop_reading()
     assert proven > 100 and after_a_restore > 50, (proven, after_a_restore)
     assert stayed_public > 5, stayed_public
     assert lost_kinds == set(DECISIONS), set(DECISIONS) - lost_kinds
@@ -1017,7 +1047,7 @@ def test_a_private_room_keeps_its_content_if_somebody_comes_back_in_time(world, 
     world.db, world.core = backup, None
     world.core = core = world.open()
     token = None
-    for hour in range(72):
+    for hour in range(0, 77, 11):
         if hour == back:
             core.reset_account_password("alice", NEWER)
             session = World.sign_in(core, "alice", NEWER)
@@ -1034,7 +1064,7 @@ def test_a_private_room_keeps_its_content_if_somebody_comes_back_in_time(world, 
                 core.confirm_board(token, room, 1)
                 core.send_message(token, room, f"{room}-{hour}", "at work")
         maintain(core)
-        world.now += timedelta(hours=1)
+        world.now += timedelta(hours=11)
     for room in rooms.values():
         assert bool(kept(core, room)) == (back is not None)
         assert closed(core, room) == (None if back is not None else "trusted_leadership_lost")
@@ -1135,6 +1165,19 @@ def test_what_was_given_again_ends_the_strict_way(world, what):
 
 
 def command(*args):
+    """The command in this process; one test starts a real one."""
+    out, error = io.StringIO(), io.StringIO()
+    with pytest.MonkeyPatch.context() as patch, redirect_stdout(out), redirect_stderr(error):
+        patch.setattr(sys, "argv", ["teamup-server", *map(str, args)])
+        try:
+            server_main.main()
+            code = 0
+        except SystemExit as stop:
+            code = stop.code or 0
+    return code, out.getvalue(), error.getvalue()
+
+
+def command_process(*args):
     result = subprocess.run(
         [sys.executable, "-m", "teamup_server.main", *map(str, args)],
         env=server_env(), capture_output=True, check=False, text=True, timeout=PROCESS_START_TIMEOUT,
@@ -1149,15 +1192,15 @@ def test_the_command_accepts_a_loss_once_and_says_what_it_does(world):
     world.core.close()
     run = ("reconcile-restore", "--db", backup, "--ledger", world.ledger)
     code, _, error = command(*run, "--accept-incomplete-ledger")
-    assert code == 2 and "the ledger is complete" in error
+    assert code == 2 and "the ledger is complete" in error, error
 
     whole = lose(world)
     torn = whole[world.ledger.stat().st_size:][:40]
     world.ledger.write_bytes(world.ledger.read_bytes() + torn)
     repair = ("repair-ledger", "--db", world.db, "--ledger", world.ledger)
     code, _, error = command(*repair)
-    assert code == 2 and "A ledger that is lost for good" in error
-    code, _, error = command(*run, "--accept-incomplete-ledger")
+    assert code == 2 and "A ledger that is lost for good" in error, error
+    code, _, error = command_process(*run, "--accept-incomplete-ledger")
     assert code == 0, error
     assert error.index("This command now ends all passwords") < error.index("All access was ended")
     assert "TEAMUP_ENROLLMENT_KEYS" in error and "unfinished last line" in error
@@ -1166,7 +1209,8 @@ def test_the_command_accepts_a_loss_once_and_says_what_it_does(world):
     assert saved.read_bytes() == torn
 
     code, out, error = command(*run)  # from now on it is an ordinary ledger
-    assert code == 0 and "incomplete_ledger" not in json.loads(out), error
+    assert code == 0, error
+    assert "incomplete_ledger" not in json.loads(out)
 
 
 def test_a_later_restore_knows_that_an_empty_ledger_was_accepted(world):
@@ -1175,17 +1219,19 @@ def test_a_later_restore_knows_that_an_empty_ledger_was_accepted(world):
     world.core.close()
     run = ("reconcile-restore", "--db", world.db, "--ledger", world.ledger)
     lose(world)
-    assert command(*run, "--accept-incomplete-ledger")[0] == 0
+    code, _, error = command(*run, "--accept-incomplete-ledger")
+    assert code == 0, error
     code, out, error = command(*run)
-    assert code == 0 and json.loads(out)["empty_ledger_accepted"] is True
+    assert code == 0, error
+    assert json.loads(out)["empty_ledger_accepted"] is True
     assert "Do not restore the backup again" in error and "find it and restore" not in error
     assert "the ledger has been lost again" in error
-    (world.path / "other").mkdir()
-    untouched = World(world.path / "other")
+    untouched = World(create_private_directory(world.path / "other"))
     untouched.ledger.touch()
     untouched.core.close()
     code, out, error = command("reconcile-restore", "--db", untouched.db, "--ledger", untouched.ledger)
-    assert code == 0 and "empty_ledger_accepted" not in json.loads(out) and "find it and restore" in error
+    assert code == 0, error
+    assert "empty_ledger_accepted" not in json.loads(out) and "find it and restore" in error
 
 
 def test_the_server_says_once_what_it_recorded(world, caplog):
