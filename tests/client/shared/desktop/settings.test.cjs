@@ -1053,7 +1053,8 @@ test("a helper that fails once keeps the offer on the page, which asks again 30 
 
 test("a summary helper that hangs is ended soon and holds up a select no longer", async t => {
   const {runHelper, helperTimeouts} = require("../../../../client/shared/desktop/settings.cjs");
-  assert.deepEqual(helperTimeouts, {summary: 10000, missing: 10000, other: 115000});
+  assert.deepEqual(helperTimeouts, {summary: 10000, missing: 10000, connection: 10000, other: 115000,
+    move: 150000, return: 150000, resume: 150000});
   const hang = [process.execPath, "-e", "process.stdin.resume(); setInterval(() => {}, 1000)"];
   const {send, open, calls} = await fixture(t, {
     invoke: input => input.op === "summary" ? runHelper(hang, input, process.env, {summary: 100, other: 60000})
@@ -1215,4 +1216,140 @@ test("both bridges pass on a failure class only for a direct destination", async
     assert.deepEqual(await (await handle(destinationRequest())).json(),
       {profile_name: "Original TeamUp profile", destination: null, reason: "invalid"});
   }
+});
+
+// A change of the running connection (#577).
+const SSH = {transport: "ssh", host: "team-server", port: 8765};
+const HTTPS = {transport: "https", origin: "https://team.example.com"};
+const HTTPS_FIELDS = {url: "https://team.example.com", ca_file: ""};
+
+async function moving(t, answers = {}, overrides = {}) {
+  const asked = [];
+  const forms = [{id: "https", mode: "native", fields: [{id: "url"}]}, {id: "ssh", mode: "native", fields: [{id: "host"}]}];
+  const fixed = await fixture(t, {
+    reopen: () => asked.push("reopen"),
+    invoke: async input => {
+      asked.push(input);
+      if (Object.hasOwn(answers, input.op)) {
+        const answer = answers[input.op];
+        return typeof answer === "function" ? answer(input) : answer;
+      }
+      return input.op === "describe" ? {providers: forms, moves: true} : {state: "ready"};
+    },
+    ...overrides,
+  });
+  // A named SSH connection that runs.
+  await fixed.send({op: "save", name: "Work", provider: "ssh", fields: {host: "team-server"}});
+  const running = await fixed.open();
+  asked.length = 0;
+  const saved = async () => JSON.parse(await readFile(catalogFile(fixed.directory), "utf8"));
+  return {...fixed, ...running, asked, saved, forms};
+}
+
+test("a changed connection keeps its entry and profile, updates what it shows and relaunches", async t => {
+  let marked;
+  const {send, asked, calls, saved, settings, open} = await moving(t, {
+    move: async () => { marked = (await saved()).changing; return {state: "changed", provider: "https", fields: HTTPS_FIELDS}; },
+  });
+  const [before] = (await saved()).profiles;
+  assert.deepEqual(await send({op: "move", fields: {url: HTTPS_FIELDS.url}}), {state: "switching"});
+  assert.equal(marked, before.id);
+  const after = await saved();
+  assert.deepEqual(after.profiles, [{...before, provider: "https", fields: HTTPS_FIELDS}]);
+  assert.equal(after.active, before.id);
+  assert.equal(after.changing, undefined);
+  const move = asked.find(entry => entry.op === "move");
+  assert.deepEqual(move, {op: "move", config: before.config, values: HTTPS_FIELDS});
+  assert.equal(asked.includes("reopen"), false);
+  await new Promise(setImmediate);
+  assert.ok(calls.includes("restart"));
+  // This app starts no Client any more; the next one does.
+  const late = await Promise.race([settings.changeSettled().then(() => "launch"), new Promise(done => setTimeout(done, 20, "waits"))]);
+  assert.equal(late, "waits");
+  assert.equal(await (await open()).settings.changeSettled(), undefined);
+});
+
+test("no Client starts during a change, and a refused one changes nothing", async t => {
+  let answer;
+  const {send, asked, saved, settings} = await moving(t, {move: () => new Promise(resolve => { answer = resolve; })});
+  const before = await saved();
+  const result = send({op: "move", fields: {url: HTTPS_FIELDS.url}});
+  while (!answer) await new Promise(setImmediate);
+  let launched = false;
+  void settings.changeSettled().then(() => { launched = true; });
+  await new Promise(done => setTimeout(done, 20));
+  assert.equal(launched, false);
+  answer({error: "server_identity_mismatch"});
+  assert.deepEqual(await result, {error: "server_identity_mismatch"});
+  await settings.changeSettled();
+  assert.deepEqual(await saved(), before);
+  assert.equal(asked.some(entry => entry.op === "resume"), false);
+  assert.deepEqual(asked.at(-1), "reopen");
+});
+
+test("a change whose answer is lost is settled before a Client starts", async t => {
+  for (const [state, provider, fields, expected] of [
+    ["changed", "https", HTTPS_FIELDS, {state: "switching"}],
+    ["unchanged", "https", HTTPS_FIELDS, {state: "switching"}],
+    ["unchanged", "ssh", {host: "team-server"}, {error: "unavailable"}],
+    ["rolled_back", "ssh", {host: "team-server"}, {error: "migration_rolled_back"}],
+  ]) await t.test(state + " " + provider, async t => {
+    const {send, saved} = await moving(t, {
+      move: () => { throw new Error("killed"); }, resume: {state, provider, fields},
+    });
+    assert.deepEqual(await send({op: "move", fields: {url: HTTPS_FIELDS.url}}), expected);
+    const [entry] = (await saved()).profiles;
+    assert.deepEqual([entry.provider, entry.fields], [provider, fields]);
+    assert.equal((await saved()).changing, undefined);
+  });
+});
+
+test("the next start settles an interrupted change first and says when it was undone", async t => {
+  let answer = {error: "unavailable"};
+  const {directory, saved, open, asked} = await moving(t, {resume: () => answer});
+  const catalog = await saved();
+  await writeFile(catalogFile(directory), JSON.stringify({...catalog, changing: catalog.active}));
+  // A helper that cannot tell: the mark stays for the next start.
+  await (await open()).settings.changeSettled();
+  assert.equal((await saved()).changing, catalog.active);
+  answer = {state: "rolled_back", provider: "ssh", fields: {host: "team-server"}};
+  const {settings, list} = await open();
+  await settings.changeSettled();
+  assert.equal(list.notice, "migration_rolled_back");
+  assert.equal((await saved()).changing, undefined);
+  asked.length = 0;
+  assert.equal((await open()).list.notice, undefined);
+  assert.equal(asked.some(entry => entry.op === "resume"), false);
+});
+
+test("only a runtime and a host that support a change are asked for one", async t => {
+  const old = await moving(t, {describe: {providers: []}});
+  assert.equal(old.list.moves, undefined);
+  for (const op of ["connection", "move", "return"]) {
+    assert.deepEqual(await old.send({op, fields: {url: "https://a.example"}}), {error: "update_required"});
+  }
+  const native = await moving(t, {}, {noConnectionTypes: true});
+  assert.equal(native.list.moves, undefined);
+  assert.deepEqual(await native.send({op: "move", fields: {url: "https://a.example"}}), {error: "invalid_request"});
+  const current = await moving(t);
+  assert.equal(current.list.moves, true);
+  for (const fields of [undefined, {}, {url: 1}, {url: "https://a.example", config: "/etc/x"}]) {
+    assert.deepEqual(await current.send({op: "move", fields}), {error: "invalid_request"});
+  }
+  assert.equal(current.asked.some(entry => entry.op === "move"), false);
+});
+
+test("the way back to SSH is named beside the other connections, never among them", async t => {
+  const {send, saved} = await moving(t, {
+    connection: {current: HTTPS, previous: SSH, change: "return", path: "/private"},
+    summary: input => ({destinations: input.configs.map(() => null)}),
+  });
+  const id = (await saved()).active;
+  assert.deepEqual(await send({op: "alternatives"}), {alternatives: [], previous: {id, name: "Work"}});
+  assert.deepEqual(await send({op: "connection"}), {current: HTTPS, previous: SSH, change: "return"});
+  const edited = await moving(t, {
+    connection: {current: HTTPS, previous: SSH, change: null},
+    summary: input => ({destinations: input.configs.map(() => null)}),
+  });
+  assert.deepEqual(await edited.send({op: "alternatives"}), {alternatives: []});
 });

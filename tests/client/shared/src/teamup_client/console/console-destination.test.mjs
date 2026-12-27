@@ -863,3 +863,23 @@ test("a refusal that arrives after its failure is over says nothing about the ne
   assert.equal(fx.result.textContent, "");
   assert.deepEqual(fx.labels(), ["Switch this window to \u201cOffice SSH\u201d (SSH)", "Open Settings"]);
 });
+
+test("a Workspace that was changed from SSH offers to go back, and says that its agents go too (#577)", async () => {
+  const back = {id: "work", name: "Work", transport: "ssh", previous: true};
+  const alone = noticeFixture({first: outage("connection_failed"), alternatives: [back], settings: false});
+  await alone.settle();
+  assert.deepEqual(alone.labels(), ["Return \u201cWork\u201d to SSH"]);
+  assert.match(alone.note.textContent, /its agents go back to SSH together, and you enter your password once\.$/);
+  assert.doesNotMatch(alone.note.textContent, /Only this window|cannot check/);
+  const refuse = alone.holdSelect();
+  await alone.click("Return \u201cWork\u201d to SSH");
+  assert.deepEqual(alone.selected, ["work"]);
+  refuse("proof_unavailable");
+  await alone.settle();
+  assert.match(alone.result.textContent, /^TeamUp could not switch connections/);
+
+  const both = noticeFixture({first: outage("connection_failed"), alternatives: [back, OFFICE], settings: false});
+  await both.settle();
+  assert.equal(both.labels().length, 2);
+  assert.match(both.note.textContent, /go back to SSH together.* Only this window switches to another connection\..*cannot check/);
+});

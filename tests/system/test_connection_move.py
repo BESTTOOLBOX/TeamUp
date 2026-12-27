@@ -310,17 +310,18 @@ def test_a_sign_in_that_finishes_during_a_move_is_kept(stand):
     desk.reopen()
 
 
-def test_a_client_started_meanwhile_stops_too(stand):
-    """What the desktop's own retry would do while the helper waits for the lock."""
+def test_the_stop_request_is_repeated_until_the_client_is_gone(stand):
+    """A Client that something starts while the helper waits removes the request it finds."""
     desk, _ = signed_in(stand)
-    first = desk.proc
-    with frozen(first):
+    request = desk.socket_path.with_name("client.sock.stop")
+    with frozen(desk.proc):
         helper = desk.helper("move", url=stand.https.url, ca_file=str(stand.ca_file))
-        wait_for(desk.socket_path.with_name("client.sock.stop").exists, None, 40, "the stop request")
-        first.child.kill()
-        desk.starts += 1
+        for _ in range(2):
+            wait_for(request.exists, None, 40, "the stop request")
+            request.unlink()
+        wait_for(request.exists, None, 40, "the repeated stop request")
     assert answer(helper)["state"] == "changed"
-    assert not desk.running()
+    assert not desk.running() and not request.exists()
 
 
 # The way back ----------------------------------------------------------------------------------

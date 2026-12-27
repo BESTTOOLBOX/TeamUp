@@ -1829,7 +1829,7 @@ One change runs at a time. From its first step to its end the helper holds the p
 4. **Commit.** Replace the profile once.
 5. **Check.** Over HTTPS, read the identity, then the owner of the account token, and set `confirmed`. A saved login that has expired since step 2 is accepted, because the ticket named the account. If the check still fails after 15 seconds, put the former profile back and report `migration_rolled_back`. Undoing an unconfirmed change, here or in `resume`, is not *Going back* below: it restores the former fields for every kind of source, needs no ticket and keeps `account_token`.
 
-The desktop then relaunches. If step 3 or a later one fails, it starts the Client again without a relaunch. While a change is under way the desktop starts no Client: requests that find none answer as they do during an app update. If the bridge gets no answer from the helper, it runs `resume` before it allows a Client to start.
+The desktop then relaunches. If step 3 or a later one fails, it starts the Client again without a relaunch. While a change is under way the desktop starts no Client: a launch waits until the change is settled. If the bridge gets no answer from the helper, it runs `resume` before it allows a Client to start.
 
 **Stopping the Client.** The helper creates the private file `<socket>.stop` beside the Client socket. A running Client looks for it every half second, removes it and stops as it does on `SIGTERM`. A Client that starts removes a leftover one. While the helper waits, it creates the file again whenever it is missing, so a Client that something else started meanwhile stops too. If the lock is not free after 30 seconds, for example because a Client that predates this rule is running, the helper withdraws the request and answers `client_not_stopped`; the profile was not changed.
 
@@ -1876,7 +1876,7 @@ An account other than `owner_id` that signs in later is treated as on any other 
 
 ### Settings bridge and helper
 
-`describe` answers `moves: true` when the runtime supports a change; without it the bridge adds nothing to `list` and the renderer shows no action. The bridge accepts the operations only for the connection that this process runs, and answers `switching` once a change has committed.
+`describe` answers `moves: true` when the runtime supports a change, and `list` passes it on; without it the renderer shows no action, and the bridge refuses the operations with `update_required`. The bridge accepts the operations only for the connection that this process runs, and answers `switching` once a change has committed.
 
 | Bridge operation | Answer |
 | --- | --- |

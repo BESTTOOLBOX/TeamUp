@@ -18,6 +18,8 @@ import pytest
 
 from tests._env import PROCESS_START_TIMEOUT, allow, minimal_env, short_socket_dir
 from tests._tls import Authority, closed_port, listener
+from tests.scenarios._connection_move import Stand
+from tests.scenarios._stack import Workspace
 
 BRIDGE = Path(__file__).resolve().parents[2] / "client/shared/desktop/settings.cjs"
 
@@ -273,3 +275,44 @@ def test_a_connection_whose_whole_folder_was_deleted_can_be_removed_after_a_yes(
         assert launch()["list"]["active"] == "default"
         assert launch(draft)["answer"] == {"state": "switching"}
         assert Path(launch()["config"]).is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the desktops that change a connection run the Client on POSIX")
+def test_the_real_bridge_moves_a_workspace_and_brings_it_back(tmp_path):
+    """The bridge, the helper, a Client and a Server agree about a change (#577)."""
+    node = shutil.which("node")
+    assert node is not None, "Node.js is required for the settings bridge test"
+    workspace = Workspace()
+    stand = Stand(workspace)
+    try:
+        desk = stand.desk.start().sign_in()
+        helper = json.dumps([sys.executable, "-IB", "-m", "teamup_client.settings", str(desk.provider)])
+
+        def launch(request):
+            result = subprocess.run(
+                [node, "-e", DRIVER, str(BRIDGE), str(desk.config_path), str(tmp_path), helper, json.dumps(request)],
+                env=minimal_env(), check=False, capture_output=True, text=True, encoding="utf-8", timeout=allow(120),
+            )
+            assert result.returncode == 0, result.stderr
+            return json.loads(result.stdout)
+
+        port = stand.server.port
+        ssh = {"transport": "ssh", "host": "team-server", "port": port}
+        https = {"transport": "https", "origin": stand.https.url}
+        first = launch({"op": "connection"})
+        assert first["list"]["moves"] is True
+        assert first["answer"] == {"current": ssh, "previous": None, "change": "move"}
+        fields = {"url": stand.https.url, "ca_file": str(stand.ca_file)}
+        assert launch({"op": "move", "fields": {**fields, "ca_file": ""}})["answer"] == {"error": "certificate_untrusted"}
+        assert desk.running()
+        assert launch({"op": "move", "fields": fields})["answer"] == {"state": "switching"}
+        assert launch({"op": "connection"})["answer"] == {"current": https, "previous": ssh, "change": "return"}
+        assert launch({"op": "alternatives"})["answer"] == {
+            "alternatives": [], "previous": {"id": "default", "name": "Original TeamUp profile"},
+        }
+        desk.reopen()
+        assert launch({"op": "return"})["answer"] == {"state": "switching"}
+        assert launch({"op": "connection"})["answer"] == first["answer"]
+    finally:
+        stand.close()
+        workspace.close()

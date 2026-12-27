@@ -313,3 +313,94 @@ test("removing the current connection waits for the original profile to open", a
     await fx.restore();
   }
 });
+
+// Change the running connection in place (#577).
+const FORMS = [
+  {id: "ssh", mode: "native", label: "SSH", help: "h", fields: [{id: "host", label: "Host"}]},
+  {id: "https", mode: "native", label: "HTTPS", help: "h", fields: [
+    {id: "url", label: "Server URL"}, {id: "ca_file", label: "CA", optional: true}]},
+];
+
+async function openChange(t, {change, previous = null, answers = {}, moves = true, notice}) {
+  const fx = documentFixture({});
+  t.after(() => fx.restore());
+  const row = {id: "work", name: "Work", mode: "native"};
+  globalThis.fetch = async (path, options) => {
+    const body = JSON.parse(options.body);
+    fx.requests.push({path, body});
+    return Response.json(answers[body.op] ?? {
+      list: {providers: FORMS, profiles: [ORIGINAL, row], active: "work", actions: [], ...(moves ? {moves} : {}), notice},
+      connection: {current: null, previous, change},
+    }[body.op]);
+  };
+  globalThis.FormData = class { *[Symbol.iterator]() { yield ["url", " https://team.example.com "]; yield ["ca_file", ""]; } };
+  const {startSettings} = await import(
+    "../../../../../../client/shared/src/teamup_client/console/console-settings.mjs");
+  startSettings();
+  fx.nodes.get("open-settings").fire("click");
+  await flush();
+  await flush();
+  const labels = () => fx.nodes.get("profile-actions").children.map(child => child.textContent);
+  return {
+    ...fx, labels, status: () => fx.nodes.get("profile-status").textContent,
+    click: label => fx.nodes.get("profile-actions").children.find(child => child.textContent === label).fire("click"),
+    asked: op => fx.requests.filter(entry => entry.body.op === op).map(entry => entry.body),
+  };
+}
+
+test("the running SSH connection offers a change that asks only for the HTTPS address", async t => {
+  const fx = await openChange(t, {change: "move", answers: {move: {error: "server_identity_mismatch"}}});
+  assert.deepEqual(fx.labels(), ["Change connection…", "Add connection"]);
+  fx.click("Change connection…");
+  assert.equal(fx.nodes.get("profile-title").textContent, "Change connection");
+  assert.equal(fx.nodes.get("profile-inputs").children.length, 2);
+  assert.deepEqual(fx.labels(), ["Cancel", "Change connection"]);
+  fx.form.onsubmit({preventDefault() {}});
+  await flush();
+  assert.deepEqual(fx.asked("move"), [{op: "move", fields: {url: "https://team.example.com", ca_file: ""}}]);
+  assert.deepEqual(fx.asked("save"), []);
+  assert.match(fx.status(), /does not lead to the Server that this Workspace uses/);
+  fx.click("Cancel");
+  assert.deepEqual(fx.labels(), ["Change connection…", "Add connection"]);
+});
+
+test("a changed connection offers the way back and asks first", async t => {
+  const fx = await openChange(t, {
+    change: "return", previous: {transport: "ssh", host: "team", port: 8765},
+    answers: {return: {state: "switching"}},
+  });
+  globalThis.window.confirm = () => false;
+  fx.click("Return to SSH");
+  await flush();
+  assert.deepEqual(fx.asked("return"), []);
+  globalThis.window.confirm = () => true;
+  fx.click("Return to SSH");
+  await flush();
+  assert.deepEqual(fx.asked("return"), [{op: "return"}]);
+  assert.match(fx.status(), /Opening the earlier connection/);
+});
+
+test("a host or profile without a change shows no action, and an undone change is said", async t => {
+  const old = await openChange(t, {change: "move", moves: false});
+  assert.deepEqual(old.labels(), ["Add connection"]);
+  assert.deepEqual(old.asked("connection"), []);
+  await old.restore();
+  const none = await openChange(t, {change: null, notice: "migration_rolled_back"});
+  assert.deepEqual(none.labels(), ["Add connection"]);
+  assert.match(none.status(), /uses its earlier connection again/);
+});
+
+test("the SSH offer names the way back first and selecting it asks for the return", async t => {
+  const fx = await openChange(t, {change: "return", answers: {
+    alternatives: {alternatives: [{id: "lab", name: "Lab", transport: "ssh"}], previous: {id: "work", name: "Work"}},
+    return: {error: "sign_in_required"},
+  }});
+  const {connectionAlternatives, selectConnection} = await import(
+    "../../../../../../client/shared/src/teamup_client/console/console-settings.mjs");
+  const offers = await connectionAlternatives();
+  assert.deepEqual(offers, [
+    {id: "work", name: "Work", transport: "ssh", previous: true}, {id: "lab", name: "Lab", transport: "ssh"},
+  ]);
+  await assert.rejects(selectConnection("work", offers[0]), {explanation: "Sign in to this Workspace first, then try again."});
+  assert.deepEqual(fx.asked("select"), []);
+});

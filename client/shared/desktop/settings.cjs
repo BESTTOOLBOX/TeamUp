@@ -100,7 +100,9 @@ async function destinationBody(response) {
 
 // Operations share one queue, so a read that the page repeats on its own must
 // not hold up what a person clicks for as long as a connection test may take.
-const helperTimeouts = {summary: 10000, missing: 10000, other: 115000};
+// A change of connection ends by itself well before its limit (#577).
+const helperTimeouts = {summary: 10000, missing: 10000, connection: 10000, other: 115000,
+  move: 150000, return: 150000, resume: 150000};
 
 function runHelper(command, request, environment, timeouts = helperTimeouts) {
   return new Promise((resolve, reject) => {
@@ -150,7 +152,12 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
   }
   let switching = false;
   let providers;
+  let moves = false;
+  let notice;
   let pending = Promise.resolve();
+  // While the connection of the running profile changes (#577), the host starts
+  // no Client: its launches wait for this promise.
+  let settled = Promise.resolve();
 
   // Only native connections are supported. A saved record in any other mode,
   // such as a retired chat connection from an earlier build, is
@@ -213,21 +220,107 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     }
   }
 
+  async function describe() {
+    if (providers) return;
+    try {
+      const result = await invoke({op: "describe"});
+      if (Array.isArray(result.providers)) providers = result.providers;
+      moves = result.moves === true && !noConnectionTypes;
+    } catch { /* Settings actions stay available during runtime failures. */ }
+  }
+
+  // Finish or undo a change whose outcome is not known, and show in the catalog
+  // what the profile is now. Null: the helper could not tell, so the mark stays
+  // and the next start asks again.
+  async function resume() {
+    let result;
+    try { result = await invoke({op: "resume", config: current.config}); } catch { return null; }
+    if (typeof result?.state !== "string") return null;
+    await settle(result);
+    return result;
+  }
+
+  async function settle({provider, fields}) {
+    const {changing, ...rest} = catalog;
+    if (current !== original && typeof provider === "string" && fields) {
+      const entry = {...current, provider, fields};
+      rest.profiles = rest.profiles.map(p => p.id === current.id ? entry : p);
+      await persist(rest);
+      current = entry;
+    } else await persist(rest);
+  }
+
+  async function connection() {
+    const result = await invoke({op: "connection", config: current.config});
+    if (result?.error) return {error: result.error};
+    return {
+      current: destinationView(result?.current), previous: destinationView(result?.previous),
+      change: ["move", "return"].includes(result?.change) ? result.change : null,
+    };
+  }
+
+  // Change how the running profile reaches its Server (#577). The Client's
+  // configuration owner proves the Server and writes the profile. This only
+  // asks, keeps a mark while the answer is open, and starts the app again.
+  async function change(op, values) {
+    let release;
+    settled = new Promise(resolve => { release = resolve; });
+    let changed = false;
+    try {
+      await persist({...catalog, changing: current.id});
+      let result;
+      try { result = await invoke({op, config: current.config, ...(values ? {values} : {})}); }
+      catch { result = {error: "unavailable", lost: true}; }
+      if (result?.state === "changed") await settle(result);
+      else if (result?.stopped || result?.lost) {
+        const now = await resume();
+        // The change was complete, and only its answer was lost.
+        if (result.lost && now && now.state !== "rolled_back" && (now.provider === "https") === (op === "move")) {
+          result = {state: "changed"};
+        } else if (now?.state === "rolled_back") result = {error: "migration_rolled_back"};
+      } else {
+        const {changing, ...rest} = catalog;
+        await persist(rest);
+      }
+      changed = result?.state === "changed";
+      if (changed) {
+        // Launches keep waiting: the app that opens next starts the Client.
+        switching = true;
+        setImmediate(restart);
+        return {state: "switching"};
+      }
+      return {error: typeof result?.error === "string" ? result.error : "unavailable"};
+    } finally {
+      if (!changed) {
+        await reopen?.();
+        release();
+      }
+    }
+  }
+
   async function apply(input) {
     if (switching) return {error: "switching"};
     const {op, id} = input;
     if (op === "list") {
-      if (!providers) {
-        try {
-          const result = await invoke({op: "describe"});
-          if (Array.isArray(result.providers)) providers = result.providers;
-        } catch { /* Settings actions stay available during runtime failures. */ }
-      }
+      await describe();
       // Only offer connection types this build supports; an older helper that
       // still lists chat providers must not bring them back.
       const supported = (providers ?? []).filter(p => p.mode === "native");
       return {providers: supported, profiles: [original, ...catalog.profiles].map(publicProfile),
-        active: current.id, actions: Object.keys(actions), noConnectionTypes};
+        active: current.id, actions: Object.keys(actions), noConnectionTypes,
+        ...(moves ? {moves} : {}), ...(notice ? {notice} : {})};
+    }
+    if (op === "connection" || op === "move" || op === "return") {
+      if (noConnectionTypes) return {error: "invalid_request"};
+      await describe();
+      if (!moves) return {error: "update_required"};
+      if (op === "connection") return connection();
+      if (op === "return") return change(op);
+      const {url, ca_file = "", ...more} = input.fields ?? {};
+      if (typeof url !== "string" || typeof ca_file !== "string" || Object.keys(more).length) {
+        return {error: "invalid_request"};
+      }
+      return change(op, {url, ca_file});
     }
     if (op === "alternatives") {
       // Saved connections other than the running one, for the SSH offer
@@ -238,18 +331,24 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
       const others = noConnectionTypes ? [] :
         [original, ...catalog.profiles].filter(p => p !== current && !unsupported(p) && typeof p.config === "string" &&
           (room -= Buffer.byteLength(JSON.stringify(p.config)) + 1) >= 0);
-      if (!others.length) return {alternatives: []};
+      // A profile that was changed from SSH can go back to it. It has a key of its
+      // own: it is not another connection, and `select` must not name it (#577).
+      await describe();
+      const here = moves ? await connection().catch(() => null) : null;
+      const name = here?.change === "return" && here.previous?.transport === "ssh" && profileDisplayName(current.name);
+      const previous = name ? {previous: {id: current.id, name}} : {};
+      if (!others.length) return {alternatives: [], ...previous};
       // A helper that cannot run rejects, which `handle` answers as an error.
       const result = await invoke({op: "summary", configs: others.map(p => p.config)});
       // How a helper that predates the operation refuses it.
-      if (result?.error === "invalid_configuration") return {alternatives: []};
+      if (result?.error === "invalid_configuration") return {alternatives: [], ...previous};
       const destinations = result?.destinations;
       if (!Array.isArray(destinations) || destinations.length !== others.length) return {error: "unavailable"};
       return {alternatives: others.flatMap(({id, name}, index) => {
         const transport = destinationView(destinations[index])?.transport;
         const shown = profileDisplayName(name);
         return transport && shown ? [{id, name: shown, transport}] : [];
-      })};
+      }), ...previous};
     }
     if (Object.hasOwn(actions, op)) return (await actions[op]()) ?? {state: "done"};
     let selected = find(id);
@@ -364,7 +463,7 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     } else if (op !== "select" || !selected) return {error: "invalid_request"};
     if (selected === current) return {state: "current"};
     if (unsupported(selected)) return {error: "unsupported_connection"};
-    await persist({profiles, active: selected.id});
+    await persist({...catalog, profiles, active: selected.id});
     switching = true;
     setImmediate(restart);
     return {state: "switching"};
@@ -389,7 +488,17 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     catch { return respond({error:"unavailable"},503); }
   }
 
+  if (catalog.changing === current.id) {
+    // The app or its helper ended during a change (#577).
+    const finished = resume().then(result => {
+      if (result?.state === "rolled_back") notice = "migration_rolled_back";
+    }).catch(() => {});
+    pending = settled = finished;
+  }
+
   return {
+    // Hosts wait for this before they start a Client.
+    changeSettled: () => settled,
     get current() { return publicProfile(current); }, config: current.config, handle,
     destination: read => destinationAnswer(current.name, read),
   };

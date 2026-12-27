@@ -180,7 +180,7 @@ test("only closing and reopening the window retries a blocked Keychain lookup", 
     "node:child_process": {execFile(_cmd, _args, _options, done) {
       launches++; done(null, {stdout: "synthetic"});
     }},
-    "./settings.cjs": {createSettings: async () => ({config: "/fixture/profile"})},
+    "./settings.cjs": {createSettings: async () => ({config: "/fixture/profile", changeSettled: async () => {}})},
     "./startup.cjs": load("../../shared/desktop/startup.cjs"),
     "./console-protocol.cjs": protocol,
     "./console-login.cjs": login.exports,

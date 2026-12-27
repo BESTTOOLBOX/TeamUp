@@ -68,14 +68,15 @@ function publishConnection(endpoint, status) {
   return status;
 }
 
-async function prepareConsole(settings) {
+async function prepareConsole(connection) {
+  await settings?.changeSettled();
   let stdout;
   try {
     ({ stdout } = await exec(join(runtime, "python"), [
       "-IB", launcher, "--config", profile, "--client", join(runtime, "teamup-client"),
       "--state-dir", stateDirectory, "--ssh-provider", sshProvider,
       ...(app.isPackaged ? ["--allow-stop-for-update"] : []),
-      ...(settings ? ["--connection-setup", settings.host, String(settings.remote_port)] : []),
+      ...(connection ? ["--connection-setup", connection.host, String(connection.remote_port)] : []),
     ], { timeout: 42000, maxBuffer: 4096 }));
   } catch (error) {
     const detail = error.code === 1

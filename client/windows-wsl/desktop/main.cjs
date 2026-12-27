@@ -37,6 +37,7 @@ let opening;
 let consoleSession;
 
 async function prepareConsole() {
+  await settings?.changeSettled();
   let stdout;
   try {
     ({ stdout } = await launchConsole({ launcher, windowsLauncher, sshProvider, environment: {...process.env, TEAMUP_DESKTOP_CONFIG: settings.config} }));
