@@ -397,6 +397,9 @@ false when anything has the name, a dangling link included, and otherwise a
 `PrivatePathError` with the category `private_path_type`. The snapshot tool
 asks it about the source, the destination, the destination's sidecars and its
 own staging file, and the maintenance-notice store asks it about its database.
+The Windows setup check asks it about the database before it spends the one-use
+marker, and about a sidecar left beside a database it creates, which it refuses
+as `private_path_sidecar` when the look fails.
 `os.path.exists`, `os.path.lexists` and the `Path` methods must not decide
 whether a check runs, because they also answer "no" when the look itself
 failed. Two callers cannot import `private_paths`: the POSIX branch of the
