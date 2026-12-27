@@ -134,6 +134,7 @@ Set `TEAMUP_SERVER_UPDATE_SOCKET` in the application unit to the worker's config
    - **If step 3 asks for the ledger,** the job is from an older worker, which did not record it. Look at the start command of the service. Add `--ledger /absolute/reconciliation.jsonl` with the path after `--reconciliation-ledger` there, or `--no-ledger` if the service has no such option. Use `--ledger` also if the file has moved.
    - **If it names two ledgers,** the new release ran with another one than the release before it. Name the one that holds the decisions since the update, normally that of the new release.
    - **If the replay refuses,** do not start the Server. `recovery.pending` stays, and the live files are unchanged unless the restored database had been used already. Read the message and check that the ledger file exists, is the original one, and is complete. A partly written last line is a known cause ([#820](https://github.com/Jianyu010/TeamUp/issues/820)). If the ledger is past the rollback floor above, the previous release refuses it, and no command here goes on from there. Run step 3 again when the cause is corrected.
+   - **If the ledger lost entries and no complete copy exists,** follow [When the ledger is lost for good](#when-the-ledger-is-lost-for-good) instead of step 3.
    - **Known defect.** A removed member may still be recorded as the leader of a room ([#836](https://github.com/Jianyu010/TeamUp/issues/836); not reproduced).
 
    Then start the application service and check that it reports the previous version.
@@ -142,6 +143,32 @@ Set `TEAMUP_SERVER_UPDATE_SOCKET` in the application unit to the worker's config
    ```sh
    python3 -m scripts.ops.server_update acknowledge-recovery --config /absolute/config.json
    ```
+
+#### When the ledger is lost for good
+
+`restore-by-hand` never accepts a ledger that lost entries. Accept the loss on a copy of the job's snapshot, then let the command go on with that database. First read [what this ends](server-backup.md#a-ledger-that-is-lost-for-good-816): usually every password, session and grant, because the snapshot is older than the lost entries. The previous release must know `--accept-incomplete-ledger`.
+
+1. Do steps 1 and 2 above. Leave `recovery.pending` in place.
+2. Put the newest copy of the ledger at the place of the original, or keep what is left of it. Then rename the ledger **and its witness** together, for example `reconciliation.jsonl` to `reconciliation-2.jsonl` and `reconciliation.jsonl.head` to `reconciliation-2.jsonl.head`. The job remembers what the ledger at the old path held, and refuses that path.
+3. Copy `quiesced.sqlite3` from the job directory into a new private directory, as `teamup.db` with mode `0600`. Accept the loss there with the previous release:
+
+   ```sh
+   /absolute/previous-release/.venv/bin/teamup-server reconcile-restore \
+     --db /absolute/private/teamup.db \
+     --ledger /absolute/reconciliation-2.jsonl \
+     --accept-incomplete-ledger
+   ```
+
+   Keep the result. It names the rooms to check and their deadlines.
+4. Move the live database into the job directory as `displaced.sqlite3`, and each sidecar with it: `-wal` as `displaced.sqlite3-wal`, and so on. If `displaced.sqlite3` is already there, the candidate's files were moved before; then move the live files to another new directory instead. Move `teamup.db` to the place of the live database.
+5. Finish with the command, which switches to the previous release and removes `recovery.pending`:
+
+   ```sh
+   python3 -m scripts.ops.server_update restore-by-hand --config /absolute/config.json \
+     --apply --keep-live-database --ledger /absolute/reconciliation-2.jsonl
+   ```
+
+6. Put the new path into the start command of the service, and into the `ledger` setting of the scheduled backup. Start the service, act on the result of step 3, and acknowledge the recovery.
 
 Run the commands as the worker's OS user. `restore-by-hand` exits with 0 when it did its work or has nothing left to do, and with 1 when it refuses or fails. It prints the state first, also before most refusals. Its output names files for the operator. It never prints database content, and its log entries name no path.
 

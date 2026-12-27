@@ -538,7 +538,7 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 
 #### A ledger that is lost for good (#816)
 
-**First look for a complete copy,** for example in the [scheduled backups](#backing-up-the-reconciliation-ledger-897). Put it at the place of the original and start the Server. If it is refused, or if there is no copy, go on here.
+**First look for a complete copy,** for example in the [scheduled backups](#backing-up-the-reconciliation-ledger-897). Put it at the place of the original and start the Server. If it is refused, or if there is no copy, go on here. If a Server update has just ended as `rollback_failed`, follow [these steps](server-update-worker.md#when-the-ledger-is-lost-for-good) instead.
 
 1. Stop the Server, and keep a copy of the database, the ledger and the witness.
 2. Put the newest copy of the ledger at the place of the original. Leave the witness there. If you have no copy, create an empty file as the Server's user with mode `0600`.

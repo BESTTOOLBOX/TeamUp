@@ -466,7 +466,7 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 
 #### 彻底丢失的账本（#816）
 
-**请先寻找完整的副本，** 例如[定时备份](#备份对账账本897)中的副本。把它放到原始账本的位置，然后启动 Server。如果它被拒绝，或者没有副本，请按以下步骤操作。
+**请先寻找完整的副本，** 例如[定时备份](#备份对账账本897)中的副本。把它放到原始账本的位置，然后启动 Server。如果它被拒绝，或者没有副本，请按以下步骤操作。如果 Server 更新刚刚以 `rollback_failed` 结束，请改为按照[这些步骤](server-update-worker.md#when-the-ledger-is-lost-for-good)操作。
 
 1. 停止 Server，并保留数据库、账本和见证文件的副本。
 2. 把最新的账本副本放到原始账本的位置，见证文件留在原处。如果没有副本，请以 Server 的运行用户创建一个权限为 `0600` 的空文件。

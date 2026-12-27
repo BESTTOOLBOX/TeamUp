@@ -203,6 +203,25 @@ class Installation:
         # Another answer does not get better with time.
         assert reply.json().get("version") in VERSIONS.values(), reply.text
 
+    def is_refused(self, reason):
+        """The start command is run, and the Server ends by itself for this reason."""
+        before = self.log.read_text().count(reason)
+        subprocess.run(self.config.start_command, check=True, timeout=PROCESS_START_TIMEOUT)
+        deadline = time.monotonic() + PROCESS_START_TIMEOUT
+        while self.log.read_text().count(reason) == before:
+            assert time.monotonic() < deadline, f"not refused: {self.log.read_text()[-2000:]}"
+            time.sleep(0.05)
+        self.stop()
+        return True
+
+    def use_ledger(self, ledger):
+        """The operator corrects the option in the service definition."""
+        start = Path(self.config.start_command[1])
+        text = start.read_text()
+        for old in (self.other, self.ledger):
+            text = text.replace(str(old), str(ledger))
+        start.write_text(text)
+
     def stop(self):
         subprocess.run(self.config.stop_command, check=True, timeout=STOP_SECONDS + 10)
 
@@ -369,6 +388,9 @@ def test_what_the_candidate_ran_with_survives_its_stop(every_case, monkeypatch, 
                         if case == "wrong ledger first":
                             assert "Done" in by_hand(ledger=site.other)
                         assert "Done" in by_hand(ledger=site.ledger)
+                        # The database holds decisions that the other ledger does not (#816).
+                        assert site.is_refused("is not complete. Expected: ")
+                        site.use_ledger(site.ledger)
                     else:
                         assert "Done" in by_hand()
                     site.start()
@@ -470,6 +492,53 @@ def test_a_ledger_that_was_emptied_does_not_let_a_removed_account_in(every_case,
     every_case(
         check, count=3, when=("before the stop", "after the stop", "before the replay"),
     )
+
+
+def test_a_ledger_that_is_lost_for_good_can_be_accepted_by_hand(tmp_path, monkeypatch):
+    """The steps of server-update-worker.md#when-the-ledger-is-lost-for-good, with real commands."""
+    site = Installation(tmp_path, ledger=True)
+    site.start()
+    try:
+        worker = site.worker(monkeypatch)
+        stop = worker.host.stop
+
+        def stopped():
+            stop()
+            if site.ledger.stat().st_size:
+                site.ledger.write_bytes(b"")
+
+        monkeypatch.setattr(worker.host, "stop", stopped)
+        worker.run_pending()
+        job = worker.jobs.load()
+        assert job["state"] == "rollback_failed"
+        directory = site.state / job["job_id"]
+
+        moved = site.ledger.with_name("moved.jsonl")
+        site.ledger.rename(moved)
+        site.ledger.with_name("ledger.jsonl.head").rename(moved.with_name("moved.jsonl.head"))
+        copy = tmp_path / "teamup.db"
+        copy.write_bytes((directory / "quiesced.sqlite3").read_bytes())
+        command = [
+            site.current.parent / "releases/prior/.venv/bin/teamup-server",
+            "reconcile-restore", "--db", copy, "--ledger", moved,
+        ]
+        for options, code in (([], 2), (["--accept-incomplete-ledger"], 0)):
+            done = subprocess.run(
+                [*command, *options], capture_output=True, check=False, text=True, env=minimal_env(),
+                timeout=PROCESS_START_TIMEOUT,
+            )
+            assert done.returncode == code, done.stderr
+        for file in site.live.parent.glob("live.db*"):
+            file.rename(directory / file.name.replace("live.db", "displaced.sqlite3"))
+        copy.rename(site.live)
+        ManualRecovery(site.config, lambda _: None).run(apply=True, keep_live=True, ledger=moved)
+        assert not site.guard.exists() and site.current.resolve().name == "prior"
+
+        site.use_ledger(moved)
+        site.start()
+        assert site.login("operator") == site.login("removed") == 401  # nobody keeps a password
+    finally:
+        site.stop()
 
 
 def test_a_reader_during_the_replay_does_not_stop_a_rollback(every_case, monkeypatch):
