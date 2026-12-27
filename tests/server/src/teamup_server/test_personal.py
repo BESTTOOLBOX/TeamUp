@@ -51,12 +51,11 @@ def test_the_oldest_of_more_than_64_nonces_is_dropped(clock):
     assert [passes(proof, mine, server_nonce) for server_nonce in issued] == [False] + [True] * 64
 
 
-def test_a_data_directory_of_another_user_is_refused(tmp_path, monkeypatch, another_user):
+def test_a_data_directory_of_another_user_is_refused(socket_dir, monkeypatch, another_user):
     monkeypatch.setattr(personal, "_check_ancestors", lambda parents: None)  # They have the same owner.
-    monkeypatch.setattr(personal.sys, "platform", "linux")  # Its longer limit fits any test directory.
-    (tmp_path / "p").mkdir(0o700)
+    (socket_dir / "p").mkdir(0o700)
     with pytest.raises(personal._Refused, match="data directory must belong to this user"):
-        personal._private_directory(tmp_path / "p")
+        personal._private_directory(socket_dir / "p")
 
 
 def test_a_directory_above_of_another_user_is_refused_by_name(tmp_path, request):
