@@ -60,6 +60,11 @@ def test_a_data_directory_of_another_user_is_refused(socket_dir, monkeypatch, an
 
 def test_a_directory_above_of_another_user_is_refused_by_name(tmp_path, request):
     tmp_path.chmod(0o700)
+    if os.geteuid() == 0:
+        os.chown(tmp_path, 2, -1)  # A directory of root itself is accepted.
+        with pytest.raises(personal._Refused):
+            personal._check_ancestors([tmp_path])
+        return
     personal._check_ancestors([tmp_path])
     request.getfixturevalue("another_user")
     with pytest.raises(personal._Refused, match="must belong to this user or root") as refusal:
