@@ -120,6 +120,7 @@ class FocusedServer:
             liveness=self.liveness,
             maintenance_cadence=self.maintenance_cadence,
             reconciliation_ledger_path=getattr(self, "ledger_path", None),
+            allow_room_hiding=getattr(self, "allow_room_hiding", False),
         )
         config = uvicorn.Config(
             app,

@@ -61,7 +61,9 @@ def close_for_lost_leadership(stack, room_id, ledger):
 @pytest.mark.scenario("NS-47", "A person creates, widens and narrows a hidden room with the keyboard alone")
 def test_a_hidden_room_is_managed_with_the_keyboard_and_in_a_narrow_window(ws):
     ledger = str(ws.path("reconciliation.jsonl"))
-    with room_sync_stack(ws, server_args=("--allow-private-rooms", "--reconciliation-ledger", ledger)) as stack:
+    with room_sync_stack(ws, server_args=(
+        "--allow-private-rooms", "--reconciliation-ledger", ledger, "--allow-room-hiding",
+    )) as stack:
         for name in (LONG_NAME, "third"):
             account_cli(stack.relay.upstream, "create", name, password=new_secret())
         writer = stack.api.call(
@@ -231,3 +233,39 @@ def test_a_hidden_room_is_managed_with_the_keyboard_and_in_a_narrow_window(ws):
                 assert revived != room_id
                 accounts = stack.api.call("GET", f"/v1/rooms/{revived}/visible-to", stack.reader.token)["accounts"]
                 assert {account["username"] for account in accounts} == {"reader", LONG_NAME}
+
+                # An open room is hidden from its settings. The harmless answer comes first.
+                tab_to(page, "#back", back=True)
+                page.keyboard.press("Enter")
+                opened = stack.api.create_room(stack.reader, name="Open until now")
+                stack.api.read_and_ack_board(stack.reader, opened)
+
+                def found():
+                    rooms = stack.api.call("GET", "/v1/room-directory", stack.writer.token)["rooms"]
+                    return opened in {room["room_id"] for room in rooms}
+
+                assert found()
+                expect(page.locator(f"[data-room='{opened}']")).to_be_visible()
+                tab_to(page, f"[data-room='{opened}']")
+                page.keyboard.press("Enter")
+                expect(page.locator("#compact-room")).to_contain_text("Open until now")
+                tab_to(page, SETTINGS)
+                page.keyboard.press("Enter")
+                tab_to(page, "#settings-open-visibility")
+                page.keyboard.press("Enter")
+                expect(page.locator("#hide-room-ask")).to_be_visible()
+                tab_to(page, "#hide-room-ask")
+                page.keyboard.press("Enter")
+                expect(page.locator("#hide-room-no")).to_be_focused()
+                assert overflow(page, "#room-settings-drawer", ".settings-drawer-body") == []
+                page.keyboard.press("Enter")
+                expect(page.locator("#hide-room-ask")).to_be_focused()
+                assert found()
+                page.keyboard.press("Enter")
+                tab_to(page, "#hide-room-yes", back=True)
+                page.keyboard.press("Enter")
+                expect(page.locator(PANE)).to_be_visible()
+                expect(page.locator(STATUS)).to_contain_text("This room is now hidden.")
+                expect(rows).to_have_count(1)
+                expect(page.locator("#compact-room .room-hidden-label")).to_have_text("Hidden")
+                assert not found()

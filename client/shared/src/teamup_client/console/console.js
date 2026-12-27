@@ -1,5 +1,5 @@
 import {roomShareDialog} from "/console-room-share.mjs";
-import {hiddenLabel, hiddenRoomDialog, isHidden, roomVisibleTo} from "/console-hidden-rooms.mjs";
+import {hiddenLabel, hiddenRoomDialog, isHidden, roomHiding, roomVisibleTo} from "/console-hidden-rooms.mjs";
 import {startSettings, startSetup, connectionAlternatives, selectConnection} from "/console-settings.mjs";
 import {directMessages, dmAvailable} from "/console-dms.mjs";
 import {maintenanceNoticePanel} from "/console-maintenance-notice.mjs";
@@ -254,6 +254,7 @@ function renderCapabilities() {
   roomShare.observe();
   hiddenRooms.observe();
   visibleTo.observe();
+  hideRoom.render();
   for (const [id, capability] of [
     ["tasks-tab", "tasks"], ["focus-tab", "focused_rooms"], ["room-settings-btn", "room_settings"],
     ["open-retention", "retention"], ["open-room-archive", "archive"], ["board-toggle", "board"],
@@ -567,6 +568,7 @@ const focused = focusedRoomPanel({
   nativeShell: () => state.workspace?.native_shell === true,
   openRoom,
   changed: refresh,
+  policyRead: (policy) => hideRoom.show(policy),
 });
 
 const members = roomMembers({
@@ -703,6 +705,17 @@ const visibleTo = roomVisibleTo({
   },
   nativeShell: () => state.workspace?.native_shell === true,
   canOpen: (id) => state.workspace.rooms.some((room) => room.id === id),
+});
+
+const hideRoom = roomHiding({
+  get, request: read, changed: refresh,
+  available: () => !readOnly(),
+  nativeShell: () => state.workspace?.native_shell === true,
+  subject: () => {
+    const room = activeRoom();
+    const session = sessionFor(state.focusActor);
+    return state.page === "room" && room && session ? {room, session} : null;
+  },
 });
 
 const archiveDialog = get("room-archive-dialog");
@@ -894,6 +907,7 @@ function closeRoomSettingsDrawer() {
     visibleTo.reset();
     if (roomSettingsDrawer.contains(document.activeElement)) roomSettingsBtn.focus();
   }
+  hideRoom.reset();
   activeSettingsPane = null;
   roomSettingsDrawer.hidden = true;
   roomSettingsBackdrop.hidden = true;
@@ -1731,6 +1745,7 @@ function changeAuthority({keepEntries = false} = {}) {
 function clearCachedViews({keepEntries = false} = {}) {
   changeAuthority({keepEntries});
   visibleTo.reset();
+  hideRoom.reset();
   clearRoomViews();
   state.requestNumber++;
   state.roomRead = null;
@@ -1756,6 +1771,7 @@ function showConnection(snapshot, {clear = true} = {}) {
   if (currentAuthority !== null && currentAuthority !== authority) {
     changeAuthority({keepEntries: authority === "authorized" || connectionLost(snapshot)});
     visibleTo.reset();
+    hideRoom.reset();
   }
   currentAuthority = snapshot ? authority : null;
   if (authority === "authorized" && (phase === "live" || lastAuthorizedAt === null)) {
@@ -1974,7 +1990,13 @@ function applyWorkspace(snapshot, {revalidate = false, background = false} = {})
     if (!readOnly()) {
       refreshRoomRoster();
       boardPanel.refresh();
-      if (activeSettingsPane === "pool" || activeSettingsPane === "invite" || activeSettingsPane === "visibility") {
+      if (activeSettingsPane === "visibility" && isHidden(active)) {
+        // Somebody hid this room, so it has a list instead of the public/private switch.
+        renderRoomView();
+        hideRoom.reset();
+        visibleTo.announce(active.id, "This room is now hidden. Only these accounts can find it.");
+        openRoomSettingsDrawer("visible-to");
+      } else if (activeSettingsPane === "pool" || activeSettingsPane === "invite" || activeSettingsPane === "visibility") {
         void focused.refresh({forceSettings: true});
       } else if (activeSettingsPane === "visible-to") {
         void visibleTo.refresh();

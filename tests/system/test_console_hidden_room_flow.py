@@ -67,6 +67,12 @@ class Page:
         )
         return answer.status_code, answer.json()
 
+    def hide(self, room_id, revision):
+        answer = self.console.post(
+            f"{LIST}/enable", headers=self.origin, params={"room": room_id}, json={"policy_revision": revision}
+        )
+        return answer.status_code, answer.json()
+
     def visible_to(self, room_id):
         return self.console.get(LIST, params={"session": self.session, "room": room_id}).json()
 
@@ -174,6 +180,44 @@ def test_the_directory_shows_a_hidden_room_only_while_the_account_can_see_it(ws)
             )
             wait_for(lambda: page.room(listed) is None, timeout=8, what="the room to leave the Workspace")
             assert page.workspace()["directory_available"] is True
+
+
+@pytest.mark.parametrize("allowed", [True, False], ids=["allowed", "switched-off"])
+def test_a_person_hides_a_room_that_already_exists(ws, allowed):
+    arguments = (*hidden_server_args(ws), *(("--allow-room-hiding",) if allowed else ()))
+    with room_sync_stack(ws, server_args=arguments) as stack:
+        room_id = stack.api.create_room(stack.reader, name="Open until now")
+        stack.api.read_and_ack_board(stack.reader, room_id)
+        child = stack.api.call(
+            "POST", f"/v1/rooms/{room_id}/children", stack.reader.token,
+            json={"name": "Side", "client_request_id": "side", "visibility": "public"},
+        )["room_id"]
+
+        def found():
+            rooms = stack.api.call("GET", "/v1/room-directory", stack.writer.token)["rooms"]
+            return {room["room_id"] for room in rooms} & {room_id, child}
+
+        assert found() == {room_id, child}
+        with loopback_console(stack) as console:
+            page = Page(console, console_session_id(console, stack.reader))
+            (session,) = [s for s in page.workspace()["sessions"] if s["id"] == page.session]
+            assert session.get("room_hiding") is (True if allowed else None)
+            if not allowed:
+                assert page.hide(room_id, 1) == (409, {"state": "unsupported"})
+                assert "visible_to_enabled" not in page.room(room_id)
+                return
+            assert page.hide(room_id, 1) == (409, {"state": "conflict"})  # the public child
+            stack.api.call("POST", f"/v1/rooms/{child}/archive", stack.reader.token)
+            assert page.hide(room_id, 9) == (409, {"state": "conflict"})
+            assert found() == {room_id}
+            status, hidden = page.hide(room_id, 1)
+            assert (status, hidden["state"], hidden["visible_to"]) == (200, "ready", ["reader"])
+            assert found() == set()
+            wait_for(
+                lambda: page.room(room_id).get("visible_to_enabled") is True, timeout=8, what="the Workspace to show it"
+            )
+            assert page.visible_to(room_id)["visible_to"] == ["reader"]
+            assert page.hide(room_id, 2) == (409, {"state": "conflict"})  # once and for all
 
 
 def test_one_headless_client_keeps_the_directories_of_two_accounts_apart(ws):

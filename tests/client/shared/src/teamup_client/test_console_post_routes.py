@@ -209,6 +209,7 @@ ROUTES = (
     ),
     room("/api/room-visible-to/grant", "reader.grant_room_visibility", {"username": "bob"}, "bob"),
     room("/api/room-visible-to/revoke", "reader.revoke_room_visibility", {"username": "bob"}, "bob"),
+    room("/api/room-visible-to/enable", "reader.hide_room", {"policy_revision": 4}, 4),
     Route(
         "/api/private-retention-approvals",
         (call("reader.approve_private_retention", {"member_id": MEMBER, "policy_digest": "d" * 64}),),

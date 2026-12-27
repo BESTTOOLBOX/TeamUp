@@ -554,3 +554,24 @@ test("a refused room read still discards the answer of another read under way", 
   await settle();
   assert.doesNotMatch(page.get("visible-to-list").textContent, /zoe/);
 });
+
+test("a room that is hidden while its settings are open shows its list instead of the switch", async (t) => {
+  const c = await openConsole(t);
+  Object.assign(c.server.workspace.sessions[0], {room_hiding: true});
+  c.server.planned["/api/room-trusted-pool"] = Promise.resolve(
+    {state: "ready", policy_revision: 7, visibility: "private", can_manage_pool: true, accounts: [], proposals: []});
+  c.server.planned["/api/room-visible-to/enable"] = Promise.resolve({state: "ready"});
+  await c.update();
+  await c.open(PRIVATE, "visibility");
+  assert.equal(c.get("hide-room-section").hidden, false);
+  await c.get("hide-room-ask").fire("click");
+  c.server.writes.length = 0;
+  c.server.workspace.rooms[2].visible_to_enabled = true;
+  await c.get("hide-room-yes").fire("click");
+  await settle();
+  assert.deepEqual(c.server.writes, [["/api/room-visible-to/enable", {room: PRIVATE}, {policy_revision: 7}]]);
+  assert.deepEqual(["visibility", "visible-to"].map((pane) => c.get("settings-pane-" + pane).hidden), [true, false]);
+  assert.equal(c.get("room-settings-drawer").hidden, false);
+  assert.match(c.get("visible-to-status").textContent, /^This room is now hidden/);
+  assert.match(c.get("visible-to-list").textContent, /dana/);
+});

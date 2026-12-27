@@ -304,6 +304,10 @@ class _UpdateRoomVisibility(_Body):
     retention_approval_id: _Identifier | None = None
 
 
+class _EnableRoomVisibleTo(_Body):
+    policy_revision: Annotated[int, Field(strict=True, ge=1)]
+
+
 class _RevivePrivateRoom(_Body):
     member_id: _Identifier
     client_request_id: _ShortText | None = None
@@ -1715,6 +1719,16 @@ class Gateway:
         ) -> dict:
             _no_store(response)
             return collaboration.revoke_room_visibility(token, room_id, body.username)
+
+        @app.post(
+            "/v1/account/rooms/{room_id}/visible-to/enable",
+            dependencies=[Depends(_require_utf8)],
+        )
+        def enable_room_visible_to(
+            token: _Bearer, room_id: _Identifier, body: _EnableRoomVisibleTo, response: Response
+        ) -> dict:
+            _no_store(response)
+            return collaboration.enable_room_visible_to(token, room_id, body.policy_revision)
 
         @app.post(
             "/v1/account/rooms/{room_id}/revive",

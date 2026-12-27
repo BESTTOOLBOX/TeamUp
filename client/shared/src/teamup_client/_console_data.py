@@ -351,6 +351,7 @@ class SessionLifecycle(Protocol):
     async def console_create_hidden_room(self, session_id: str, params: dict) -> dict: ...
 
     async def console_change_visible_to(self, room_id: str, username: str, *, revoke: bool) -> dict: ...
+    async def console_hide_room(self, room_id: str, policy_revision: int) -> dict: ...
 
     async def console_maintenance_notice(self) -> dict: ...
 
@@ -424,7 +425,7 @@ class ConsoleReader:
         # and the Server scope it was confirmed under.
         self._dm_capabilities: dict[tuple[str, int, str, tuple, int, int], bool] = {}
         # The same for hidden rooms (client-console.md#hidden-rooms-795).
-        self._hidden_rooms_answer: tuple[tuple, bool] | None = None
+        self._hidden_rooms_answer: tuple[tuple, dict] | None = None
         self._connection_epoch = 0
         self._transport_faults = 0
 
@@ -838,14 +839,14 @@ class ConsoleReader:
         self._dm_capabilities[key] = supported
         return supported
 
-    async def _hidden_rooms_offered(self, references: list[ConsoleSession]) -> bool:
-        """Whether this Server offers hidden rooms: one answer serves every session.
+    async def _hidden_rooms_offered(self, references: list[ConsoleSession]) -> dict:
+        """What this Server offers for hidden rooms, as session fields: one answer serves every session.
 
         Like the DM index, only a real answer is remembered, for this connection alone.
         """
         session = next(filter(self._session_secure_private, references), None)
         if session is None:
-            return False
+            return {}
         key = (self._current_version_scope(), self._connection_epoch, self._transport_faults)
         if self._hidden_rooms_answer is None or self._hidden_rooms_answer[0] != key:
             try:
@@ -856,9 +857,12 @@ class ConsoleReader:
                     )
             except (ClientError, TimeoutError) as exc:
                 if not isinstance(exc, ClientError) or exc.code != "not_found":
-                    return False
+                    return {}
                 answer = None  # A Server without the route is an older one.
-            self._hidden_rooms_answer = (key, _hidden_rooms.offered(answer))
+            self._hidden_rooms_answer = (key, {
+                **({"hidden_rooms": True} if _hidden_rooms.offered(answer) else {}),
+                **({"room_hiding": True} if _hidden_rooms.hiding_offered(answer) else {}),
+            })
         return self._hidden_rooms_answer[1]
 
     async def _dm_index_flags(
@@ -1160,8 +1164,8 @@ class ConsoleReader:
             ):
                 if negotiated.get(session["id"]) is True:
                     session["dm_index"] = True
-                if hidden_rooms and session["state"] == "ready":
-                    session["hidden_rooms"] = True
+                if session["state"] == "ready":
+                    session.update(hidden_rooms)
         member_ids = {
             session["id"]: session.get("member_id")
             for session in sessions
@@ -1658,6 +1662,11 @@ class ConsoleReader:
     async def revoke_room_visibility(self, room_id: str, username: str) -> dict:
         return await self._hidden_room_write(
             lambda lifecycle: lifecycle.console_change_visible_to(room_id, username, revoke=True)
+        )
+
+    async def hide_room(self, room_id: str, policy_revision: int) -> dict:
+        return await self._hidden_room_write(
+            lambda lifecycle: lifecycle.console_hide_room(room_id, policy_revision)
         )
 
     async def confirm_trusted_pool(

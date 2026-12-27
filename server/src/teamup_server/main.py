@@ -69,6 +69,7 @@ def create_app(
     maintenance_cadence: timedelta | None = MAINTENANCE_CADENCE,
     liveness: LivenessPolicy | None = None,
     allow_private_room_creation: bool = True,
+    allow_room_hiding: bool = False,
     private_archive_dir: str | Path | None = None,
     private_archive_destination: str | None = None,
     private_archive_policy_summary: str | None = None,
@@ -87,6 +88,7 @@ def create_app(
         maintenance_cadence=maintenance_cadence,
         liveness=liveness,
         allow_private_room_creation=allow_private_room_creation,
+        allow_room_hiding=allow_room_hiding,
         private_archive_dir=private_archive_dir,
         private_archive_destination=private_archive_destination,
         private_archive_policy_summary=private_archive_policy_summary,
@@ -114,6 +116,7 @@ def _compose(
     maintenance_cadence: timedelta | None = MAINTENANCE_CADENCE,
     liveness: LivenessPolicy | None = None,
     allow_private_room_creation: bool = True,
+    allow_room_hiding: bool = False,
     private_archive_dir: str | Path | None = None,
     private_archive_destination: str | None = None,
     private_archive_policy_summary: str | None = None,
@@ -135,6 +138,7 @@ def _compose(
         clock=clock,
         liveness=liveness,
         allow_private_room_creation=allow_private_room_creation,
+        allow_room_hiding=allow_room_hiding,
         private_archive_dir=private_archive_dir,
         private_archive_destination=private_archive_destination,
         private_archive_policy_summary=private_archive_policy_summary,
@@ -461,6 +465,12 @@ def main() -> None:
         help="Allow creating invite-only private rooms (enabled by default)",
     )
     parser.add_argument(
+        "--allow-room-hiding",
+        action="store_true",
+        help="Let people hide a room that already exists. Needs --reconciliation-ledger. Turn it on only "
+        "after the update to this release is accepted: the release before cannot read what it writes",
+    )
+    parser.add_argument(
         "--private-archive-dir",
         type=Path,
         help="Deployment-owned directory for opt-in indefinite private-room archives",
@@ -520,6 +530,7 @@ def main() -> None:
             ),
             leadership_deaf_grace=args.leadership_deaf_grace,
             allow_private_room_creation=args.allow_private_rooms,
+            allow_room_hiding=args.allow_room_hiding,
             private_archive_dir=args.private_archive_dir,
             reconciliation_ledger_path=args.reconciliation_ledger,
             setup=setup,

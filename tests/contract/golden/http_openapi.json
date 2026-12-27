@@ -701,6 +701,62 @@
         "summary": "Grant Room Visibility As Account"
       }
     },
+    "/v1/account/rooms/{room_id}/visible-to/enable": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true,
+            "schema": {
+              "title": "Room Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_EnableRoomVisibleTo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Enable Room Visible To V1 Account Rooms  Room Id  Visible To Enable Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Enable Room Visible To"
+      }
+    },
     "/v1/account/rooms/{room_id}/visible-to/revoke": {
       "post": {
         "parameters": [
@@ -7020,6 +7076,21 @@
         "membership_id"
       ],
       "title": "_DeputyAppointment",
+      "type": "object"
+    },
+    "_EnableRoomVisibleTo": {
+      "additionalProperties": false,
+      "properties": {
+        "policy_revision": {
+          "minimum": 1.0,
+          "title": "Policy Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "policy_revision"
+      ],
+      "title": "_EnableRoomVisibleTo",
       "type": "object"
     },
     "_Enrollment": {

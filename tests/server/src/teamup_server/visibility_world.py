@@ -142,6 +142,7 @@ class World:
     root: Path
     clock: Clock = field(default_factory=Clock)
     allow_private: bool = True
+    hiding: bool = True
     ledger: bool = True  # hidden rooms need the reconciliation ledger
     legacy_keys: dict[str, str] = field(default_factory=dict)  # members without an account
     stall_after: int | None = None  # seconds until a silent task is stalled
@@ -164,11 +165,13 @@ class World:
         ledger_path = self.root / "reconciliation.jsonl" if self.ledger else None
         self.core = Collaboration(
             self.db_path, self.legacy_keys, clock=self.clock, allow_private_room_creation=self.allow_private,
+            allow_room_hiding=self.hiding,
             reconciliation_ledger_path=ledger_path, task_stall_after=self.stall_after,
             task_reminder_interval=self.stall_after,
         )
         self.composed_client = _Requests(create_app(
             self.db_path, self.legacy_keys, clock=self.clock, allow_private_room_creation=self.allow_private,
+            allow_room_hiding=self.hiding,
             reconciliation_ledger_path=ledger_path,
         )) if self.composed else None
 
@@ -348,6 +351,9 @@ def room_requests(ids: dict[str, str]) -> dict[str, list[tuple[str, dict | None]
             ("", {"policy_revision": 99, "visibility": "private"}),
         ],
         "POST /v1/account/rooms/{room_id}/visible-to": [("", {"username": ids["self_username"]})],
+        "POST /v1/account/rooms/{room_id}/visible-to/enable": [
+            ("", {"policy_revision": 1}), ("", {"policy_revision": 99}),
+        ],
         "POST /v1/account/rooms/{room_id}/visible-to/revoke": [("", {"username": "alice"})],
         "POST /v1/rooms/{room_id}/archive": [("", None)],
         "POST /v1/rooms/{room_id}/board": [("", {"version": 1, "rules": "r", "protocol": "p"})],

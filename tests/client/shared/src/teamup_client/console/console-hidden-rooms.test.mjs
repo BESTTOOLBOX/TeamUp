@@ -1,7 +1,7 @@
 // docs/modules/client-console.md#hidden-rooms-795
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {hiddenRoomDialog, roomVisibleTo} from "../../../../../../client/shared/src/teamup_client/console/console-hidden-rooms.mjs";
+import {hiddenRoomDialog, roomHiding, roomVisibleTo} from "../../../../../../client/shared/src/teamup_client/console/console-hidden-rooms.mjs";
 
 const room = "247629c4-8e54-4d0e-8b25-7a8c43bf85b2";
 const parentRoom = "1fb1fae4-88ac-4bb8-aec1-be36cb403825";
@@ -540,4 +540,159 @@ test("an answer for another room or member is dropped", async (t) => {
   finish({state: "ready", accounts: [creator, dana]});
   await reading;
   assert.equal(p.el("list").textContent, "");
+});
+
+function hiding(t, {respond = () => ({state: "ready"}), changed = async () => {}, actor = {}, open = {}, nativeShell = false} = {}) {
+  const p = page(t, respond);
+  const now = {
+    room: {id: room, visibility: "public", ...open}, session: {...session, room_hiding: true, ...actor}, available: true,
+  };
+  const api = roomHiding({
+    ...p, subject: () => now.room && {room: now.room, session: now.session}, nativeShell: () => nativeShell,
+    available: () => now.available, changed: () => changed(now),
+  });
+  const policy = {manageable: true, revision: 4, visibility: "public"};
+  api.show(policy);
+  return {...p, api, now, policy, el: (name) => p.get("hide-room-" + name)};
+}
+
+test("hiding is offered for an open root room to a person who manages it, where the Server allows it", (t) => {
+  assert.equal(hiding(t).el("section").hidden, false);
+  for (const [why, options] of Object.entries({
+    "a Server that does not let people hide rooms": {actor: {room_hiding: undefined}},
+    "a child room": {open: {parent_room_id: parentRoom}},
+    "a room that is already hidden": {open: {visible_to_enabled: true}},
+    "a closed room": {open: {archived_at: "2026-12-01T10:00:00Z"}},
+    "the native Windows desktop": {nativeShell: true},
+  })) assert.equal(hiding(t, options).el("section").hidden, true, why);
+  const h = hiding(t);
+  h.api.show({...h.policy, manageable: false});
+  assert.equal(h.el("section").hidden, true);
+});
+
+test("hiding asks first, with the harmless answer in focus, and keeping sends nothing", (t) => {
+  const h = hiding(t);
+  assert.equal(h.el("confirm").hidden, true);
+  h.el("ask").click();
+  assert.deepEqual([h.el("ask").hidden, h.el("confirm").hidden, h.focused()], [true, false, h.el("no")]);
+  assert.equal(h.el("private").hidden, false);  // It is public now, so it also becomes private.
+  h.el("no").click();
+  assert.deepEqual([h.el("ask").hidden, h.el("confirm").hidden, h.focused()], [false, true, h.el("ask")]);
+  h.api.show({...h.policy, visibility: "private"});
+  h.el("ask").click();
+  assert.equal(h.el("private").hidden, true);
+  assert.deepEqual(h.writes, []);
+});
+
+test("a confirmation sends the revision that was shown, once, and leaves the hidden room to its list", async (t) => {
+  let answer;
+  const h = hiding(t, {
+    respond: () => new Promise((resolve) => { answer = resolve; }),
+    changed: async (now) => { now.room = {...now.room, visible_to_enabled: true}; },
+  });
+  h.el("ask").click();
+  const pending = h.el("yes").click();
+  assert.deepEqual([h.el("yes").disabled, h.el("no").disabled], [true, true]);
+  h.el("yes").listeners.click();  // A second click that was already on its way.
+  h.api.show({...h.policy, revision: 5});  // The Server's own change must not look like somebody else's.
+  assert.match(h.el("status").textContent, /^Hiding/);
+  answer({state: "ready"});
+  await pending;
+  assert.deepEqual(h.writes, [["/api/room-visible-to/enable", {room}, {policy_revision: 4}]]);
+  assert.equal(h.el("section").hidden, true);
+});
+
+test("another revision, room or session takes the question back", (t) => {
+  const h = hiding(t);
+  h.el("ask").click();
+  h.api.show({...h.policy});
+  assert.equal(h.el("confirm").hidden, false);  // Nothing changed.
+  h.api.show({...h.policy, revision: 5});
+  assert.equal(h.el("confirm").hidden, true);
+  assert.match(h.el("status").textContent, /changed/);
+  h.el("ask").click();
+  h.now.room = {...h.now.room, id: parentRoom};
+  h.el("yes").click();  // The page did not draw the other room yet.
+  assert.deepEqual(h.writes, []);
+  h.api.show({...h.policy, revision: 5});
+  assert.deepEqual([h.el("confirm").hidden, h.el("status").textContent], [true, ""]);
+});
+
+for (const [name, respond, expected] of [
+  ["conflict", () => ({state: "conflict"}), /refused to hide this room.*public child room/],
+  ["forbidden", () => ({state: "forbidden"}), /leads this room, or is its deputy/],
+  ["unsupported", () => ({state: "unsupported"}), /does not let people hide existing rooms/],
+  ["unauthorized", () => ({state: "unauthorized"}), /Sign in/],
+  ["no answer", () => { throw new Error("lost"); }, /could not confirm.*label Hidden/],
+]) test("the answer is told in words: " + name, async (t) => {
+  let read = 0;
+  const h = hiding(t, {respond, changed: async () => { read++; }});
+  h.el("ask").click();
+  await h.el("yes").click();
+  assert.match(h.el("status").textContent, expected);
+  assert.equal(read, 1);  // The room is read again, and the request is not repeated.
+  assert.equal(h.writes.length, 1);
+  assert.deepEqual([h.el("confirm").hidden, h.focused()], [true, h.el("ask")]);
+});
+
+test("nothing is offered while the policy cannot be read, and an open question is taken back", (t) => {
+  const h = hiding(t);
+  h.el("confirm").append(h.el("yes"), h.el("no"));
+  h.el("ask").click();
+  h.api.show(null);
+  assert.equal(h.el("section").hidden, true);
+  assert.match(h.el("status").textContent, /cannot read the trusted accounts/);
+  assert.equal(h.focused(), h.get("room-settings-close"));
+  h.el("yes").listeners.click();
+  assert.deepEqual(h.writes, []);
+  h.api.show(h.policy);
+  assert.deepEqual([h.el("section").hidden, h.el("confirm").hidden], [false, true]);
+});
+
+test("nothing can be hidden while the connection is lost", (t) => {
+  const h = hiding(t);
+  h.el("ask").click();
+  h.now.available = false;
+  h.api.render();
+  assert.deepEqual([h.el("yes").disabled, h.el("no").disabled], [true, true]);
+  h.el("yes").listeners.click();
+  assert.deepEqual(h.writes, []);
+});
+
+test("a room that was hidden is not offered again while the Workspace is older", async (t) => {
+  const h = hiding(t);
+  h.el("ask").click();
+  await h.el("yes").click();
+  assert.match(h.el("status").textContent, /now hidden.*as soon as/);
+  assert.equal(h.el("section").hidden, true);
+  assert.equal(h.focused(), h.get("room-settings-close"));
+  h.api.reset();
+  h.api.show({...h.policy, revision: 5});
+  assert.equal(h.el("section").hidden, true);
+});
+
+test("closing and opening the settings again does not allow a second request", async (t) => {
+  let answer;
+  const h = hiding(t, {respond: () => new Promise((resolve) => { answer = resolve; })});
+  h.el("ask").click();
+  const pending = h.el("yes").click();
+  h.api.reset();
+  h.api.show(h.policy);
+  assert.match(h.el("status").textContent, /^Hiding/);
+  assert.equal(h.el("ask").disabled, true);
+  h.el("ask").listeners.click();
+  h.el("yes").listeners.click();
+  assert.equal(h.writes.length, 1);
+  answer({state: "forbidden"});
+  await pending;
+  assert.match(h.el("status").textContent, /leads this room/);
+  assert.equal(h.el("ask").disabled, false);
+});
+
+test("the focus stays in the pane when a changed revision takes the question back", (t) => {
+  const h = hiding(t);
+  h.el("confirm").append(h.el("yes"), h.el("no"));
+  h.el("ask").click();
+  h.api.show({...h.policy, revision: 5});
+  assert.equal(h.focused(), h.el("ask"));
 });

@@ -833,7 +833,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .hidden-room-add input { flex: 1; }
 .hidden-room-add button { flex: none; }
 /* Out of the layout but never display: none, so a screen reader announces the first text. */
-:is(#hidden-room-connection, #hidden-room-status, #visible-to-status):empty { position: absolute; }
+:is(#hidden-room-connection, #hidden-room-status, #visible-to-status, #hide-room-status):empty { position: absolute; }
 #visible-to-hint:empty { display: none; }
 #hidden-room-dialog :is(button, input, select, textarea):disabled { cursor: default; opacity: .55; }
 #hidden-room-dialog summary { margin-top: 12px; cursor: pointer; }

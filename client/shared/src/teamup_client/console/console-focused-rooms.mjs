@@ -850,6 +850,7 @@ export function focusedRoomPanel(context) {
     if (!poolSection) return;
     if (!pool) {
       poolSection.hidden = true;
+      context.policyRead?.(null);
       return;
     }
     poolSection.hidden = false;
@@ -860,6 +861,10 @@ export function focusedRoomPanel(context) {
       if (!activeIds.has(id)) proposalChecks.delete(id);
     }
     const manageable = canManagePool();
+    context.policyRead?.({
+      manageable, revision: pool.policy_revision,
+      visibility: (pool.visibility ?? room?.visibility) === "private" ? "private" : "public",
+    });
     if (poolList) {
       draw(poolList, JSON.stringify([pool.policy_revision, accounts, manageable]), () =>
         accounts.length ? accounts.map((acct) => {

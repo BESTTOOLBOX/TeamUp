@@ -76,7 +76,8 @@ class _Deployment:
 
     def start(self) -> None:
         self.server = Server(
-            self.ws, {}, db=self.db, server_args=("--reconciliation-ledger", str(self.ledger))
+            self.ws, {}, db=self.db,
+            server_args=("--reconciliation-ledger", str(self.ledger), "--allow-room-hiding"),
         ).start()
         self.api = Api(self.server.url)
 

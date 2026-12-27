@@ -209,6 +209,21 @@ def test_one_capability_answer_serves_every_session_until_the_connection_changes
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(("answer", "expected"), [
+    ({"room_visibility": True, "room_hiding": True}, True),
+    ({"room_visibility": True}, None),
+    ({"room_visibility": True, "room_hiding": "yes"}, None),
+    ({"room_hiding": True}, None),
+])
+def test_hiding_an_existing_room_is_offered_only_where_the_server_says_so(answer, expected):
+    class Answers(Server):
+        async def __call__(self, method, path, token, **request):
+            return answer if path == CAPABILITIES else await super().__call__(method, path, token, **request)
+
+    workspace = asyncio.run(console(Answers(), own={OWN}).workspace())
+    assert [session.get("room_hiding") for session in workspace["sessions"]] == [expected] * 2
+
+
 @pytest.mark.parametrize(("answer", "asked"), [
     (False, 1),
     (ClientError("not_found", "Unknown route"), 1),  # an older Server is an answer
