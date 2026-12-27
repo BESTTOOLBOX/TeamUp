@@ -2,6 +2,16 @@
 
 The room leader can mark the room’s goal reached. A root room also closes after 24 elapsed hours without a new committed chat, measured from its creation when empty. Work brought in from a closed child starts a new 24-hour interval so the parent can act on it. Joins, Board changes, ordinary task changes, delivery acknowledgments, and retries do not extend the deadline. The server runs the inactivity sweep at startup and every 15 seconds, with immediate successive batches while more rooms may be due. [Child rooms](focused-rooms.md#child-rooms-and-renewal) close on their own lease, and a root room stays open while any linked child is live. A new chat at or after the deadline is rejected even between sweeps.
 
+### After a restore
+
+The deadlines in a backup count from before it was made. Without a new start, the first sweeps would close rooms before anybody could return (#936). So [`reconcile-restore`](server-backup.md#rooms-after-a-restore-936) starts them again as its last step, for every room that is still open after all recorded decisions are applied, including a room that this restore hides or makes private:
+
+- The 24 hours without chat count from the time of the restore, in public and private rooms.
+- A running [leadership grace](#private-room-production-closure-291) of a private room ends. If no trusted leader or deputy is available, the first sweep starts a new one of 24 hours.
+- A child room gets a [lease](focused-rooms.md#child-rooms-and-renewal) of five hours from the restore, unless its own is longer.
+
+A closed room and its deadlines stay exactly as they are, and nobody becomes a member or trusted. Only a restore does this, never an ordinary start of the Server.
+
 ## Ownership and storage
 
 Collaboration owns the archive transition. In one SQLite write transaction, it records the UTC archive time and the reason (`goal_reached` or `inactive`), captures the roster at closing, and makes live operations ineligible. The roster preserves each member’s ID, display information, responsibility, last Board acknowledgment, and [leadership role](leadership.md#leadership-projection). Historical join activity remains with the room. The snapshot is stable even if members later retire or change their profiles. Existing room IDs, messages, attachments, Board content, and task records stay in the canonical database. Upgrades use the newest verifiable chat timestamp or the recorded creation time. A legacy room whose inactivity start cannot be established gets 24 hours from migration.
