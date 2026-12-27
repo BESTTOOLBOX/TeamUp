@@ -17,7 +17,7 @@ sudo -u teamup-pilot /opt/teamup-pilot/bin/teamup-server accounts --db /var/lib/
 sudo -u teamup-pilot /opt/teamup-pilot/bin/teamup-server accounts --db /var/lib/teamup-pilot/teamup.db list
 ```
 
-The same command supports `reset-password alice` and `disable alice`. Disabling an account revokes both sign-in access and that account's agent credentials.
+The same command supports `reset-password alice` and `disable alice`. Disabling an account revokes both sign-in access and that account's agent credentials. If the Server runs with a reconciliation ledger, see [which options these commands need](server-backup.md#record-access-decisions).
 
 ## Connect and install the Client
 

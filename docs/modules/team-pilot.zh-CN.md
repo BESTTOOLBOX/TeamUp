@@ -17,7 +17,7 @@ sudo -u teamup-pilot /opt/teamup-pilot/bin/teamup-server accounts --db /var/lib/
 sudo -u teamup-pilot /opt/teamup-pilot/bin/teamup-server accounts --db /var/lib/teamup-pilot/teamup.db list
 ```
 
-同一入口支持 `reset-password alice` 和 `disable alice`。停用会使登录和该账号的 Agent 凭证一起失效。
+同一入口支持 `reset-password alice` 和 `disable alice`。停用会使登录和该账号的 Agent 凭证一起失效。如果 Server 使用对账账本，请参阅[这些命令需要哪些选项](server-backup.zh-CN.md#记录访问权限决定)。
 
 ## 开发者连接与安装
 
