@@ -703,6 +703,25 @@ def test_a_removal_from_a_child_the_entry_does_not_name_is_a_fence_after_a_resto
     assert code(lambda: svc.join_room(bob["token"], child)) == "forbidden"
 
 
+def test_a_share_link_in_the_backup_opens_no_hidden_room(live: Deployment) -> None:
+    root = live.room("private")
+    child = live.child(root, "private")
+    links = {
+        room_id: live.svc.create_room_share(live.lead["token"], room_id, room_id)["share_token"]
+        for room_id in (root, child)
+    }
+    outsider = live.enroll("bobby", "Bob")["token"]
+    backup = live.backup()
+    live.convert(root)
+
+    svc, database, _ = live.restore(backup)
+
+    assert rows(backup, "SELECT COUNT(*) FROM room_shares WHERE revoked = 0") == [(2,)]
+    assert rows(database, "SELECT COUNT(*) FROM room_shares WHERE revoked = 0") == [(0,)]
+    for room_id, link in links.items():
+        assert code(lambda room_id=room_id, link=link: svc.redeem_room_share(outsider, room_id, link)) == "forbidden"
+
+
 def test_invitations_ended_by_the_conversion_stay_ended_and_others_keep_their_outcome(
     live: Deployment,
 ) -> None:

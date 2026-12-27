@@ -562,14 +562,16 @@ export function roomHiding({get, request, subject, nativeShell, available, chang
       if (now && now === sending) status.textContent = "Hiding this room…";
     }
     scope = now;
-    if (read) view = read;
-    if (asked !== null && !sending && view.revision !== asked) {
+    view = read;  // Without a policy nothing is offered: what was read before may no longer hold.
+    if (asked !== null && !sending && view?.revision !== asked) {
       moved = confirm.contains(globalThis.document?.activeElement);
       asked = null;
-      status.textContent = "The trusted accounts or the visibility of this room changed. Look at them before you hide the room.";
+      status.textContent = view
+        ? "The trusted accounts or the visibility of this room changed. Look at them before you hide the room."
+        : "TeamUp cannot read the trusted accounts of this room right now. Nothing was changed.";
     }
     render();
-    if (moved && !section.hidden) ask.focus();
+    if (moved) (section.hidden ? get("room-settings-close") : ask).focus();
   }
   ask.addEventListener("click", () => {
     if (sending || !available() || !offered()) return;

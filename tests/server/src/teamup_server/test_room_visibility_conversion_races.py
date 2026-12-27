@@ -50,7 +50,9 @@ class HeldClock:
         with closing(sqlite3.connect(self.deployment.db, timeout=0, isolation_level=None)) as probe:
             try:
                 probe.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError:
+            except sqlite3.OperationalError as error:
+                if error.sqlite_errorcode & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
                 return True
             probe.execute("ROLLBACK")
             return False

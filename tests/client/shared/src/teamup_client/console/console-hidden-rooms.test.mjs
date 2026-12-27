@@ -635,6 +635,20 @@ for (const [name, respond, expected] of [
   assert.deepEqual([h.el("confirm").hidden, h.focused()], [true, h.el("ask")]);
 });
 
+test("nothing is offered while the policy cannot be read, and an open question is taken back", (t) => {
+  const h = hiding(t);
+  h.el("confirm").append(h.el("yes"), h.el("no"));
+  h.el("ask").click();
+  h.api.show(null);
+  assert.equal(h.el("section").hidden, true);
+  assert.match(h.el("status").textContent, /cannot read the trusted accounts/);
+  assert.equal(h.focused(), h.get("room-settings-close"));
+  h.el("yes").listeners.click();
+  assert.deepEqual(h.writes, []);
+  h.api.show(h.policy);
+  assert.deepEqual([h.el("section").hidden, h.el("confirm").hidden], [false, true]);
+});
+
 test("nothing can be hidden while the connection is lost", (t) => {
   const h = hiding(t);
   h.el("ask").click();

@@ -861,6 +861,10 @@ export function focusedRoomPanel(context) {
       if (!activeIds.has(id)) proposalChecks.delete(id);
     }
     const manageable = canManagePool();
+    context.policyRead?.({
+      manageable, revision: pool.policy_revision,
+      visibility: (pool.visibility ?? room?.visibility) === "private" ? "private" : "public",
+    });
     if (poolList) {
       draw(poolList, JSON.stringify([pool.policy_revision, accounts, manageable]), () =>
         accounts.length ? accounts.map((acct) => {
@@ -1001,9 +1005,6 @@ export function focusedRoomPanel(context) {
   function renderVisibility(room, manageable) {
     if (!visibilityCurrent || !visibilityForm) return;
     const isPrivate = (pool?.visibility ?? room?.visibility) === "private";
-    context.policyRead?.({
-      manageable, revision: pool.policy_revision, visibility: isPrivate ? "private" : "public",
-    });
     if (visibilitySub) {
       visibilitySub.textContent = isPrivate ? "Currently private (invite-only)" : "Currently public";
     }
