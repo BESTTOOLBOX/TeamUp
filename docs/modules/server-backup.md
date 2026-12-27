@@ -459,7 +459,7 @@ If the live ledger survived, use it instead: it is newer. Restore the database a
 
 ### Reconcile surviving decisions before promotion (#316)
 
-Run `teamup-server` with `--reconciliation-ledger /path/to/reconciliation.jsonl` stored outside the SQLite database file so minimal, non-content security decisions (private-room closures and their original 24-hour deadlines, account disables, membership revocations and invitation finalizations) survive database replacement. Each entry is scoped to the database's `deployment_id`, sequentially numbered, SHA-256 verified, and fsynced.
+Run `teamup-server` with `--reconciliation-ledger /path/to/reconciliation.jsonl` stored outside the SQLite database file so minimal, non-content security decisions (private-room closures and their original 24-hour deadlines, account disables, membership revocations and invitation finalizations) survive database replacement. Password changes, revoked grants, ended bindings, retired members and rooms made private survive it only with [one more option](#what-a-restore-undoes-821). Each entry is scoped to the database's `deployment_id`, sequentially numbered, SHA-256 verified, and fsynced.
 
 Use a regular file on a trusted local filesystem with reliable locking. All processes sharing a ledger must use the same deployment and locking protocol. Stop all writers before upgrade, restore, promotion or file replacement. Never rotate the file while it is open. Network shares and writers that bypass the lock are unsupported.
 
@@ -557,26 +557,80 @@ The backup and restore commands run outside TeamUp Server and Client. Deploy the
 
 ### What a restore undoes (#821)
 
-The ledger does not record every decision that ends access. A restore from an older backup undoes the following, even with a complete ledger. Before the Server starts again, note which of them happened after the backup, and repeat them.
+The ledger always records closed private rooms, disabled accounts, ended memberships, finished invitations and the decisions about hidden rooms. It records other decisions that end access only if the Server runs with one more option, `--record-access-decisions`. The option is off by default, because older releases refuse a ledger that holds these entries.
 
-| Undone by the restore | Repeat |
+| Decision after the backup | Restore without the option | Restore with the option |
+|---|---|---|
+| A password change or reset | The old password works again, and so do the sessions that the change had ended, until they expire. | The old password does not work. The account has no usable password until it is reset, and its sessions have ended. |
+| A revoked grant: Console, account management, Server updates, maintenance, logs or a transcript | The grant is back. | The grant is gone. |
+| A released binding or a takeover | The token of the earlier session works again. | That token is refused. No session is bound to the member. |
+| A retired member | The member and its token are active again. | The member is retired. |
+| A room made private | It is public again, and anybody can join. | It is private. |
+
+**Without the option,** note which of these decisions happened after the backup, and repeat them. Passwords and grants can be repeated before the Server starts, with `reset-password` and the matching `accounts` command, for example `revoke-console USERNAME`. The others need a running Server; repeat them before you let other people back in. The same is true for decisions from a time when the option was off: turning it on records nothing that was decided earlier.
+
+**Never recorded, with or without the option:**
+
+| Decision after the backup | After the restore |
 |---|---|
-| A password change or reset. The old password works again, and so do the sessions that the change had ended, until they expire. | `teamup-server accounts --db PATH reset-password USERNAME`, before the Server starts. |
-| A revoked grant: Console, account management, Server updates, maintenance, logs or a transcript. | The matching `accounts` command, for example `revoke-console USERNAME`, before the Server starts. |
-| A released binding or a takeover. The token of the earlier session works again. | Release the binding or take it over again. |
-| A retired member. The member and its token are active again. | Retire the member again. |
-| A room made private. It is public again, and anybody can join. A private room that was closed is not affected: its closure is recorded. | Make the room private again. |
-| An account removed from a room's trusted accounts. It is trusted again. Removing the account from the list of a hidden room is recorded. | Remove it again. |
+| A room made public | It is private again, which is stricter. Invitations that the change had revoked are pending again until they expire. Make the room public again, or revoke them. |
+| A public room closed | It is open again. Nobody gets in who could not get in before it was closed. Close it again. |
+| An account removed from a room's trusted accounts | It is trusted again. This is a known gap. Remove it again. Removing an account from the list of a hidden room is recorded. |
 
-The last four need a running Server. Repeat them before you let other people back in.
+#### Record access decisions
 
-**Disabling an account offline.** The Admin Console records a disabled account in the ledger. The local command does so only with the ledger that the Server runs with:
+Start the Server with both options:
+
+```sh
+teamup-server --db /path/to/teamup.db --reconciliation-ledger /path/to/reconciliation.jsonl --record-access-decisions
+```
+
+`--record-access-decisions` without `--reconciliation-ledger` is refused at the start. **Turn the option on only after the update to a release that knows it is accepted.** From the first recorded decision on, an earlier release refuses the ledger: it does not start with it and cannot replay it, so a rollback to it is no longer possible. This stays so when the option is turned off again.
+
+The entries hold IDs and counters only, never a password, a token, a hash of either, or free text:
+
+| Kind | Payload | Written by |
+|---|---|---|
+| `account_access_ended` | `owner_id`; `access`: `password`, `console_read`, `account_admin`, `server_deploy`, `maintenance_read`, `logs_read` or `transcript_read`; `room_id` for a transcript | a password change or reset, and every command that revokes a grant, also if the account did not hold it |
+| `member_access_ended` | `member_id`; `access`: `binding` or `member`; `binding_epoch` for a binding | a release, a takeover that ends the token of a bound session, and a retirement |
+| `room_made_private` | `room_id`, `policy_revision` | a change from public to private. Hiding a public room writes only its own `visible_to_enabled` entry. |
+
+An unknown value of `access` blocks reconciliation, like an unknown kind. Unknown additional fields are ignored. Like every other decision, the entry is written before the database commits, and a failed write refuses the decision.
+
+**Offline commands.** `reset-password` and the `revoke-…` commands record their decision with the ledger and the same option:
+
+```sh
+teamup-server accounts --db /path/to/teamup.db --ledger /path/to/reconciliation.jsonl --record-access-decisions reset-password USERNAME
+```
+
+Use both options if, and only if, the Server runs with `--record-access-decisions`. One without the other is refused for these commands. Without both, the command refuses if the database shows that access decisions are recorded here; otherwise it runs and prints a warning that a restore undoes it. Run it again with both options to add the entry. If the ledger cannot be written, nothing is changed.
+
+**Which entries a restore applies.** With each decision the database stores the digest of its ledger entry, one for each account and kind of access, member and kind of access, or room. The replay applies an entry unless the snapshot holds this entry or a later one about the same subject. It never compares clocks. So a new grant, a new binding or a new password that the snapshot holds after the decision stays. What was given again only after the backup is not in the snapshot; the restore then ends the access, which is the stricter result. The same happens if a decision was written to the ledger but its database commit failed and it was not tried again.
+
+**Look at these lists after a restore.** `reconcile-restore` names everything that these entries ended:
+
+```json
+"accounts_to_check": [{"username": "alice", "access": "password"}, {"username": "bob", "access": "transcript_read", "room_id": "…"}],
+"member_access_to_check": [{"member_id": "…", "access": "binding"}],
+"private_rooms_to_check": ["<room ID>"]
+```
+
+- **`accounts_to_check` with `password`:** nobody can sign in to this account, not even with the newest password, because the ledger never holds one. Reset it, and give the person the new password. An account manager can do so in the Admin Console. **If the only account manager is on the list, or an account with a Console, maintenance or Server update grant is, use the offline command above before the Server starts.** It needs no account, only access to the host as the Server's user. The account's agents stay connected; a password change does not end their access.
+- **`accounts_to_check` with another value:** the account lost this grant. If it was granted again after the backup, grant it again.
+- **`member_access_to_check` with `binding`:** no session is bound to this member. Its owner connects a session to it again. With `member`, the member was retired. A retirement cannot be undone.
+- **`private_rooms_to_check`:** the room was public in the backup and is private now, and so are the public rooms under it that are still open. If it was made public again after the backup, make it public again. A choice to keep the room's archive for longer is not restored; the room follows the ordinary backups.
+
+Each list is printed once: a second run has nothing left to end. After an update that was rolled back, the lists are in [`reconciliation.json`](server-update-worker.md#rollback-and-the-reconciliation-ledger).
+
+#### Disable an account offline
+
+The Admin Console records a disabled account in the ledger. The local command does so only with the ledger that the Server runs with:
 
 ```sh
 teamup-server accounts --db /path/to/teamup.db --ledger /path/to/reconciliation.jsonl disable USERNAME
 ```
 
-Run it as the Server's user. It writes the ledger first and then the database, like the Server. The file must exist. Without `--ledger`, the command refuses if the database shows that the deployment uses a ledger, that is, if it holds a hidden-room decision or was reconciled after a restore. In every other case it cannot know, so it disables the account and prints a warning. An account disabled that way has no entry, and a restore from an older backup enables it again. Run the command again with `--ledger` to add the entry. This also works for accounts that were disabled earlier, and for a disabled account that has an entry the command writes no second one. `--ledger` is refused with every other `accounts` command, because those are not recorded.
+Run it as the Server's user. It writes the ledger first and then the database, like the Server. The file must exist. Without `--ledger`, the command refuses if the database shows that the deployment uses a ledger, that is, if it holds a hidden-room decision or a recorded access decision, or was reconciled after a restore. In every other case it cannot know, so it disables the account and prints a warning. An account disabled that way has no entry, and a restore from an older backup enables it again. Run the command again with `--ledger` to add the entry. This also works for accounts that were disabled earlier, and for a disabled account that has an entry the command writes no second one. `disable` does not need `--record-access-decisions`. The commands that create an account, grant something or list accounts refuse `--ledger`, because they are not recorded.
 
 ### Hidden rooms need the ledger (#795)
 
