@@ -9,11 +9,10 @@ import stat
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from time import monotonic, sleep
 
-import httpx
 import pytest
 
 from tests import _personal as personal
@@ -254,15 +253,39 @@ def test_a_second_host_header_is_refused(served):
         assert raw.recv(65536).split(b" ")[1] in (b"400", b"403")
 
 
+def test_a_websocket_upgrade_meets_the_same_rules(data_dir):
+    process = personal.start(data_dir)
+    personal.wait_ready(data_dir, process)
+    upgrade = {
+        "Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+    }
+    with personal.client(data_dir) as http:
+        assert http.get("/v1/version", headers=upgrade).status_code == 200
+        assert http.get("/v1/version", headers={**upgrade, "Origin": "http://localhost"}).status_code == 403
+        assert http.get("/v1/version", headers={**upgrade, "Host": "evil.example"}).status_code == 403
+    process.terminate()
+    _, log = process.communicate(timeout=PROCESS_START_TIMEOUT)
+    assert "Traceback" not in log
+
+
 def test_a_peer_of_another_user_is_closed_unread(data_dir):
     process = personal.start(data_dir, program=FOREIGN_PEER)
     try:
+        def connected():
+            peer = socket.socket(socket.AF_UNIX)
+            peer.settimeout(10)
+            peer.connect(str(data_dir / "server.sock"))
+            return peer
+
         deadline = monotonic() + PROCESS_START_TIMEOUT
-        while not (data_dir / "server.sock").exists() and monotonic() < deadline:
+        while monotonic() < deadline:
+            with suppress(FileNotFoundError, ConnectionRefusedError), connected():
+                break
             sleep(0.02)
         for _ in range(3):  # The listener itself goes on.
-            with pytest.raises(httpx.TransportError), personal.client(data_dir) as http:
-                http.get("/v1/version")
+            with connected() as peer:
+                assert peer.recv(1) == b""  # Closed, although it has sent nothing.
         assert process.poll() is None
     finally:
         personal.end(process)
@@ -286,10 +309,22 @@ def test_nonces_proofs_and_tokens_are_not_logged(data_dir):
         key = personal.key(data_dir)
         token = personal.session(http, key).json()["access_token"]
         assert http.get("/v1/auth/capabilities", headers=bearer(token)).status_code == 200
-        personal.session_with(http, key, wrong_key=personal.nonce())
+        client_nonce, answer = personal.challenge(http)
+        secrets = [key, token, client_nonce, *answer.values()]
+        for signer, status in ((personal.nonce(), 401), (key, 200)):
+            if status == 200:
+                client_nonce, answer = personal.challenge(http)
+                secrets += [client_nonce, *answer.values()]
+            proof = personal.proof(signer, personal.CLIENT_LABEL, client_nonce, answer["server_nonce"])
+            response = http.post("/v1/personal/session", json={
+                "client_nonce": client_nonce, "server_nonce": answer["server_nonce"], "client_proof": proof,
+            })
+            assert response.status_code == status
+            secrets.append(proof)
     process.terminate()
     _, log = process.communicate(timeout=PROCESS_START_TIMEOUT)
-    assert key not in log and token not in log and "Traceback" not in log
+    assert len(secrets) == 10 and not [secret for secret in secrets if secret in log]
+    assert "Traceback" not in log
 
 
 def test_a_missing_key_is_created_and_the_members_stay(data_dir):
@@ -311,7 +346,7 @@ def _open_key(data_dir):
 
 
 def _short_key(data_dir):
-    (data_dir / "owner.key").write_text("short")
+    (data_dir / "owner.key").write_text("content-of-the-key")
 
 
 def _linked_key(data_dir):
@@ -421,3 +456,26 @@ def test_the_update_runner_is_ignored(data_dir, socket_dir):
         status = http.get("/v1/console/server-updates", headers=bearer(console)).json()
         assert (status["availability"], status["can_deploy"]) == ("unavailable", False)
         assert asked == []
+
+
+def _garbage(database):
+    database.write_bytes(b"not a database " * 300)
+    database.chmod(0o600)
+
+
+def _directory(database):
+    database.unlink()
+    database.mkdir(0o700)
+
+
+def _truncated(database):
+    database.write_bytes(database.read_bytes()[:5000])
+
+
+@pytest.mark.parametrize("damage", [_garbage, _directory, _truncated])
+def test_a_damaged_database_is_refused_in_plain_words(data_dir, damage):
+    with personal.personal_server(data_dir):
+        pass
+    damage(data_dir / "teamup.db")
+    status, message = personal.refused(data_dir)
+    assert status == 2 and "database_unreadable" in message and "Traceback" not in message

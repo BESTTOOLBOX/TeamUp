@@ -364,6 +364,7 @@ def _serve_personal(argv: list[str]) -> None:
             personal.LocalRequests(gateway.app),
             # The listener is an asyncio socket of its own class, which other loops ignore.
             loop="asyncio",
+            ws="none",  # No route has one, and LocalRequests answers HTTP only.
             timeout_keep_alive=IDLE_CONNECTION_SECONDS,
             timeout_graceful_shutdown=5,
             access_log=False,
