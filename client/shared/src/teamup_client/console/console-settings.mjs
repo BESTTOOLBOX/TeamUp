@@ -26,7 +26,13 @@ const messages = {
   personal_server_unavailable: "TeamUp could not start its Server on this computer. Try again. If it keeps failing, restart this computer.",
   personal_server_refused: "TeamUp cannot use the folder where it keeps its Server on this computer. The folder .teamup/personal in your home folder must belong to you and be open to nobody else, and its path must not be too long.",
   personal_server_unproven: "Another program answered in place of TeamUp's Server on this computer, so TeamUp sent it nothing. Restart this computer, then try again.",
-  switching: "TeamUp is already opening a connection.",
+  switching: "TeamUp is already opening a connection or finishing another step. Try again in a moment.",
+  // Why a selected connection was not opened (#575).
+  client_startup_failed: "TeamUp could not start its local Client.",
+  profile_missing: "Its profile file is gone. Save the connection again to set it up anew, or remove it.",
+  socket_path_too_long: "The path of the local Client's socket is too long for this system.",
+  home_unknown: "TeamUp did not find the home directory of the user that runs the local Client.",
+  runtime_missing: "The TeamUp Client runtime is missing or cannot be run. Install the TeamUp Client again.",
 };
 
 function element(tag, text, className) {
@@ -43,7 +49,12 @@ function button(label, click, primary = false) {
   return el;
 }
 
+// The host counts every operation but these as a newer choice (#575).
+const passive = new Set(["list", "alternatives"]);
+let choices = 0;
+
 async function request(op, body = {}) {
+  if (!passive.has(op)) choices++;
   let response, result;
   try {
     response = await fetch("/api/settings", {
@@ -114,8 +125,23 @@ export async function connectionAlternatives() {
   return (await request("alternatives")).alternatives;
 }
 
+let offered;
 export async function selectConnection(id) {
-  await request("select", {id});
+  const pending = request("select", {id});
+  offered = choices;
+  await pending;
+}
+
+// Withdraw that choice, unless the person has made another one since.
+export async function cancelSelection() {
+  if (offered === choices) await request("cancel");
+}
+
+// A connection that was not opened, by name and with the reason.
+function notOpened(name, error) {
+  const {saved} = error.answer ?? {};
+  if (saved && error.message === "superseded") return "\u201c" + name + "\u201d is saved.";
+  return "\u201c" + name + (saved ? "\u201d is saved, but TeamUp could not open it. " : "\u201d could not be opened. ") + report(error);
 }
 
 // One labelled input for a provider form field. `run` wraps the file picker
@@ -255,7 +281,8 @@ export function startSetup({onConnected}) {
     savedList.replaceChildren(...others.map(profile => {
       const row = element("li");
       const open = button("Connect", () => run(async () => {
-        await request("select", {id: profile.id});
+        try { await request("select", {id: profile.id}); }
+        catch (error) { return showStatus(notOpened(profile.name, error), true); }
         showStatus("Opening connection…");
       }, "Opening connection…", open));
       open.setAttribute("aria-label", "Connect to " + profile.name);
@@ -305,7 +332,14 @@ export function startSetup({onConnected}) {
     // host also reports what Connect would refuse.
     const target = named() ? (op === "test" ? {} : {name}) : {id: "default"};
     void run(async () => {
-      const result = await request(op, {...target, provider: chosen.id, fields});
+      let result;
+      try { result = await request(op, {...target, provider: chosen.id, fields}); }
+      catch (error) {
+        if (!error.answer?.saved) throw error;
+        // It is one of the saved connections now.
+        await list();
+        return showStatus(notOpened(name, error), true);
+      }
       if (op === "test") return showStatus("Connection verified. Choose Connect to continue.");
       showStatus(chosen.id === "personal" ? "Your Server is ready. Opening TeamUp…" : "Connected. Opening sign-in…");
       if (result.state === "ready") await readSetup();
@@ -344,25 +378,39 @@ export function startSettings() {
   const trigger = get("open-settings"), panel = get("app-settings"), status = get("profile-status");
   const controls = get("profile-inputs"), actions = get("profile-actions"), form = get("profile-form");
   const host = get("host-actions"), profiles = get("profile-list"), add = get("add-profile");
-  let data, selected, busy = false, personal = false;
+  // `busy`: the operation that is under way, if there is one.
+  let data, selected, busy, personal = false;
+  // The connection that is being opened, and the line that says so (#575).
+  let opening;
 
   function showStatus(text, error = false) {
-    status.textContent = text;
+    status.textContent = text || opening?.text || "";
     status.dataset.error = String(error);
   }
   async function run(operation, working = "") {
     if (busy) return;
-    busy = true;
+    const mine = busy = {};
+    // Closing Settings while a connection opens ends the operation for the page.
+    const current = () => busy === mine;
+    opening = undefined;
     get("profile-fields").disabled = true;
     panel.setAttribute("aria-busy", "true");
     showStatus(working);
-    try { await operation(); }
-    catch (error) { showStatus(report(error, form.elements?.namedItem?.("provider")?.value), true); }
-    finally {
-      busy = false;
-      get("profile-fields").disabled = false;
-      panel.removeAttribute("aria-busy");
-    }
+    try { await operation(current); }
+    catch (error) {
+      if (current()) showStatus(report(error, form.elements?.namedItem?.("provider")?.value), true);
+    } finally { if (current()) idle(); }
+  }
+  function idle() {
+    busy = undefined;
+    delete panel.dataset.opening;
+    get("profile-fields").disabled = false;
+    panel.removeAttribute("aria-busy");
+  }
+  // The window stays where it is until the other profile is ready.
+  function stays(doing, name) {
+    const home = data.profiles.find(p => p.id === data.active)?.name;
+    return doing + " \u201c" + name + "\u201d\u2026 This window stays on \u201c" + home + "\u201d until it is ready.";
   }
   function input(field, value, remembered = false) {
     return fieldInput(field, value, remembered, data.actions.includes("browse") && run);
@@ -486,20 +534,26 @@ export function startSettings() {
     actions.append(save);
   }
 
+  // The window stays usable until the other profile is ready, so nothing here
+  // is disabled meanwhile: another choice replaces this one (#575).
   function switchButton(profile) {
-    return button("Connect", () => run(async () => {
+    return button("Connect", async () => {
+      if (busy) return;
+      const mine = opening = {text: data.noConnectionTypes ? "Switching profiles…" : stays("Opening", profile.name)};
+      showStatus("");
       try {
         await request("select", {id: profile.id});
       } catch (error) {
-        if (error.message === "unsupported_connection") {
+        if (opening !== mine) return;
+        opening = undefined;
+        if (error.message !== "unsupported_connection") return showStatus(notOpened(profile.name, error), true);
+        await run(async () => {
           data = undefined;
           await reload();
           showStatus(messages.unsupported_connection, true);
-          return;
-        }
-        throw error;
+        });
       }
-    }, "Switching profiles…"), true);
+    }, true);
   }
 
   function submit(op) {
@@ -507,20 +561,43 @@ export function startSettings() {
     const nameBox = form.elements.namedItem("name");
     nameBox.required = op === "save";
     if (!form.reportValidity()) return;
-    void run(async () => {
+    const working = op === "save" ? stays("Checking and opening", name) : "Testing connection…";
+    void run(async current => {
+      // A save opens the connection too, so closing Settings withdraws it (#575).
+      if (op === "save") {
+        opening = {text: working};
+        panel.dataset.opening = "";
+      }
       try {
-        const result = await request(op, {id: selected?.id, name, provider, fields});
+        const result = await request(op, {id: selected?.id, name, provider, fields})
+          .finally(() => {
+            if (!current()) return;
+            opening = undefined;
+            delete panel.dataset.opening;
+          });
+        if (!current()) return;
+        if (result.state === "current") {
+          await reload();
+          return showStatus("Connection saved.");
+        }
         showStatus(result.state === "ready" ? "Connection verified." : "Opening connection…");
       } catch (error) {
+        if (!current()) return;
         if (error.message === "unsupported_connection" && selected) {
           data = undefined;
           await reload();
           showStatus(messages.unsupported_connection, true);
           return;
         }
+        if (error.answer?.saved) {
+          // The list has it now, so another try must not save it twice.
+          await reload();
+          edit(data.profiles.find(p => p.id === error.answer.id));
+          return showStatus(notOpened(name, error), true);
+        }
         throw error;
       }
-    }, "Testing connection…");
+    }, working);
   }
 
   function populate(adding = false) {
@@ -556,9 +633,15 @@ export function startSettings() {
 
   form.onsubmit = event => { event.preventDefault(); submit("save"); };
   add.onclick = () => { if (!busy && data && !data.noConnectionTypes) edit(); };
-  get("settings-close").onclick = () => { if (!busy) panel.close(); };
-  panel.oncancel = event => { if (busy) event.preventDefault(); };
-  panel.onclose = () => controls.replaceChildren();
+  get("settings-close").onclick = () => { if (!busy || opening) panel.close(); };
+  panel.oncancel = event => { if (busy && !opening) event.preventDefault(); };
+  panel.onclose = () => {
+    controls.replaceChildren();
+    // A choice that is no longer on screen must not move the window.
+    if (opening && !data?.noConnectionTypes) request("cancel").catch(() => {});
+    if (opening && busy) idle();
+    opening = undefined;
+  };
   trigger.hidden = get("versions").hidden = false;
   function openSettings(adding) {
     panel.showModal();

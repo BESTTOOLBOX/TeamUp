@@ -18,7 +18,7 @@ TeamUp 需要 macOS 13 或更新版本。请向团队运维人员索取 macOS ZI
 
 登录前后都可以点击控制台右下角的 **Settings**。选择 **Add connection**，填写名称，再选择 **SSH tunnel**、**HTTPS** 或 **Local HTTP**。SSH 端口用于连接 OpenSSH，TeamUp 服务端口是远程主机上的监听端口。可以浏览选择私钥文件，留空则使用 OpenSSH 的默认配置。远程地址请用 HTTPS，Local HTTP 只接受本机回环地址。早期版本保存的 Slack 或 Feishu 连接会显示为不受支持，只能删除（参见[支持的提供方](../modules/communication.md#supported-providers)）。
 
-**Test connection** 不会切换连接。**Save & connect** 会先验证连接，再用保存的配置重新打开桌面应用。选择 **Original TeamUp profile → Connect** 可返回原配置。原配置就是首次打开 TeamUp 时选择的连接，保存在 `~/.config/teamup/client.json`。已有智能体仍连接原来的 Client。下文命令使用原配置。
+**Test connection** 不会切换连接。**Save & connect** 会先验证连接，再在同一个窗口中显示保存的配置。如果无法打开，窗口会停留在当前配置。选择 **Original TeamUp profile → Connect** 可返回原配置。原配置就是首次打开 TeamUp 时选择的连接，保存在 `~/.config/teamup/client.json`。已有智能体仍连接原来的 Client。下文命令使用原配置。
 
 想确认当前工作区连接的是哪台服务器，可以把鼠标移到右上角的连接状态上，或用键盘把焦点移到旁边的 **Connection details** 按钮。面板会显示配置名称、连接方式、服务器地址和当前状态。离线或等待登录时同样可以查看，面板不会显示私钥或证书文件的路径。按 Escape 关闭。
 

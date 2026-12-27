@@ -10,7 +10,7 @@ Prerequisites: Windows with WSL2, Python 3 available as `python3` in the selecte
 
 When the selected WSL profile does not exist, TeamUp shows **Connect to TeamUp** and offers HTTPS, SSH and Local. If the WSL runtime also contains `teamup-server`, it offers **On this computer** too, a [personal Server](../../../docs/modules/personal-server.md) inside WSL that needs no account. It checks the connection, saves it as the WSL profile and then opens sign-in. A failed check saves nothing and can be retried. This needs a Client runtime that includes the first-run setup operation; with an older runtime the screen asks you to update it.
 
-To add another connection later, open **Settings → Add connection** at the lower right of the window. Choose SSH, HTTPS or local HTTP. Paths and loopback addresses resolve inside WSL. Use an SSH key with private permissions in your WSL home. The file picker translates Windows paths. **Test connection** probes the destination. **Save & connect** reopens the app on the selected profile. A saved Feishu or Slack connection from an earlier build is listed as unsupported and can only be removed.
+To add another connection later, open **Settings → Add connection** at the lower right of the window. Choose SSH, HTTPS or local HTTP. Paths and loopback addresses resolve inside WSL. Use an SSH key with private permissions in your WSL home. The file picker translates Windows paths. **Test connection** probes the destination. **Save & connect** shows the selected profile in the same window. If it cannot be opened, the window stays on the current one and says why. A saved Feishu or Slack connection from an earlier build is listed as unsupported and can only be removed.
 
 On Windows, with Node.js 22.12 or newer:
 

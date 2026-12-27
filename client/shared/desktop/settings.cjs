@@ -7,7 +7,13 @@ const {homedir} = require("node:os");
 const {delimiter, join, posix} = require("node:path");
 const {isDeepStrictEqual} = require("node:util");
 
-const origin = "teamup://console";
+// The page of a host that shows one profile only.
+const onlyPage = {origin: "teamup://console", shown: () => true};
+// What these operations do cannot change what a pending selection is about.
+const passive = new Set(["list", "alternatives"]);
+const openFailures = new Set([
+  "socket_path_too_long", "home_unknown", "runtime_missing", "profile_missing", "personal_server_unavailable",
+]);
 const limit = 65536;
 
 const destinationReasons = new Set(["setup_required", "client_unavailable", "unauthorized", "unsupported", "invalid"]);
@@ -128,7 +134,10 @@ function runHelper(command, request, environment, timeouts = helperTimeouts) {
   });
 }
 
-async function createSettings({base, directory, namespace = "", storage, invoke, actions, restart,
+// `views` moves the window to another profile in place (views.cjs, #575):
+// prepare(config), show(config) and ready(), which says whether the window can
+// move now. A host without it gives `restart` and opens the selection again.
+async function createSettings({base, directory, namespace = "", storage, invoke, actions, restart, views,
     reopen, noConnectionTypes = false}) {
   const key = createHash("sha256").update(JSON.stringify([base, namespace])).digest("hex").slice(0, 16);
   const file = join(directory, "connections-" + key + ".json");
@@ -151,6 +160,10 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     current = original;
   }
   let switching = false;
+  // The latest choice of a person counts. Every other operation withdraws it.
+  let latest = 0;
+  // From the last check of a selection until its view is shown.
+  let moving = false;
   let providers;
   let pending = Promise.resolve();
 
@@ -215,6 +228,46 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     }
   }
 
+  function queue(work) {
+    const operation = pending.then(work);
+    pending = operation.catch(() => {});
+    return operation;
+  }
+
+  // Attach to the Client of a saved profile and then move the window to it.
+  // Until everything is known to work, nothing changes (#575).
+  async function open(profile, choice, saved) {
+    const superseded = {error: "superseded", ...saved};
+    if (choice !== latest) return superseded;
+    // Start no Client for a window that cannot move.
+    if (!views.ready()) return {error: "switching", ...saved};
+    try { await views.prepare(profile.config); }
+    catch (error) {
+      if (choice !== latest) return superseded;
+      return {error: openFailures.has(error.code) ? error.code : "client_startup_failed", ...saved};
+    }
+    return queue(async () => {
+      if (choice !== latest) return superseded;
+      if (!views.ready()) return {error: "switching", ...saved};
+      moving = true;
+      try {
+        await persist({...catalog, active: profile.id});
+        current = profile;
+        views.show(profile.config);
+      } catch (error) { throw Object.assign(error, {saved}); }
+      finally { moving = false; }
+      return {state: "switching"};
+    });
+  }
+
+  // Show a profile when there is no previous one to stay on.
+  function reveal(profile) {
+    current = profile;
+    views.prepare(profile.config).catch(() => {});  // Its page reports the failure.
+    views.show(profile.config);
+    return {state: "switching"};
+  }
+
   async function apply(input) {
     if (switching) return {error: "switching"};
     const {op, id} = input;
@@ -258,6 +311,7 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     let profiles = catalog.profiles;
     if (op === "remove") {
       if (!selected || selected === original || (noConnectionTypes && !unsupported(selected))) return {error: "invalid_request"};
+      if (views && selected === current && !views.ready()) return {error: "switching"};
       if (!unsupported(selected)) {
         const found = await presence(selected);
         // The person may decide what the helper cannot, and nothing else.
@@ -271,6 +325,7 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
       await persist({...catalog, profiles: profiles.filter(p => p.id !== selected.id), active});
       if (selected === current) {
         // The running profile is gone from the list: open the original one.
+        if (views) return reveal(original);
         switching = true;
         setImmediate(restart);
         return {state: "switching"};
@@ -340,6 +395,7 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
       if (same && ["profile_blocked", "profile_undecided", "profile_unconfirmed"].includes(found)) return {error: found};
       // Neither its Client nor its folder's permissions matter to the new one.
       const gone = ["gone", "profile_in_use", "profile_not_private"].includes(found);
+      if (views && gone && selected === current && !views.ready()) return {error: "switching"};
       const keep = same && !gone;
       if (form.mode === "native") {
         entry.config = keep ? selected.config :
@@ -362,19 +418,35 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
         profiles = profiles.map(p => p === selected ? backup : p);
       } else profiles = profiles.filter(p => p.id !== id);
       profiles = [...profiles, entry];
+      if (views) {
+        // Saved first and opened after that. Until then the selection stays,
+        // and moves along when the new record takes the place of the selected one.
+        const replaced = catalog.active !== original.id && !profiles.some(p => p.id === catalog.active);
+        await persist({...catalog, profiles, active: replaced ? entry.id : catalog.active});
+        if (selected && selected === current) {
+          if (gone) return reveal(entry);
+          if (keep) {
+            current = entry;
+            return {state: "current"};
+          }
+          current = find(selected.id);
+        }
+        return {open: entry, saved: {saved: true, id: entry.id}};
+      }
       selected = entry;
     } else if (op !== "select" || !selected) return {error: "invalid_request"};
     if (selected === current) return {state: "current"};
     if (unsupported(selected)) return {error: "unsupported_connection"};
+    if (views) return {open: selected};
     await persist({profiles, active: selected.id});
     switching = true;
     setImmediate(restart);
     return {state: "switching"};
   }
 
-  async function handle(request) {
+  async function handle(request, page = onlyPage) {
     const respond = (body, status=200) => Response.json(body, {status, headers: {"Cache-Control":"no-store"}});
-    if (request.url !== origin + "/api/settings" || request.initiatorOrigin !== origin)
+    if (request.url !== page.origin + "/api/settings" || request.initiatorOrigin !== page.origin)
       return respond({error:"forbidden"},403);
     if (request.method !== "POST" || request.headers.get("Content-Type") !== "application/json")
       return respond({error:"invalid_request"},400);
@@ -385,14 +457,19 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
       input = JSON.parse(Buffer.from(bytes));
       if (!input || typeof input.op !== "string") throw new Error();
     } catch { return respond({error:"invalid_request"},400); }
-    const operation = pending.then(() => apply(input));
-    pending = operation.catch(() => {});
-    try { return respond(await operation); }
-    catch { return respond({error:"unavailable"},503); }
+    const choice = passive.has(input.op) ? latest : ++latest;
+    if (views && input.op === "cancel") return respond(moving ? {error:"switching"} : {state:"cancelled"});
+    try {
+      // The page may have been replaced while this operation waited.
+      const answer = await queue(() => page.shown() ? apply(input) : {error:"switching"});
+      return respond(answer.open ? await open(answer.open, choice, answer.saved) : answer);
+    } catch (error) { return respond({error:"unavailable", ...error?.saved},503); }
   }
 
   return {
     get current() { return publicProfile(current); }, config: current.config, handle,
+    // The window was closed or its page loaded again: the choice is no longer on screen.
+    withdraw() { latest++; },
     destination: read => destinationAnswer(current.name, read),
   };
 }

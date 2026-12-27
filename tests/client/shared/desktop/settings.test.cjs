@@ -1218,3 +1218,298 @@ test("both bridges pass on a failure class only for a direct destination", async
       {profile_name: "Original TeamUp profile", destination: null, reason: "invalid"});
   }
 });
+
+// Switching in the same window (#575, docs/modules/profile-switching.md).
+// With a deadline: a loop without one would outlive the test's own time limit.
+async function until(condition) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, "never happened: " + condition);
+    await new Promise(done => setImmediate(done));
+  }
+}
+
+async function inPlace(t, overrides = {}) {
+  const run = {prepared: [], shown: [], ready: true};
+  const fx = await fixture(t, {
+    restart: undefined,
+    views: {
+      prepare: config => new Promise((resolve, reject) => run.prepared.push({config, resolve,
+        fail: code => reject(Object.assign(new Error("private detail"), {code}))})),
+      show: config => run.shown.push(config),
+      ready: () => { run.onReady?.(); return run.ready; },
+    },
+    ...overrides,
+  });
+  const native = (id, url) => ({id, name: id, provider: "native-test", mode: "native", fields: {url},
+    config: "/home/test/profiles/" + id + "/client.json"});
+  await writeFile(catalogFile(fx.directory), JSON.stringify({profiles: [native("work", "w"), native("lab", "l")], active: "default"}));
+  const {settings, send} = await fx.open();
+  const catalog = async () => JSON.parse(await readFile(catalogFile(fx.directory), "utf8"));
+  const select = id => {
+    const count = run.prepared.length;
+    const answer = send({op: "select", id});
+    return {answer, opening: async () => {
+      await until(() => run.prepared.length > count);
+      return run.prepared[count];
+    }};
+  };
+  return Object.assign(run, {fx, settings, send, catalog, select, path: id => "/home/test/profiles/" + id + "/client.json"});
+}
+
+test("a selection changes nothing until its Client is ready, and then moves the window", async t => {
+  const run = await inPlace(t);
+  const {answer, opening} = run.select("work");
+  const work = await opening();
+  assert.equal(work.config, run.path("work"));
+  assert.deepEqual(run.shown, []);
+  assert.equal((await run.catalog()).active, "default");
+  assert.equal((await run.send({op: "list"})).active, "default", "the list still answers meanwhile");
+  work.resolve();
+  assert.deepEqual(await answer, {state: "switching"});
+  assert.deepEqual(run.shown, [run.path("work")]);
+  assert.equal((await run.catalog()).active, "work");
+  assert.equal((await run.send({op: "list"})).active, "work");
+  // And back again, in the same process.
+  const back = run.select("default");
+  (await back.opening()).resolve();
+  assert.deepEqual(await back.answer, {state: "switching"});
+  assert.deepEqual(run.shown, [run.path("work"), base]);
+  assert.equal((await run.catalog()).active, "default");
+});
+
+test("a selection that cannot be opened leaves the window and the catalog as they were", async t => {
+  const run = await inPlace(t);
+  const before = await readFile(catalogFile(run.fx.directory), "utf8");
+  for (const [code, error] of [["runtime_missing", "runtime_missing"], ["profile_missing", "profile_missing"],
+    ["socket_path_too_long", "socket_path_too_long"], ["home_unknown", "home_unknown"],
+    ["personal_server_unavailable", "personal_server_unavailable"],
+    ["client_startup_failed", "client_startup_failed"], ["/private/path", "client_startup_failed"]]) {
+    const {answer, opening} = run.select("work");
+    (await opening()).fail(code);
+    assert.deepEqual(await answer, {error});
+  }
+  assert.deepEqual(run.shown, []);
+  assert.equal(await readFile(catalogFile(run.fx.directory), "utf8"), before);
+  // The next try is not held up by the failed ones.
+  const {answer, opening} = run.select("work");
+  (await opening()).resolve();
+  assert.deepEqual(await answer, {state: "switching"});
+});
+
+test("the latest of several choices wins, in whatever order they become ready", async t => {
+  for (const late of ["resolve", "fail"]) {
+    const run = await inPlace(t);
+    const work = run.select("work");
+    const first = await work.opening();
+    const lab = run.select("lab");
+    (await lab.opening()).resolve();
+    assert.deepEqual(await lab.answer, {state: "switching"});
+    first[late]("runtime_missing");
+    assert.deepEqual(await work.answer, {error: "superseded"});
+    assert.deepEqual(run.shown, [run.path("lab")]);
+    assert.equal((await run.catalog()).active, "lab");
+  }
+});
+
+test("a choice that was withdrawn never moves the window", async t => {
+  for (const withdraw of [
+    async run => assert.deepEqual(await run.send({op: "cancel"}), {state: "cancelled"}),
+    async run => run.settings.withdraw(),
+    async run => assert.deepEqual(await run.send({op: "select", id: "default"}), {state: "current"}),
+    async run => { await run.send({op: "forget"}); },
+  ]) {
+    const run = await inPlace(t);
+    const {answer, opening} = run.select("work");
+    const work = await opening();
+    await withdraw(run);
+    work.resolve();
+    assert.deepEqual(await answer, {error: "superseded"});
+    assert.deepEqual(run.shown, []);
+    assert.equal((await run.catalog()).active, "default");
+  }
+});
+
+test("a withdrawal counts when it arrives, not when the queue reaches it", async t => {
+  let release;
+  const run = await inPlace(t);
+  const {answer, opening} = run.select("work");
+  const work = await opening();
+  run.fx.options.actions.password = () => new Promise(done => { release = done; });
+  const busy = run.send({op: "password"});
+  await until(() => release);
+  work.resolve();
+  assert.deepEqual(await run.send({op: "cancel"}), {state: "cancelled"});
+  release();
+  await busy;
+  assert.deepEqual(await answer, {error: "superseded"});
+  assert.deepEqual(run.shown, []);
+});
+
+test("the window does not move while the host cannot let go of it", async t => {
+  const run = await inPlace(t);
+  const {answer, opening} = run.select("work");
+  const work = await opening();
+  run.ready = false;
+  work.resolve();
+  assert.deepEqual(await answer, {error: "switching"});
+  // Nothing is started for a choice that cannot take effect.
+  assert.deepEqual(await run.send({op: "select", id: "lab"}), {error: "switching"});
+  const {id, ...saved} = await run.send({op: "save", name: "New", provider: "native-test", fields: {url: "n"}});
+  assert.deepEqual(saved, {error: "switching", saved: true});
+  assert.equal(run.prepared.length, 1);
+  assert.deepEqual(run.shown, []);
+  assert.equal((await run.catalog()).active, "default");
+});
+
+test("a catalog that cannot be written keeps the previous profile", async t => {
+  const run = await inPlace(t);
+  const {answer, opening} = run.select("work");
+  const work = await opening();
+  await rm(run.fx.directory, {recursive: true});
+  await writeFile(run.fx.directory, "not a folder");
+  work.resolve();
+  assert.deepEqual(await answer, {error: "unavailable"});
+  assert.deepEqual(run.shown, []);
+  assert.equal((await run.send({op: "list"})).active, "default");
+  await rm(run.fx.directory);
+  assert.deepEqual(await run.send({op: "cancel"}), {state: "cancelled"}, "the window is not left moving");
+});
+
+test("an operation of the previous page never acts on the next profile", async t => {
+  let shown = "a", release;
+  const run = await inPlace(t);
+  run.fx.options.actions.password = () => new Promise(done => { release = done; });
+  const from = (page, body) => run.settings.handle(request(body), {origin, shown: () => shown === page}).then(answer => answer.json());
+  const first = from("a", {op: "password"});
+  const waiting = from("a", {op: "forget"});
+  await until(() => release);
+  shown = "b";
+  release();
+  await first;
+  assert.deepEqual(await waiting, {error: "switching"});
+  assert.ok(!run.fx.calls.includes("forget"));
+  // And a page is recognised by its own origin.
+  const other = {origin: "teamup://console-0123456789abcdef", shown: () => true};
+  assert.equal((await run.settings.handle(request({op: "list"}), other)).status, 403);
+});
+
+test("a connection that was saved but not opened is in the list and is not saved twice", async t => {
+  const run = await inPlace(t);
+  const answer = run.send({op: "save", name: "New", provider: "native-test", fields: {url: "n"}});
+  await until(() => run.prepared.length);
+  run.prepared[0].fail("client_startup_failed");
+  const {id, ...rest} = await answer;
+  assert.deepEqual(rest, {error: "client_startup_failed", saved: true});
+  assert.deepEqual(run.shown, []);
+  const {profiles, active} = await run.catalog();
+  assert.equal(active, "default");
+  assert.deepEqual(profiles.map(p => p.name), ["work", "lab", "New"]);
+  const again = run.select(id);
+  (await again.opening()).resolve();
+  assert.deepEqual(await again.answer, {state: "switching"});
+  assert.deepEqual(run.shown, [profiles[2].config]);
+  assert.equal((await run.catalog()).profiles.length, 3);
+});
+
+test("editing the shown connection keeps its page unless the destination changed", async t => {
+  const run = await inPlace(t);
+  const chosen = run.select("work");
+  (await chosen.opening()).resolve();
+  await chosen.answer;
+  run.shown = [];
+  const save = (id, name, url) => run.send({op: "save", id, name, provider: "native-test", fields: {url}});
+  assert.deepEqual(await save("work", "Office", "w"), {state: "current"});
+  assert.equal(run.prepared.length, 1);
+  assert.deepEqual(run.shown, []);
+  let {profiles, active} = await run.catalog();
+  assert.equal(profiles.find(p => p.id === active).name, "Office");
+  assert.equal(profiles.find(p => p.id === active).config, run.path("work"));
+  assert.equal(run.settings.current.name, "Office");
+  // A new destination is another profile: until it opened, the window stays.
+  const moved = save(active, "Office", "elsewhere");
+  await until(() => run.prepared.length > 1);
+  run.prepared[1].fail("client_startup_failed");
+  assert.equal((await moved).saved, true);
+  ({profiles, active} = await run.catalog());
+  assert.equal(profiles.find(p => p.id === active).name, "Office (previous)");
+  assert.equal(run.settings.current.name, "Office (previous)");
+  assert.deepEqual(run.shown, []);
+  // Trying again without a change opens the new destination.
+  const entry = profiles.find(p => p.name === "Office");
+  const again = save(entry.id, "Office", "elsewhere");
+  await until(() => run.prepared.length > 2);
+  run.prepared[2].resolve();
+  assert.deepEqual(await again, {state: "switching"});
+  assert.equal(run.shown.length, 1);
+  assert.notEqual(run.shown[0], run.path("work"));
+});
+
+test("without a previous profile to stay on, the window shows the next one at once", async t => {
+  const run = await inPlace(t, {invoke: async ({op}) => op === "describe"
+    ? {providers: [{id: "native-test", mode: "native", fields: [{id: "url"}]}]}
+    : op === "missing" ? {state: "missing", client: "none"} : {state: "ready"}});
+  const chosen = run.select("work");
+  (await chosen.opening()).resolve();
+  await chosen.answer;
+  // Saved again after its file was gone.
+  assert.deepEqual(await run.send({op: "save", id: "work", name: "work", provider: "native-test", fields: {url: "w"}}), {state: "switching"});
+  let {profiles, active} = await run.catalog();
+  assert.deepEqual(profiles.map(p => p.name), ["lab", "work"]);
+  assert.equal(profiles.find(p => p.id === active).config, run.shown.at(-1));
+  run.prepared.at(-1).fail("client_startup_failed");
+  // Removed: the original profile takes its place, also while it cannot start.
+  assert.deepEqual(await run.send({op: "remove", id: active}), {state: "switching"});
+  run.prepared.at(-1).fail("client_startup_failed");
+  assert.equal(run.shown.at(-1), base);
+  assert.equal((await run.catalog()).active, "default");
+  // Not while the host needs the window.
+  const lab = run.select("lab");
+  (await lab.opening()).resolve();
+  await lab.answer;
+  run.ready = false;
+  assert.deepEqual(await run.send({op: "remove", id: "lab"}), {error: "switching"});
+  assert.equal((await run.catalog()).active, "lab");
+});
+
+test("a host without views does not know how to withdraw", async t => {
+  const {send} = await fixture(t);
+  assert.deepEqual(await send({op: "cancel"}), {error: "invalid_request"});
+});
+
+test("while the window is moving, it is too late to withdraw", async t => {
+  const run = await inPlace(t);
+  const chosen = run.select("work");
+  const work = await chosen.opening();
+  // It arrives between the last check and the new view: its body is read at
+  // once, while the catalog is being written.
+  let late;
+  run.onReady = () => {
+    const {url, method, headers, initiatorOrigin} = request({op: "cancel"});
+    late ??= run.settings.handle({url, method, headers, initiatorOrigin,
+      arrayBuffer: async () => new TextEncoder().encode(JSON.stringify({op: "cancel"}))});
+  };
+  work.resolve();
+  assert.deepEqual(await chosen.answer, {state: "switching"});
+  assert.deepEqual(await (await late).json(), {error: "switching"});
+  assert.deepEqual(run.shown, [run.path("work")]);
+  assert.deepEqual(await run.send({op: "cancel"}), {state: "cancelled"});
+});
+
+test("a shown connection whose file is gone is not saved again while the window cannot move", async t => {
+  const asked = [];
+  const run = await inPlace(t, {invoke: async ({op}) => {
+    asked.push(op);
+    return op === "describe" ? {providers: [{id: "native-test", mode: "native", fields: [{id: "url"}]}]}
+      : op === "missing" ? {state: "missing", client: "none"} : {state: "ready"};
+  }});
+  const chosen = run.select("work");
+  (await chosen.opening()).resolve();
+  await chosen.answer;
+  const before = await run.catalog();
+  run.ready = false;
+  assert.deepEqual(await run.send({op: "save", id: "work", name: "work", provider: "native-test", fields: {url: "w"}}), {error: "switching"});
+  assert.deepEqual(await run.catalog(), before);
+  assert.deepEqual(run.shown, [run.path("work")]);
+  assert.ok(!asked.includes("create"));
+});

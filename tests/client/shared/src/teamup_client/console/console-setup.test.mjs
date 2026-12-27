@@ -766,3 +766,25 @@ test("a failed check says whether the network, the certificate or the Server was
   assert.match(checkMessage("connection_failed", "constructor"), /could not reach this address/);
   assert.match(checkMessage("some_new_code", "https"), /^Could not complete the request/);
 });
+
+test("a connection that could not be opened is named, and a saved one is offered instead of saved twice (#575)", async () => {
+  let saved = false;
+  const fx = screen(body => {
+    if (body.op === "list") return list({profiles: [ORIGINAL, WORK, LAB, ...(saved ? [{...LAB, id: "new", name: "Work 2"}] : [])], active: "work"});
+    if (body.op === "select") return {error: "runtime_missing"};
+    saved = true;
+    return {error: "client_startup_failed", saved: true, id: "new"};
+  });
+  fx.setup.show();
+  await fx.settle();
+  const names = () => fx.node("setup-saved-list").children.map(row => row.querySelector("span").textContent);
+  fx.node("setup-saved-list").children[1].querySelector("button").fire("click");
+  await fx.settle();
+  assert.match(fx.node("setup-status").textContent, /^\u201cLab\u201d could not be opened\. The TeamUp Client runtime is missing/);
+  assert.equal(fx.node("setup-status").dataset.error, "true");
+  fx.fill({name: "Work 2", url: "https://team.example"});
+  await fx.connect();
+  assert.equal(fx.node("setup-status").textContent,
+    "\u201cWork 2\u201d is saved, but TeamUp could not open it. TeamUp could not start its local Client.");
+  assert.deepEqual(names(), ["Original TeamUp profile", "Lab", "Work 2"]);
+});
