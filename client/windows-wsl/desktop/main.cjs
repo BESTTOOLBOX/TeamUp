@@ -28,6 +28,7 @@ let opening;
 let consoleSession;
 
 async function prepareConsole(config) {
+  await settings.changeSettled(config);
   let stdout;
   try {
     ({ stdout } = await launchConsole({ launcher, windowsLauncher, sshProvider, environment: {...process.env, TEAMUP_DESKTOP_CONFIG: config} }));
@@ -126,6 +127,7 @@ if (!app.requestSingleInstanceLock()) {
       views: {
         prepare: config => views.prepare(config),
         show: config => views.show(config),
+        renew: () => views.renew(),
         ready: () => true,
       },
       // The original profile exists now, published by first run or found

@@ -41,7 +41,9 @@ when the app quits. So nothing about a Client changes. **Only the window moves, 
 
 1. **Check.** The record must exist and be a native connection. Nothing is written.
 2. **Open.** If the window cannot move now, the selection ends here and no Client is started. Otherwise the host runs the profile's launcher, which attaches to its running Client or starts one. The window still
-   shows the previous Workspace, which works as before. This step is outside the settings queue.
+   shows the previous Workspace, which works as before. This step is outside the settings queue. If a
+   [change of the profile's connection](client-console.md#changing-a-workspaces-connection-577) is still unsettled, it is
+   settled first.
 3. **Commit.** In the queue again, one uninterrupted check decides: is this still the latest selection, is the page that
    asked still there, and can the window move now? From that check until the new view is shown the window is **moving**.
    The catalog is written, the view is shown, and the answer is `{"state":"switching"}`. The page that asked is replaced.
@@ -57,6 +59,7 @@ reports no Console before it has connected. While its Server cannot be reached, 
 | Opened | `{"state":"switching"}` | New view, new selection |
 | Already shown | `{"state":"current"}` | Unchanged. A pending selection is withdrawn |
 | The Client could not be started or reached | `{"error":"client_startup_failed"}`, or `socket_path_too_long`, `home_unknown`, `runtime_missing`, `personal_server_unavailable` ([#858](client-console.md#why-the-client-could-not-start-858)) | Unchanged |
+| A change of its connection is unsettled and its outcome is still not known (#577) | `{"error":"change_unconfirmed"}` | Unchanged |
 | The file of a named connection is gone | `{"error":"profile_missing"}` | Unchanged |
 | A later choice took its place, or it was withdrawn | `{"error":"superseded"}` | Set by the later choice |
 | An update is being prepared, a password sheet is open, or the window is already moving | `{"error":"switching"}` | Unchanged |
@@ -65,8 +68,8 @@ reports no Console before it has connected. While its Server cannot be reached, 
 - **The latest choice wins.** A second `select` does not wait for the first and is not refused. The Client that an
   earlier choice started keeps running, like any Client the app started. A profile that is still being opened is not
   launched twice.
-- **Withdrawing.** `{"op":"cancel"}` answers `{"state":"cancelled"}`. Every settings operation other than `list` and
-  `alternatives` also withdraws a pending selection. Both take effect when the request arrives, not when the queue
+- **Withdrawing.** `{"op":"cancel"}` answers `{"state":"cancelled"}`. Every settings operation other than `list`,
+  `alternatives` and `connection` also withdraws a pending selection. Both take effect when the request arrives, not when the queue
   reaches it. The host withdraws it too when the window closes or its page is loaded again, which it learns from the
   window's own events. So a window never moves because of a choice that is no longer on screen. While the window is
   moving, `cancel` answers `{"error":"switching"}`: it is too late.
@@ -81,6 +84,8 @@ reports no Console before it has connected. While its Server cannot be reached, 
   ([startup recovery](client-console.md#client-startup-recovery)).
 - The original connection may be absent. Selecting it shows the first-run screen.
 - A restart opens the catalog's selection: the last one that was committed.
+- **The same profile again.** After a completed change of its connection the host replaces the view of the shown profile
+  by a new one with the same origin and loads its page again (`renew` in `views.cjs`).
 
 ## Fences
 

@@ -30,6 +30,10 @@ class LocalError(Exception):
     """An unusable or untrusted local endpoint."""
 
 
+class EndpointInUse(LocalError):
+    """Another process holds the Client lock."""
+
+
 class SocketPathError(LocalError):
     """A socket path ``over`` bytes longer than this system allows."""
 
@@ -347,12 +351,12 @@ def lock_endpoint(path, *, remove_stale_socket):
                 msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                 locked = True
             except OSError:
-                raise LocalError("Client socket is already in use") from None
+                raise EndpointInUse("Client socket is already in use") from None
         else:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise LocalError("Client socket is already in use") from None
+                raise EndpointInUse("Client socket is already in use") from None
         if remove_stale_socket:
             _remove_stale_socket(path)
         yield
@@ -362,6 +366,31 @@ def lock_endpoint(path, *, remove_stale_socket):
                 os.lseek(fd, 0, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
         os.close(fd)
+
+
+STOP_POLL_SECONDS = 0.5
+
+
+def stop_request(path):
+    """The file that asks the Client at the endpoint ``path`` to stop (#577).
+
+    The Client's directory is private, so only its own user can create it.
+    """
+    return path.with_name(f"{path.name}.stop")
+
+
+def request_stop(path):
+    """Ask the Client at ``path`` to stop; repeat it until its lock is free."""
+    os.close(private_file(stop_request(path), create=True))
+
+
+async def stop_requested(path):
+    """Return once somebody asked the Client at ``path`` to stop."""
+    request = stop_request(path)
+    while not os.path.lexists(request):
+        await asyncio.sleep(STOP_POLL_SECONDS)
+    with suppress(OSError):
+        request.unlink()
 
 
 def endpoint_in_use(path):

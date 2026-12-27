@@ -57,7 +57,13 @@ from ._delivery import DeliveryManager
 from ._desktop import DesktopNotifier, default_command, default_dm_command
 from ._inbox import InboxWatcher
 from ._ipc_operations import OWNER_OPERATIONS
-from ._local import LocalError, listen, server_socket_refusal
+from ._local import (
+    LocalError,
+    listen,
+    server_socket_refusal,
+    stop_request,
+    stop_requested,
+)
 from ._login import login, sign_in_profile
 from ._notice_output import NoticeOutput
 from ._notices import open_store
@@ -296,6 +302,8 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                 locked_config(path, remove_stale_socket=True)
             )
             config = _migrate_dsh_pin(path, config, data, contents)
+            # One left for a Client that is gone (#577).
+            stop_request(config.socket_path).unlink(missing_ok=True)
             refusal = server_socket_refusal(config.server_socket, managed=config.managed_ssh is not None)
             if refusal is not None:
                 print(refusal, file=sys.stderr, flush=True)
@@ -316,6 +324,9 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
             async with AsyncExitStack() as runtime, desktop_console(
                 str(path), lambda: served_destination[0], current_destination,
             ) as open_desktop:
+                asked = asyncio.create_task(stop_requested(config.socket_path))
+                asked.add_done_callback(lambda task: task.cancelled() or stop.set())
+                runtime.callback(asked.cancel)
                 connection = None
                 if config.managed_ssh is not None:
                     if not console or ssh_provider is None or not ssh_provider.is_absolute():

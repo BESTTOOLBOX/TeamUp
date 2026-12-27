@@ -59,7 +59,7 @@ async function startClient(t, name, sockets) {
   return client;
 }
 
-async function start(t, host) {
+async function start(t, host, {changing, answers = {}} = {}) {
   const main = resolve(__dirname, "../../../../client", host.folder, "desktop/main.cjs");
   const directory = await mkdtemp(join(tmpdir(), "teamup-switch-host-"));
   t.after(() => rm(directory, {recursive: true, force: true}));
@@ -74,8 +74,10 @@ async function start(t, host) {
   const key = createHash("sha256").update(JSON.stringify([base, host.namespace])).digest("hex").slice(0, 16);
   const catalog = join(directory, "connections-" + key + ".json");
   const record = name => ({id: name, name, provider: "http", mode: "native", fields: {url: name}, config: paths[name]});
-  await writeFile(catalog, JSON.stringify({profiles: [record("work"), record("lab")], active: "default"}));
-  run.selected = async () => JSON.parse(await readFile(catalog, "utf8")).active;
+  await writeFile(catalog, JSON.stringify({profiles: [record("work"), record("lab")], active: "default",
+    ...(changing ? {changing: changing.map(name => paths[name])} : {})}));
+  run.catalog = async () => JSON.parse(await readFile(catalog, "utf8"));
+  run.selected = async () => (await run.catalog()).active;
 
   const launch = async config => {
     const name = Object.keys(paths).find(key => paths[key] === config);
@@ -146,7 +148,13 @@ async function start(t, host) {
     }},
   };
   const load = createRequire(main);
-  const helper = async ({op}) => op === "describe" ? {providers: [{id: "http", mode: "native", fields: [{id: "url"}]}]} : {state: "present"};
+  run.asked = [];
+  run.answers = answers;
+  const helper = async input => {
+    run.asked.push(input);
+    if (input.op === "describe") return {providers: [{id: "http", mode: "native", fields: [{id: "url"}]}], moves: true};
+    return run.answers[input.op]?.(input) ?? {state: "present"};
+  };
   const settings = load("../../shared/desktop/settings.cjs");
   const fakes = {
     electron, "node:perf_hooks": {performance: {now: () => run.now}},
@@ -204,7 +212,62 @@ const unix = {skip: process.platform === "win32" ? "the macOS host uses Unix soc
 
 for (const host of [windows, macos]) {
   const options = host === macos ? unix : {};
-  const check = (name, body) => test(`${host.label}: ${name}`, options, async t => body(await start(t, host), t));
+  const check = (name, body, setup) => test(`${host.label}: ${name}`, options, async t => body(await start(t, host, setup), t));
+
+  // A change of the shown profile's connection (docs/modules/client-console.md, #577).
+  check("a completed change opens the same profile again in the same window", async run => {
+    let finish;
+    run.answers.move = () => new Promise(done => { finish = done; });
+    await run.choose("work");
+    const {page} = run, launches = run.launches.length, cleared = run.window.cleared;
+    const changed = run.settings({op: "move", fields: {url: "https://team.example.com"}});
+    await until(() => finish, "the change began");
+    // The Client was stopped, so the page asks for it, and waits.
+    run.clients.work.replies["GET /api/workspace"] = {status: 401, body: {state: "unauthorized"}};
+    await run.send("/api/workspace");
+    void run.send("/api/workspace");
+    await settle();
+    assert.equal(run.launches.length, launches);
+    run.clients.work.replies = {};
+    finish({state: "changed", provider: "https", fields: {url: "https://team.example.com"}});
+    assert.deepEqual(await changed, {state: "switching"});
+    await until(() => run.window.cleared > cleared, "the page was loaded again");
+    assert.equal(run.page, page);
+    assert.equal((await run.ask("/api/workspace")).owner, "work");
+    assert.ok(run.launches.length > launches);
+    assert.ok(run.launches.slice(launches).every(name => name === "work"));
+    assert.deepEqual([run.left, run.dialogs, run.windows.length], [[], [], 1]);
+    assert.equal((await run.catalog()).changing, undefined);
+    assert.equal(await run.selected(), "work");
+  });
+
+  check("a refused change leaves the page, and its Client starts again", async run => {
+    run.answers.move = () => ({error: "client_not_stopped"});
+    const launches = run.launches.length, {cleared} = run.window;
+    assert.deepEqual(await run.settings({op: "move", fields: {url: "https://team.example.com"}}), {error: "client_not_stopped"});
+    await until(() => run.launches.length > launches, "the Client was started");
+    assert.equal(run.window.cleared, cleared);
+    assert.equal((await run.ask("/api/workspace")).owner, "home");
+    assert.deepEqual(run.left, []);
+  });
+
+  check("an unsettled change is settled before the switch to its profile starts a Client", async run => {
+    let finish;
+    run.answers.resume = () => new Promise(done => { finish = done; });
+    const {page} = run;
+    const chosen = run.settings({op: "select", id: "work"});
+    await until(() => finish, "the change is being settled");
+    await settle();
+    assert.ok(!run.launches.includes("work"));
+    assert.equal((await run.ask("/api/workspace")).owner, "home");
+    assert.equal(run.page, page);
+    finish({state: "unchanged", provider: "http", fields: {url: "work"}});
+    assert.deepEqual(await chosen, {state: "switching"});
+    await until(() => run.page === run.origin("work"), "the page of work");
+    assert.deepEqual(run.launches.filter(name => name === "work"), ["work"]);
+    assert.deepEqual((await run.catalog()).changing, [run.paths.lab], "another profile's mark stays");
+    assert.deepEqual(run.asked.filter(({op}) => op === "resume").map(({config}) => config), [run.paths.work]);
+  }, {changing: ["work", "lab"]});
 
   check("the same window moves to the other profile and back, and asks only its Client", async run => {
     const {home, work} = run.clients;
