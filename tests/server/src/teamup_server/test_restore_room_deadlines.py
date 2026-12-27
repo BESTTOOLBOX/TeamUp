@@ -8,21 +8,16 @@ from contextlib import closing
 from datetime import datetime, timedelta
 
 import pytest
-from test_access_decisions_restore import World, kept, post, refused
+from test_access_decisions_restore import (
+    World,
+    child_of,
+    kept,
+    post,
+    private_room,
+    refused,
+)
 
 HOUR = timedelta(hours=1)
-
-
-def child_of(world, room, visibility):
-    return world.core.create_linked_room(
-        world.lead, room, "Child", "R", "P", "retained", f"child-{room}", visibility=visibility,
-    )["room_id"]
-
-
-def private_room(world, name):
-    return world.core.create_room(
-        world.lead, name, rules="R", protocol="P", visibility="private",
-    )["room_id"]
 
 
 def rows(core, sql, *values):

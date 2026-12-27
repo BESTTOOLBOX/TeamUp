@@ -338,26 +338,51 @@ def test_every_operation_that_ends_access_is_recorded_or_an_exception(sources):
     assert not unused, f"These exceptions are no longer needed: {sorted(unused)}"
 
 
-@pytest.mark.parametrize("record", [
-    'self._record_account_access(connection, owner, "password")',
-    'self._record_account_access(connection, account["owner_id"], "password")',
-    "self._record_account_access(connection, owner_id, access, room_id)",
-    "self._record_binding_ended(connection, member_id, epoch)",
-    "self._record_binding_ended(connection, member_id, new_epoch)",
-    '''self._record_access_ended(
-            connection, "member_access_ended", {"member_id": member_id, "access": "member"}
-        )''',
-    '''self._record_access_ended(
-                    connection, "room_made_private",
-                    {
-                        "room_id": room_id, "policy_revision": new_revision,
-                        "trusted": self._trusted_owners(connection, room_id),
-                    },
-                )''',
-])
-def test_a_record_that_is_taken_out_is_noticed(sources, record):
-    assert sum(text.count(record) for text in sources) == 1
-    found, _ = Code([text.replace(record, "pass") for text in sources]).unrecorded(EXCEPTIONS)
+RECORDS = {"_record_account_access", "_record_binding_ended", "_record_access_ended"}
+
+
+class _WithoutRecords(ast.NodeTransformer):
+    """Takes every record of an ended access out of one function, however it is written."""
+
+    def __init__(self, function):
+        self.function, self.taken = function, 0
+
+    def visit_FunctionDef(self, node):
+        if node.name == self.function:
+            for child in ast.walk(node):
+                if isinstance(child, ast.Call) and getattr(child.func, "attr", "") in RECORDS:
+                    child.func, child.args, child.keywords = ast.Name("print"), [], []
+                    self.taken += 1
+        return node
+
+
+RECORDING = (
+    "change_password", "reset_account_password", "_revoke_grant", "_retire", "update_room_visibility",
+    "bind_member", "_release_binding",
+)
+
+
+def test_every_function_that_records_is_tried(sources):
+    recording = {
+        node.name for text in sources for node in ast.walk(ast.parse(text))
+        if isinstance(node, ast.FunctionDef) and node.name not in RECORDS and any(
+            isinstance(child, ast.Call) and getattr(child.func, "attr", "") in RECORDS for child in ast.walk(node)
+        )
+    }
+    assert recording == set(RECORDING)
+
+
+@pytest.mark.parametrize("function", RECORDING)
+def test_a_record_that_is_taken_out_is_noticed(sources, function):
+    changed, taken = [], 0
+    for text in sources:
+        if function in text:
+            without = _WithoutRecords(function)
+            text = ast.unparse(without.visit(ast.parse(text)))
+            taken += without.taken
+        changed.append(text)
+    assert taken
+    found, _ = Code(changed).unrecorded(EXCEPTIONS)
     assert found
 
 

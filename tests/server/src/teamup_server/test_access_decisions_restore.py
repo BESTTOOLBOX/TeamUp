@@ -10,6 +10,7 @@ import sys
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from secrets import token_urlsafe
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -33,8 +34,8 @@ NOTHING = {name: [] for name in CHECKS}
 class World:
     """A live Server's core, its ledger, and the backups restored from it."""
 
-    def __init__(self, path, *, recording=True):
-        self.path, self.recording = path, recording
+    def __init__(self, path, *, recording=True, **options):
+        self.path, self.recording, self.options = path, recording, options
         self.now = datetime(2026, 12, 27, 12, tzinfo=UTC)
         self.ledger = path / "ledger.jsonl"
         self.db = path / "live.db"
@@ -51,7 +52,7 @@ class World:
     def open(self, db=None):
         return Collaboration(
             db or self.db, {}, clock=lambda: self.now, reconciliation_ledger_path=self.ledger,
-            record_access_decisions=self.recording, allow_room_hiding=True,
+            record_access_decisions=self.recording, allow_room_hiding=True, **self.options,
         )
 
     @staticmethod
@@ -339,9 +340,7 @@ def test_a_restore_keeps_a_room_private(world):
     ]
 
     core, checks = world.reconcile(backup)
-    assert checks == NOTHING | {"private_rooms_to_check": [
-        {"room_id": room, "accounts": ["alice"], "needs_leader": False}
-    ]}
+    assert checks == NOTHING | {"private_rooms_to_check": [found(room, "alice")]}
     refused(core.join_room, world.agent, room, code="forbidden")
     core.sweep_private_rooms()  # what the Server does next: the trusted lead keeps the room open
     with closing(sqlite3.connect(backup)) as connection:
@@ -390,11 +389,35 @@ def test_an_open_public_child_becomes_private_with_its_room(world):
     world.core.archive_room(world.lead, child)  # a public closure is not recorded
     world.set_visibility(room, "private")
     core, checks = world.reconcile(backup)
-    assert checks["private_rooms_to_check"] == [
-        {"room_id": each, "accounts": ["alice"], "needs_leader": False} for each in sorted([room, child])
-    ]
+    assert checks["private_rooms_to_check"] == sorted([
+        found(room, "alice"), found(child, "alice", from_backup=True, parent=room),
+    ], key=lambda item: item["room_id"])
     for each in (room, child):
         refused(core.join_room, world.agent, each, code="forbidden")
+
+
+def private_room(world, name):
+    return world.core.create_room(
+        world.lead, name, rules="R", protocol="P", visibility="private",
+    )["room_id"]
+
+
+def child_of(world, room, visibility):
+    return world.core.create_linked_room(
+        world.lead, room, "Child", "R", "P", "retained", f"child-{room}", visibility=visibility,
+    )["room_id"]
+
+
+def share(world, room):
+    return world.core.create_room_share(world.lead, room, str(uuid4()))["share_token"]
+
+
+def found(room, *accounts, needs_leader=False, from_backup=False, parent=None):
+    """What the answer says about one private room."""
+    return {
+        "room_id": room, **({"parent_room_id": parent} if parent else {}), "accounts": list(accounts),
+        "needs_leader": needs_leader, "trust_from_backup": from_backup,
+    }
 
 
 def trust(world, room, *, add=(), remove=()):
@@ -408,10 +431,10 @@ def trust(world, room, *, add=(), remove=()):
 
 def hand_over(world, room):
     world.core.record_leadership_heartbeat(world.agent)
-    found = world.core.room_leadership_candidates(world.lead, room)
+    candidates = world.core.room_leadership_candidates(world.lead, room)
     world.core.handoff_room_leadership(
-        world.lead, room, found["leadership_epoch"], "choose", member_id=world.agent_id,
-        membership_id=found["candidates"][0]["membership_id"],
+        world.lead, room, candidates["leadership_epoch"], "choose", member_id=world.agent_id,
+        membership_id=candidates["candidates"][0]["membership_id"],
     )
 
 
@@ -469,9 +492,7 @@ def test_a_room_stays_open_for_those_who_were_trusted_when_it_became_private(wor
     world.core.disable_account("alice")
 
     core, checks = world.reconcile(backup)
-    assert checks["private_rooms_to_check"] == [
-        {"room_id": room, "accounts": ["bobby"], "needs_leader": False}
-    ]
+    assert checks["private_rooms_to_check"] == [found(room, "bobby")]
     let_time_pass(world, core, room, world.agent)
     assert state(core, room) == ("private", None, world.agent_id, {world.owner["bobby"]})
     assert kept(core, room)
@@ -485,11 +506,10 @@ def test_an_unavailable_leader_can_be_replaced_within_a_day(world):
     trust(world, room, add=["bobby"])
     world.set_visibility(room, "private")
     world.core.disable_account("alice")
-    found = [{"room_id": room, "accounts": ["bobby"], "needs_leader": True}]
 
     followed = world.backup(backup)
     core, checks = world.reconcile(followed)
-    assert checks["private_rooms_to_check"] == found
+    assert checks["private_rooms_to_check"] == [found(room, "bobby", needs_leader=True)]
     while core.maintain_rooms():
         pass
     world.now += timedelta(hours=23)
@@ -512,6 +532,59 @@ def test_an_unavailable_leader_can_be_replaced_within_a_day(world):
     assert state(core, room)[1] == "trusted_leadership_lost" and not kept(core, room)
 
 
+def test_a_room_is_not_judged_before_the_last_entry(world):
+    """bobby is trusted only by the last entry; the one before it takes alice away."""
+    room = private_room(world, "Private")
+    world.core.redeem_room_share(world.agent, room, share(world, room))
+    post(world, world.lead, room)
+    backup = world.backup()
+    world.set_visibility(room, "public")
+    trust(world, room, add=["bobby"])
+    hand_over(world, room)
+    world.core.disable_account("alice")
+    world.set_visibility(room, "private", who="bobby")
+
+    core, checks = world.reconcile(backup)
+    assert checks["private_rooms_to_check"] == [found(room, "bobby")]
+    let_time_pass(world, core, room, world.agent)
+    assert state(core, room) == ("private", None, world.agent_id, {world.owner["bobby"]}) and kept(core, room)
+
+
+def test_an_old_deadline_does_not_close_a_room_during_the_replay(world):
+    """The backup is made while the leader is away; afterwards a plain member is disabled."""
+    room = private_room(world, "Private")
+    world.core.redeem_room_share(world.agent, room, share(world, room))
+    post(world, world.lead, room)
+    world.now += timedelta(hours=1)
+    world.core.maintain_rooms()  # the grace period starts
+    backup = world.backup()
+    world.core.record_leadership_heartbeat(world.lead)
+    world.core.maintain_rooms()
+    world.core.disable_account("bobby")
+    world.now += timedelta(hours=25)
+
+    core, checks = world.reconcile(backup)
+    assert checks == NOTHING
+    let_time_pass(world, core, room, world.lead)
+    assert state(core, room)[:3] == ("private", None, world.lead_id) and kept(core, room)
+
+
+def test_a_child_that_closes_with_its_parent_is_named(world):
+    """The restore closes the parent, which trusts nobody any more, and so its child."""
+    room = private_room(world, "Private")
+    child = child_of(world, room, "private")
+    backup = world.backup()
+    trust(world, room, add=["bobby"])
+    trust(world, child, add=["bobby"])
+    world.core.disable_account("alice")
+    core, checks = world.reconcile(backup)
+    assert checks["private_rooms_to_check"] == sorted([
+        found(room, needs_leader=True, from_backup=True),
+        found(child, needs_leader=True, from_backup=True, parent=room),
+    ], key=lambda item: item["room_id"])
+    assert state(core, room)[1] == state(core, child)[1] == "trusted_pool_lost"
+
+
 def test_a_room_that_nobody_can_keep_open_is_named(world):
     """bobby is trusted only since the room became private, and that is not recorded."""
     room = world.public_room()
@@ -520,7 +593,7 @@ def test_a_room_that_nobody_can_keep_open_is_named(world):
     trust(world, room, add=["bobby"])
     world.core.disable_account("alice")
     core, checks = world.reconcile(backup)
-    assert checks["private_rooms_to_check"] == [{"room_id": room, "accounts": [], "needs_leader": True}]
+    assert checks["private_rooms_to_check"] == [found(room, needs_leader=True, from_backup=True)]
     let_time_pass(world, core)
     assert state(core, room)[1] == "trusted_pool_lost"
 
@@ -582,25 +655,65 @@ def test_the_backup_decides_if_nobody_of_the_entry_is_left(world):
     trust(world, room, add=["carol"])
     world.core.disable_account("alice")
     _, checks = world.reconcile(backup)
-    assert checks["private_rooms_to_check"] == [
-        {"room_id": room, "accounts": ["bobby"], "needs_leader": True}
-    ]
+    assert checks["private_rooms_to_check"] == [found(room, "bobby", needs_leader=True, from_backup=True)]
 
 
-def test_a_removal_that_only_the_backup_knows_counts(world):
-    """A second history: the backup's own log shows a removal, at a lower revision."""
+def test_an_entry_is_newer_than_a_removal_in_the_backup(world):
+    """The backup knows that bobby was removed; the entry, that only he is trusted since."""
+    world.core.create_account("carol", OLD)
+    world.owner = {row["username"]: row["owner_id"] for row in world.core.list_accounts()}
     room = world.public_room()
-    trust(world, room, add=["bobby"])
-    world.set_visibility(room, "private")
-    line = json.loads(world.ledger.read_text())
-    world.set_visibility(room, "public")
+    world.core.join_room(world.agent, room)
+    trust(world, room, add=["bobby", "carol"])
     trust(world, room, remove=["bobby"])
-    world.ledger.unlink()
-    ReconciliationLedger(world.ledger, world.core._deployment_id).append(
-        "room_made_private", line["payload"] | {"policy_revision": 99}, line["recorded_at"]
+    backup = world.backup()
+    trust(world, room, add=["bobby"])
+    hand_over(world, room)
+    pool = world.core.room_trusted_pool(world.agent, room)
+    world.core.update_trusted_pool_directly(
+        world.session["bobby"], room, pool["policy_revision"], [], [world.owner["alice"], world.owner["carol"]],
     )
-    core, _ = world.reconcile(world.backup())
-    assert state(core, room)[3] == {world.owner["alice"]}
+    world.set_visibility(room, "private", who="bobby")
+    core, checks = world.reconcile(backup)
+    assert checks["private_rooms_to_check"] == [found(room, "bobby")]
+    assert state(core, room)[3] == {world.owner["bobby"]}
+
+
+def test_accounts_that_the_backup_does_not_have_trust_nobody(world):
+    """carol is newer than the backup: its own trusted accounts keep the room, and it says so."""
+    room = world.public_room()
+    backup = world.backup()
+    world.core.create_account("carol", OLD)
+    world.owner = {row["username"]: row["owner_id"] for row in world.core.list_accounts()}
+    world.session["carol"] = world.sign_in(world.core, "carol", OLD)
+    carol, _ = world.enroll("carol", "carol")
+    world.core.join_room(carol, room)
+    trust(world, room, add=["carol"])
+    world.agent, world.agent_id = carol, world.core.get_member(carol)["member_id"]
+    hand_over(world, room)
+    pool = world.core.room_trusted_pool(carol, room)
+    world.core.update_trusted_pool_directly(
+        world.session["carol"], room, pool["policy_revision"], [], [world.owner["alice"]],
+    )
+    world.set_visibility(room, "private", who="carol")
+    core, checks = world.reconcile(backup)
+    assert checks["private_rooms_to_check"] == [found(room, "alice", from_backup=True)]
+    assert state(core, room)[:2] == ("private", None)
+
+
+def test_a_closed_public_child_comes_back_private_with_its_own_lease(world):
+    """No entry says that it was closed. It opens private, and its content goes with its lease."""
+    room = world.public_room()
+    child = child_of(world, room, "public")
+    post(world, world.lead, child)
+    backup = world.backup()
+    world.core.archive_room(world.lead, child)
+    world.set_visibility(room, "private")
+    core, checks = world.reconcile(backup)
+    assert found(child, "alice", from_backup=True, parent=room) in checks["private_rooms_to_check"]
+    refused(core.join_room, world.agent, child, code="forbidden")
+    let_time_pass(world, core, room, world.lead)
+    assert state(core, child)[1] == "lease_expired" and not kept(core, child)
 
 
 @pytest.mark.parametrize("access", ["member", "binding"])
@@ -619,9 +732,7 @@ def test_a_private_room_that_loses_its_last_member_is_named(world, access):
         world.core.owner_release_member_binding(world.session["bobby"], world.agent_id, 1)
 
     core, checks = world.reconcile(backup)
-    assert checks["private_rooms_to_check"] == [
-        {"room_id": room, "accounts": ["bobby"], "needs_leader": True}
-    ]
+    assert checks["private_rooms_to_check"] == [found(room, "bobby", needs_leader=True, from_backup=True)]
     while core.sweep_private_rooms():
         pass
     # The second agent registered after the backup, so its owner registers it again.
