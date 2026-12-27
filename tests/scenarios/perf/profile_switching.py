@@ -122,7 +122,12 @@ class Tour:
         with self.desk.slow_launch(target):
             choose(self.page, self.title(target))
             self.expect(self.page.locator("#profile-status")).to_contain_text("Opening")
+            # Playwright passes the request on, so wait until the host has it. A withdrawal
+            # that comes after the launch has ended is too late, and the window moves.
+            self.desk.tell("state")
             self.close_settings()
+            page_until(self.page, lambda: ["POST", "/api/settings"] in [
+                seen[1:] for seen in self.desk.tell("state")["seen"]], "the withdrawal")
         self.page.wait_for_timeout(300)
         self.settled()
 
