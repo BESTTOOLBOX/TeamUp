@@ -1644,7 +1644,9 @@ another network or the operator. Settings may point at its own optional
 ```
 
 one entry for each saved native connection other than the one this desktop
-process runs, the original configuration included. The bridge passes the
+process runs, the original configuration included. If the running connection was
+[changed from SSH](#changing-a-workspaces-connection-577), a separate
+`previous` key names it. The bridge passes the
 profile paths it already owns (never a path from the renderer) to the settings
 helper's `summary` operation, which reads each file with
 `read_config(…, load_trust=False)` and returns `ClientConfig.destination`, the
@@ -1802,14 +1804,15 @@ A person whose Workspace reaches the Server through SSH can move the same Worksp
 2. The profile changes in place in one atomic write. That write is the only commit point: before it the profile file is byte for byte as it was, and after it a failed or interrupted change either completes or restores the old connection.
 3. No stored row is rewritten. The Client keeps its keys by freezing them (`workspace_scope`).
 4. The Client restarts during a change, so agent calls fail with `unavailable` until the Client runs again and, on the desktop, until the person has signed in. The remembered password and the offline view stay tied to the transport: the person enters the password once after a change.
-5. The change is offered from a managed SSH, private-socket or loopback HTTP connection to HTTPS, and from there back to exactly the connection before it. For another HTTPS address, go back first. A profile that began with HTTPS has nothing to change.
+5. The change is offered from a managed SSH, private-socket or loopback HTTP connection to HTTPS, and from there back to exactly the connection before it. For another HTTPS address, go back first. A profile that began with HTTPS has nothing to change, and one that uses an `enrollment_key` instead of an account cannot be changed, because it cannot obtain a ticket.
+6. A changed profile belongs to this procedure only while its address is the one that was proven: the key of the configured address equals `workspace_scope.address`. After an edit by hand the procedure refuses with `connection_edited`, offers nothing and writes nothing. [`server-moved` or this action](#this-action-or-server-moved) says what to do then.
 
 ### Profile fields
 
 | Field | Contents |
 | --- | --- |
-| `workspace_scope` | The local keys of the Workspace as they were before its first change: `state` (credentials, approvals, notices), `rooms` (room store), and `server` and `spellings` (what [`server-moved`](mcp-client-v1.md#owner-commands) and #854 use to recognize the address). `address` is the key of the one address that they cover. For any other address the field is ignored. |
-| `expected_server` | `server_id` and `owner_id` from the ticket, and `confirmed`: false from the commit until the first check over the new connection, or the first successful sign-in, succeeds. |
+| `workspace_scope` | The local keys of the Workspace as they were before its first change: `state` (credentials, approvals, notices), `rooms` (room store), and `server` and `spellings` (what [`server-moved`](mcp-client-v1.md#owner-commands) and #854 use to recognize the address). `address` is the key of the one address that they cover. For any other address the field is ignored. The store labels the frozen key with both addresses, such as `https://team.example.com (moved from SSH team-server, …)`, so that `server-moved` can name it without confusing it with records kept under the HTTPS address itself. |
+| `expected_server` | `server_id` and `owner_id` from the ticket, and `confirmed`: false from the commit until the first check over the new connection succeeds, or until `owner_id` signs in there. |
 | `previous_transport` | The former `server_url`, and `server_socket`, `managed_ssh` and `ca_file` if they were set. It is kept for as long as the Workspace uses HTTPS. |
 
 `expected_server` and `previous_transport` occur only together. Going back removes all three fields. If the SSH settings then give the same keys as before, which they do unless `secure_private` was edited meanwhile, the profile has the same contents as before the first change; otherwise `workspace_scope` stays.
@@ -1818,32 +1821,39 @@ A person whose Workspace reaches the Server through SSH can move the same Worksp
 
 The desktop's settings bridge asks the settings helper, a separate process of the Client runtime. It never sends a path or a credential to the renderer.
 
+One change runs at a time. From its first step to its end the helper holds the private lock `<socket>.change`, which the system releases if the helper dies. A second `move` or `return` answers `change_in_progress`; `resume` waits for the lock. Steps 1 and 2 together have 60 seconds. The helper has its own deadline, shorter than the bridge's, because the bridge cannot end a helper inside WSL. It also does not begin step 3 if the desktop process that started it is known to have gone.
+
 1. **Probe.** Over HTTPS with certificate verification: `GET /v1/version` and `GET /v1/server-identity`. No credential.
 2. **Prove.** Through the current connection: read the identity, compare it, and obtain a ticket with the profile's account token. For managed SSH the helper opens its own forward in a private temporary directory, so the running Client is not disturbed. Then redeem the ticket over HTTPS, without a bearer, and compare both IDs. The Client keeps running until here, so a refusal interrupts nobody.
 3. **Stop and lock.** Ask the running Client to stop, wait until it has released the profile lock, and take that lock. If the profile is no longer what step 2 read, for example because another change or a sign-in finished first, stop with `profile_changed`.
 4. **Commit.** Replace the profile once.
 5. **Check.** Over HTTPS, read the identity, then the owner of the account token, and set `confirmed`. If this fails, put the former profile back and report `migration_rolled_back`.
 
-The desktop then relaunches. If a step after 3 fails, it starts the Client again without a relaunch.
+The desktop then relaunches. If step 3 or a later one fails, it starts the Client again without a relaunch. While a change is under way the desktop starts no Client: requests that find none answer as they do during an app update. If the bridge gets no answer from the helper, it runs `resume` before it allows a Client to start.
 
-**Stopping the Client.** The helper creates the private file `<socket>.stop` beside the Client socket. A running Client looks for it every half second, removes it and stops as it does on `SIGTERM`. A Client that starts removes a leftover one. If the lock is not free after 30 seconds, for example because a Client that predates this rule is running, the helper withdraws the request and answers `client_not_stopped`; nothing was changed.
+**Stopping the Client.** The helper creates the private file `<socket>.stop` beside the Client socket. A running Client looks for it every half second, removes it and stops as it does on `SIGTERM`. A Client that starts removes a leftover one. While the helper waits, it creates the file again whenever it is missing, so a Client that something else started meanwhile stops too. If the lock is not free after 30 seconds, for example because a Client that predates this rule is running, the helper withdraws the request and answers `client_not_stopped`; the profile was not changed.
 
-**Going back** is the same change in reverse: the former connection is opened with its own host verification, its identity is compared with `expected_server`, a ticket is issued over HTTPS and redeemed over SSH, and the former fields are restored in one write. There is no step 5, because the restored connection was checked just before. If HTTPS cannot be reached, or no longer answers as the expected Server, there can be no ticket, and the person may go back without one: SSH verifies its host, and the identity check still applies. If the former connection reaches a Server that has no identity route, the change is allowed on the host verification alone, which is the trust the profile had before its first change. If HTTPS works but the sign-in has expired, the answer is `sign_in_required`.
+**Going back** is the same change in reverse. The former connection is opened, its identity must equal `expected_server.server_id`, a ticket is issued over HTTPS and redeemed over the former connection, and the former fields are restored in one write. There is no step 5, because the restored connection was checked just before. Two cases differ:
+
+- *HTTPS works, but the sign-in there has expired:* `sign_in_required`. If another account has signed in there, `account_mismatch`: sign in with the original account first.
+- *The expected Server cannot be reached over HTTPS:* there is no connection, no valid certificate, or no answer with the expected identity. Then there can be no ticket. A managed SSH connection may be restored without one, because SSH verifies its host and the identity check still applies. The write then also removes `account_token`, which may have been issued at another address, and the person signs in again. A private-socket or loopback HTTP connection has no host verification, so it is not restored without a ticket: `proof_unavailable`.
+
+A former connection that reaches a Server without the identity route is refused with `migration_unsupported`, also over SSH. Update that Server first.
 
 ### Interruption
 
 | Killed | State on disk | Next start of the desktop |
 | --- | --- | --- |
-| During 1 or 2 | Unchanged. The Client still runs. | Nothing to do. |
+| During 1 or 2 | Unchanged. The Client still runs. | Nothing to do. If only the desktop was closed, the helper stops before step 3. |
 | During 3 | Unchanged. The Client may have stopped. | Starts the Client on the old connection. |
 | After 4, before the check finished | New connection, `confirmed: false`. | Runs step 5 again, for up to 15 seconds, then confirms or goes back. |
 | After 5 | New connection, confirmed. | Updates the desktop catalog. |
 
-Before the helper runs, the bridge records in its private catalog that a change is under way, so the next start knows to ask the helper (`resume`) before it starts a Client. The catalog's type and fields of a named connection are a projection of the profile and are written from the helper's answer. A ticket that was never redeemed expires.
+Before the helper runs, the bridge records in its private catalog that a change is under way, so the next start knows to ask the helper (`resume`) before it starts a Client. `resume` waits until no other helper works on the profile, so it always reads a final state: a helper that had already passed step 3 when the desktop closed finishes first. The catalog's type and fields of a named connection are a projection of the profile and are written from the helper's answer. A ticket that was never redeemed expires.
 
 ### While the Workspace uses the new connection
 
-A Client whose profile has `expected_server` reads `GET /v1/server-identity` before the first request of every connection it opens to the Server, sign-in included. If the answer names another Server, no credential or password is sent: requests fail with `unavailable` (a send with `not_sent`), the message says that the address answers as another TeamUp Server, and the Client asks again after 30 seconds. If the address cannot be reached the request fails as before. If the Server answers 404, it was rolled back to a version without the route; the Client goes on, because the address is the one that was proven and refusing would disconnect every agent of the Workspace during a Server rollback.
+A Client whose profile has `expected_server` reads `GET /v1/server-identity` before the first request of every connection it opens to the Server, sign-in included. If the answer names another Server, no credential or password is sent: requests fail with `unavailable` (a send with `not_sent`), the message says that the address answers as another TeamUp Server, and the Client asks again after 30 seconds. If the address cannot be reached the request fails as before. If the Server answers 404, it is a version without the route. The Client then goes on only if the profile is `confirmed` and its address is the one that was proven, because refusing would disconnect every agent of the Workspace whenever the Server is rolled back. There the Client trusts the address, as it does for every other profile. In any other case, an edited address above all, 404 counts as another Server, and nothing is sent. Step 5 and `resume` never accept it.
 
 An account other than `owner_id` that signs in later is treated as on any other profile: the Server decides what it may use.
 
@@ -1853,11 +1863,14 @@ An account other than `owner_id` that signs in later is treated as on any other 
 | --- | --- |
 | `migration_unsupported` | One of the two addresses is a Server without these routes. Nothing was sent. Separate Workspaces remain possible. |
 | `server_identity_mismatch` | The new address is not the Server this Workspace uses, or could not redeem the ticket. No credential was sent to it. |
-| `account_mismatch` | The ticket belongs to another account. |
+| `account_mismatch` | The account signed in now is not the one the Workspace was changed with. |
 | `sign_in_required` | The current connection refused the account token, or the profile has none. |
 | `source_unavailable` | The current connection could not be opened, so there is no ticket. |
 | `rate_limited` | Too many tickets. Try again after two minutes. |
-| `profile_changed`, `client_not_stopped` | See step 3. Nothing was changed. |
+| `profile_changed`, `client_not_stopped` | See step 3. The profile was not changed. |
+| `change_in_progress` | Another change of this profile is still running. |
+| `connection_edited` | The profile was edited by hand after a change. See rule 6. |
+| `proof_unavailable` | The way back has no host verification of its own and HTTPS cannot provide a ticket. |
 | `migration_rolled_back` | The new connection stopped working after the commit. The former one is in place again. |
 | `connection_failed`, `certificate_untrusted`, `server_unavailable`, the SSH codes | The new address could not be used, as in **Test connection**. Nothing was changed. |
 
@@ -1867,11 +1880,11 @@ An account other than `owner_id` that signs in later is treated as on any other 
 
 | Bridge operation | Answer |
 | --- | --- |
-| `{"op":"connection"}` | `{"current": destination, "previous": destination or null, "change": "move", "return" or null}`, with the [display-safe destinations](#client-read-get-apidestination). |
+| `{"op":"connection"}` | `{"current": destination, "previous": destination or null, "change": "move", "return" or null}`. `change` is null if the profile cannot be changed (rules 5 and 6). The rest are [display-safe destinations](#client-read-get-apidestination). |
 | `{"op":"move","fields":{"url","ca_file"}}` | `{"state":"switching"}` or `{"error": code}`. |
 | `{"op":"return"}` | The same. |
 
-`alternatives` (#572) lists the running connection itself, with `"previous": true`, when it can go back to SSH. The problem notice then offers **Return "{name}" to SSH** and says that the Workspace and its agents go back together, unlike a switch to another saved connection. `list` carries `"notice": "migration_rolled_back"` when the change was undone at start.
+When the running connection can go back to SSH, the answer of `alternatives` (#572) has a separate key, `"previous": {"id", "name"}`. The running connection never joins the `alternatives` list, so an older renderer, which ignores the key, cannot offer to select it. The problem notice then offers **Return "{name}" to SSH** and says that the Workspace and its agents go back together, unlike a switch to another saved connection. `list` carries `"notice": "migration_rolled_back"` when the change was undone at start.
 
 ### Compatibility
 
@@ -1881,7 +1894,28 @@ An account other than `owner_id` that signs in later is treated as on any other 
 | Older Client runtime, newer desktop | No `moves`, so no action |
 | Older Client on a changed profile | Refuses to start ("Invalid Client configuration fields") and changes nothing. Go back to SSH before a downgrade |
 | Existing profiles | Nothing is migrated. An empty HTTPS connection made earlier stays until the person removes it |
+| Disconnected SSH connection (`connection.intent`) | The person's choice is kept: after going back it is still disconnected until they reconnect |
 | Browser Console, native Windows, CLI | No action. They run a changed profile like any other |
+
+### This action or `server-moved`
+
+[`teamup-client server-moved`](mcp-client-v1.md#owner-commands) is the way to move by hand. The two do not replace each other.
+
+| | Change connection | Edit the profile, then `server-moved` |
+| --- | --- | --- |
+| Use it when | A desktop Workspace goes from SSH, a private socket or loopback HTTP to HTTPS, or back, and the Server answers on both sides | The Server has a new host name, an HTTPS address becomes another one, the old address is already gone, or there is no desktop app |
+| Who says it is the same Server | The Server, with a one-time ticket | The owner |
+| What it writes | The profile only | Copies of records in the Client's store only |
+| Undo | **Return to SSH** | Edit the profile back |
+
+They cannot leave a profile half-moved between them:
+
+- Each one needs the profile lock, so they never run at the same time. Each writes once, atomically.
+- After a change the Workspace still uses its one set of records. `server-moved --from` the former address therefore finds nothing to do and says so, also when a change was interrupted between steps 4 and 5. `server-moved --from` any third address adds to that same set, so its result survives both a rollback and going back.
+- After a later edit by hand of a changed profile, `server-moved` copies the records to the new address, and sessions may then continue there. Going back would bring up the older set, so rule 6 refuses it. To use SSH again, edit the profile by hand, remove the three fields above, and run `server-moved` if agents were used at the edited address.
+- If the profile was used by hand at the same HTTPS address before the change, the records of that time stay under that address. Sessions that exist only there are withheld; `server-moved --from https://…` adds them.
+
+**What this does for [#854](https://github.com/Jianyu010/TeamUp/issues/854).** A change never sends a member token, an account token or a password to an address that has not redeemed a ticket from the old one. This is the proof that #854 asked for, for this one path. Not solved: a profile without `expected_server` still sends `account_token` or `enrollment_key` to whatever address is written into `server_url` by hand. With `expected_server`, an edit that leads to another Server by mistake is caught, but a Server that lies about its identity is not. #854 stays open for that part.
 
 ### Long-lived agent connections
 
