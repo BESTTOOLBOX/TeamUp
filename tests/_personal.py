@@ -164,7 +164,10 @@ def recording_listener(path, answer=None):
                 data = b""
                 try:
                     while b"\r\n\r\n" not in data:
-                        data += peer.recv(65536) or b"\r\n\r\n"
+                        part = peer.recv(65536)
+                        if not part:
+                            raise OSError("closed before a whole request")
+                        data += part
                     head, _, body = data.partition(b"\r\n\r\n")
                     size = next((int(line.split(b":")[1]) for line in head.lower().split(b"\r\n")
                                  if line.startswith(b"content-length:")), 0)

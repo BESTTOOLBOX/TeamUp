@@ -5,7 +5,7 @@ A personal Server is a TeamUp Server for one OS user on one computer. TeamUp sta
 | Part | Status |
 | --- | --- |
 | Server mode, local owner account, proof routes | Implemented |
-| Client profile kind `personal`, Server lease, sign-in without a password | Specified here, not yet implemented |
+| Client profile kind `personal`, Server lease, sign-in without a password | Implemented |
 | First-run choice, Server inside the desktop packages, updates | Specified here, not yet implemented |
 
 macOS, Linux and WSL are supported. Native Windows is not: every entry point refuses there and names the reason. Its Server storage rules are still open ([#492](server-backup.md#windows-host-492)).
@@ -64,7 +64,6 @@ The data directory holds everything that belongs to the personal Server:
 | `owner.key` | The key of the local proof | `0600` |
 | `server.sock` | The only listener | `0600` |
 | `server.lock` | The lock that a running Server holds. Its presence says nothing | `0600` |
-| `server.log` | The output of a Server that a Client started | `0600` |
 
 The desktop uses `~/.local/share/teamup/personal`. Deleting the directory deletes the personal Server with its rooms and history.
 
@@ -162,7 +161,7 @@ So the Client sends no account token and no member token to a listener that has 
 | `owner.key` is missing or not private, or the challenge or its answer is wrong in any way | Sends nothing more and tries again | `personal_server_unproven` |
 | The session request answers anything but 200 with a valid token | Tries again | `personal_server_unproven` |
 
-The code goes to the local log and to the **Test connection** result. It carries no path, key or token. The Server's own log is `server.log` in the data directory, mode `0600`, and starts anew at each start.
+The code goes to the local log and to the **Test connection** result. It carries no path, key or token. The Server's own output goes to `personal-server.log` beside the Client's socket, mode `0600`, and starts anew at each start.
 
 When the Client stops, it closes the pipe and waits for its Server to end. The Client keeps running after the desktop window closes, and so does the Server. If two Clients use one data directory and the one that started the Server stops, the other starts it again.
 
@@ -170,7 +169,7 @@ One-shot commands such as `teamup-client members` never start a Server. They run
 
 ### Sign-in
 
-The Client opens the local session before it serves the Console or agents, and saves the token in the profile. The Console opens ready: it never shows a sign-in form for a personal profile, and the Console's `/api/login` has nothing to sign in. While the Client runs, it moves the session's deadline when less than an hour is left. It compares wall-clock time before every account check of the Console, not only on a timer. So after a night asleep the deadline moves first and the check follows, and the Console never asks for a sign-in. **Change password** is not offered.
+The Client opens the local session before it serves the Console or agents, and saves the token in the profile. The Console opens ready: it never shows a sign-in form for a personal profile, and the Console's `/api/login` has nothing to sign in. While the Client runs, it moves the session's deadline when less than an hour is left. It compares wall-clock time before every request that carries the session. So after a night asleep the deadline moves first and the request follows, and the Console never asks for a sign-in. **Change password** is not offered.
 
 A Server that is not there and one that fails the proof look the same to a person: the personal Server is unavailable. TeamUp keeps trying. It never falls back to a password form and never sends a secret.
 
@@ -205,9 +204,7 @@ The parts that are not implemented yet change these documents first, in the pull
 
 | Document | Change |
 | --- | --- |
-| [Client and MCP](mcp-client-v1.md) | The field `personal_server`, the address of such a profile and the commands that refuse it |
 | [Client Console](client-console.md) | The `personal` destination, launcher status 84, the first-run choice and the hidden account controls |
-| [Admin Console](admin-console.md) | No Admin entry in a browser for a personal profile |
 | [macOS Client package](macos-client-package.md) | The Server in the bundle, and its update |
 | [Quickstart](quickstart.md), in both languages | The first run on one computer |
 

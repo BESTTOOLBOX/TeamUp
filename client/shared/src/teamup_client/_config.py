@@ -115,9 +115,13 @@ class ClientConfig:
     secure_private: bool = True
     dsh_state_pinned: str | None = None
     dsh_pin_migrated: bool = False
+    # The resolved data directory of a personal Server (personal-server.md).
+    personal_server: Path | None = None
 
     @property
     def remember_scope(self) -> str | None:
+        if self.personal_server is not None:
+            return None
         if self.server_socket is None and not self.server_url.startswith("https://"):
             return None
         transport = f"{self.server_url}\0{self.server_socket or ''}"
@@ -138,6 +142,8 @@ class ClientConfig:
         path, an SSH user, a credential or URL userinfo. None means that no
         value is fit to show.
         """
+        if self.personal_server is not None:
+            return {"transport": "personal"}
         if self.managed_ssh is not None:
             host = self.managed_ssh.host.rpartition("@")[2]
             port = self.managed_ssh.remote_port
@@ -166,6 +172,8 @@ class ClientConfig:
         holds the configured URL as written, so it is private: never send it
         to a Console, a host or a log.
         """
+        if self.personal_server is not None:
+            return ("personal", str(self.personal_server))
         if self.managed_ssh is not None:
             return ("ssh", self.managed_ssh.host.rpartition("@")[2], self.managed_ssh.remote_port)
         return ("url", self.server_url, self.server_socket is not None)
@@ -227,8 +235,10 @@ def _read(path):
     except (ValueError, RecursionError):
         raise ConfigError("Could not read a private JSON configuration file") from None
 
-    required = {"server_url", "socket_path", "bindings"}
+    required = {"socket_path", "bindings"}
     optional = {
+        "server_url",
+        "personal_server",
         "ca_file",
         "server_socket",
         "managed_ssh",
@@ -250,6 +260,11 @@ def _read(path):
     }
     if not isinstance(data, dict) or not required <= data.keys() <= required | optional:
         raise ConfigError("Invalid Client configuration fields")
+    # A profile names a shared Server or a personal one, never both.
+    if ("server_url" in data) == ("personal_server" in data) or "personal_server" in data and (
+        data.keys() & {"server_socket", "managed_ssh", "ca_file", "enrollment_key"}
+    ):
+        raise ConfigError("Invalid Client configuration fields")
     return data, contents
 
 
@@ -262,10 +277,21 @@ def _socket_path(value, name="socket_path"):
     return socket_path
 
 
+def _personal_server(value):
+    if sys.platform == "win32":
+        raise ConfigError("A personal Server needs macOS, Linux or WSL")
+    try:
+        return _socket_path(value, "personal_server").resolve()
+    except (OSError, RuntimeError):
+        raise ConfigError("The personal_server directory could not be resolved") from None
+
+
 def _parse(path, data, *, load_trust=True):
     socket_path = _socket_path(data["socket_path"])
-    server_url = server_origin(data["server_url"])
-    server_socket = None
+    personal_server = _personal_server(data["personal_server"]) if "personal_server" in data else None
+    # The Host of a personal Server's requests. They only ever go to its socket.
+    server_url = "http://localhost" if personal_server else server_origin(data["server_url"])
+    server_socket = personal_server / "server.sock" if personal_server else None
     if "server_socket" in data:
         server_socket = _socket_path(data["server_socket"], "server_socket")
         if not server_url.startswith("http://") or server_socket == socket_path:
@@ -440,6 +466,7 @@ def _parse(path, data, *, load_trust=True):
         secure_private=secure_private,
         dsh_state_pinned=dsh_state_pinned,
         dsh_pin_migrated=dsh_pin_migrated,
+        personal_server=personal_server,
     )
 
 

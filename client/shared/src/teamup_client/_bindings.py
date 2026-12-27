@@ -159,6 +159,9 @@ class ServerAddress:
 def server_address(config) -> ServerAddress:
     url, server_socket = config.server_url, getattr(config, "server_socket", None)
     ssh = getattr(config, "managed_ssh", None)
+    if (directory := getattr(config, "personal_server", None)) is not None:
+        key = hashlib.sha256(f"personal\0{directory}".encode()).hexdigest()
+        return ServerAddress(key, f"personal Server in {directory}", key)
     if server_socket is None:
         return ServerAddress(url, url, url)
     if ssh is None:
@@ -250,6 +253,7 @@ class BindingManager:
     ):
         self.server_url = config.server_url
         self.server_label = server_address(config).label
+        self.personal = getattr(config, "personal_server", None) is not None
         self.secure_private = getattr(config, "secure_private", True) is True
         self._signed_in_console = signed_in_console and config.account_token is not None
         self.account_token = config.account_token

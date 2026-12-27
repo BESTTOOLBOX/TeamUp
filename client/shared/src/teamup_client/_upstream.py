@@ -13,6 +13,7 @@ import httpx
 
 from ._failure import SERVER_UNAVAILABLE, exchange_step, transport_failure
 from ._local import LocalError, private_forward_socket, server_socket_refusal
+from ._personal import REFUSED, PersonalServer, PersonalServerError
 from ._protocol import decode_json, is_integer, is_secret, is_string
 from .ipc import ClientError, refusal_reason
 
@@ -282,12 +283,20 @@ class _Network(httpcore.AnyIOBackend):
 
     stream: httpcore.AsyncNetworkStream | None = None
 
+    def __init__(self, check=None):
+        self._check = check
+        super().__init__()
+
     async def connect_tcp(self, *args, **options):
         self.stream = await super().connect_tcp(*args, **options)
         return self.stream
 
     async def connect_unix_socket(self, *args, **options):
-        self.stream = await super().connect_unix_socket(*args, **options)
+        stream = await super().connect_unix_socket(*args, **options)
+        if self._check is not None and not self._check(stream.get_extra_info("socket")):
+            await stream.aclose()
+            raise httpcore.ConnectError("The personal Server changed")
+        self.stream = stream
         return self.stream
 
 
@@ -306,8 +315,8 @@ class _Connection(httpcore.AsyncHTTPConnection):
     writes, and leaves a connection that is to be closed. The pool then gives it another.
     """
 
-    def __init__(self, **options):
-        self._network = _Network()
+    def __init__(self, *, check=None, **options):
+        self._network = _Network(check)
         self._to_close = False
         super().__init__(network_backend=self._network, **options)
 
@@ -347,7 +356,7 @@ class _Connection(httpcore.AsyncHTTPConnection):
 
 
 class _Pool(httpcore.AsyncConnectionPool):
-    def __init__(self, *, ssl_context, limits, uds):
+    def __init__(self, *, ssl_context, limits, uds, check=None):
         self._connection_options = {
             "ssl_context": ssl_context, "keepalive_expiry": limits.keepalive_expiry, "uds": uds,
         }
@@ -356,6 +365,7 @@ class _Pool(httpcore.AsyncConnectionPool):
             max_keepalive_connections=limits.max_keepalive_connections,
             **self._connection_options,
         )
+        self._connection_options["check"] = check
 
     def create_connection(self, origin):
         return _Connection(origin=origin, **self._connection_options)
@@ -414,10 +424,22 @@ class _Transport(httpx.AsyncBaseTransport):
 
 
 @asynccontextmanager
-async def connect(config, *, transport_ready=None):
+async def connect(config, *, transport_ready=None, personal=None):
+    """``personal`` is the lease of a serving Client. Without it, the proof runs here."""
     server_socket = None
     refusal = server_socket_refusal(config.server_socket, managed=config.managed_ssh is not None)
-    if config.managed_ssh is not None:
+    if getattr(config, "personal_server", None) is not None:
+        if personal is None:
+            personal = PersonalServer(config.personal_server, config.account_token)
+            try:
+                await personal.prove()
+            except PersonalServerError as error:
+                if error.code == REFUSED:
+                    raise ClientError("unauthorized", ERROR_MESSAGES["unauthorized"]) from None
+                raise unavailable(refusal=refusal) from None
+        transport_ready = personal.available
+        server_socket = config.server_socket
+    elif config.managed_ssh is not None:
         if transport_ready is None:
             raise unavailable(refusal=refusal)
         server_socket = config.server_socket
@@ -439,7 +461,9 @@ async def connect(config, *, transport_ready=None):
             timeout=httpx.Timeout(10, pool=POOL_WAIT_SECONDS),
             trust_env=False,
             follow_redirects=False,
-            transport=_Transport(_Pool(ssl_context=ssl_context, limits=limits, uds=uds)),
+            transport=_Transport(_Pool(
+                ssl_context=ssl_context, limits=limits, uds=uds, check=personal and personal.check_connection,
+            )),
         )
 
     # Use smaller pools so each request scans fewer connections.
@@ -457,7 +481,7 @@ async def connect(config, *, transport_ready=None):
         streams = await stack.enter_async_context(client(stream_limits))
         upstream = Upstream(
             request_clients, streams, server_socket=server_socket, transport_ready=transport_ready,
-            refusal=refusal,
+            refusal=refusal, personal=personal,
         )
         # Last in, so it runs before the pools close.
         stack.push_async_callback(upstream.end_requests)
@@ -469,7 +493,8 @@ class _Ended(Exception):
 
 
 class Upstream:
-    def __init__(self, request_clients, streams, *, server_socket=None, transport_ready=None, refusal=None):
+    def __init__(self, request_clients, streams, *, server_socket=None, transport_ready=None, refusal=None, personal=None):
+        self._personal = personal
         self._refusal = refusal
         self._request_clients = request_clients
         self._streams = streams
@@ -564,6 +589,8 @@ class Upstream:
     ):
         send = _is_send(method, path)
         self._require_transport(send=send)
+        if self._personal is not None:
+            await self._personal.refresh(token)
         headers = {"Accept": "application/json"}
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
