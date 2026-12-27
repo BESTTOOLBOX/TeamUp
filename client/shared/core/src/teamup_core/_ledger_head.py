@@ -39,7 +39,7 @@ class HeadCheck:
     def __init__(self, recorded: Iterable[LedgerHead] = ()) -> None:
         self._sha256 = hashlib.sha256()
         self._entries = 0
-        self._missing = [head for head in dict.fromkeys(recorded) if head != EMPTY_HEAD]
+        self._missing = dict.fromkeys(head for head in recorded if head != EMPTY_HEAD)
         self._places = {head.entries for head in self._missing}
         # For an append: the head of what the ledger held before the new line.
         self.before = EMPTY_HEAD
@@ -49,7 +49,7 @@ class HeadCheck:
         self._sha256.update(line)
         self._entries += 1
         if self._entries in self._places:
-            self._missing = [head for head in self._missing if head != self.head]
+            self._missing.pop(self.head, None)
 
     @property
     def head(self) -> LedgerHead:

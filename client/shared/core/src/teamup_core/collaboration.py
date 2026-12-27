@@ -2790,6 +2790,7 @@ class _LostEntries:
     found: LedgerHead
     decisions: frozenset[str]  # the digests that the database has noted and the ledger lacks
     proven: bool  # the database has applied every lost entry itself
+    shared: int  # the ledger still begins with this many entries of the database's own ledger
 
     @property
     def described(self) -> str:
@@ -3717,7 +3718,7 @@ class Collaboration:
         )
 
     def _undecided_access(
-        self, connection: sqlite3.Connection, entries: list[LedgerEntry]
+        self, connection: sqlite3.Connection, entries: list[LedgerEntry], shared: int
     ) -> set[int]:
         """The access decisions that this database does not hold, by sequence number.
 
@@ -3734,13 +3735,17 @@ class Collaboration:
             for row in connection.execute("SELECT * FROM access_decisions")
         }
         undecided: set[int] = set()
-        # A noted entry that the ledger has lost is later than all that are left (#816).
+        # A noted entry that the ledger has lost (#816) came after the first ``shared`` entries,
+        # which the database's own ledger began with too. Nothing shows its order to the others:
+        # they can be newer, if the ledger went on after the loss. So those are applied, and all
+        # of them if no recorded head is left.
         digests = {entry.digest for entry in entries}
-        held = {subject for subject, digest in noted.items() if digest not in digests}
+        lost = {subject for subject, digest in noted.items() if digest not in digests}
+        held: set[tuple[str, str, str]] = set()
         for entry in reversed(entries):
             if entry.kind in _ACCESS_DECISION_KINDS:
                 subject = self._access_subject(entry)
-                if noted.get(subject) == entry.digest:
+                if noted.get(subject) == entry.digest or subject in lost and entry.seq <= shared:
                     held.add(subject)
                 if subject not in held:
                     undecided.add(entry.seq)
@@ -13279,15 +13284,17 @@ class Collaboration:
 
         A complete ledger is refused, so that the option cannot stay in a script.
         """
-        check = HeadCheck(recorded.required)
+        check = HeadCheck((*recorded.required, *recorded.own))
         digests, line = survey_ledger(path, expected_deployment_id=self._deployment_id, check=check)
+        gone = set(check.missing)
+        missing = [head for head in dict.fromkeys(recorded.required) if head in gone]
         if line is not None and line.content == "newer":
             raise ReconciliationLedgerError(
                 "Reconciliation blocked: the last line of the ledger was written by a newer release. "
                 "Use that release or a later one. Nothing was changed."
             )
         lacking = frozenset(applied.keys() - digests)
-        if not check.missing and not lacking and (digests or not hidden or recorded.accepted_empty):
+        if not missing and not lacking and (digests or not hidden or recorded.accepted_empty):
             raise ReconciliationLedgerError(
                 "Reconciliation blocked: no recorded entry is missing from the ledger, but its last line has no "
                 "newline. Run teamup-server repair-ledger. Nothing was changed."
@@ -13296,8 +13303,9 @@ class Collaboration:
                 "changed. Run the command again without --accept-incomplete-ledger."
             )
         lost = _LostEntries(
-            tuple(check.missing), check.head, lacking,
-            applied_all_that_is_missing(recorded.own, recorded.witness, check.missing, check.head),
+            tuple(missing), check.head, lacking,
+            applied_all_that_is_missing(recorded.own, recorded.witness, missing, check.head),
+            max((head.entries for head in recorded.own if head not in gone), default=0),
         )
         if not lost.proven:
             warn(
@@ -13571,7 +13579,7 @@ class Collaboration:
             connection.execute("UPDATE room_shares SET revoked = 1 WHERE claimed_by IS NULL")
             notified_reconcile: set[str] = set()
             undone_removals = self._undone_removals(connection, entries)
-            undecided_access = self._undecided_access(connection, entries)
+            undecided_access = self._undecided_access(connection, entries, 0 if lost is None else lost.shared)
             revoked_memberships = {
                 entry.payload.get("membership_id")
                 for entry in entries if entry.kind == "membership_revoked"

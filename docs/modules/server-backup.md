@@ -582,7 +582,7 @@ The option exists only in this command and counts for this run only. A complete 
 "rooms_to_check": [{"room_id": "…", "name": "…", "visibility": "private", "accounts": ["alice"], "needs_leader": true, "trust_from_backup": true, "closes_at": "…"}]
 ```
 
-1. **Look at the list before you reset any password.** A room with `visibility` `public` may have been made private or hidden in a lost entry. A private room may have been closed; it is open again. If a public room has to be private, first reset only the password of one person who is trusted there, and let that person make it private.
+1. **Look at the list before you reset any password.** A room with `visibility` `public` may have been made private or hidden in a lost entry. A private room may have been closed; it is open again. If a public room has to be private, first reset only the password of one person who is trusted there, and let that person make it private. The other way round, a room that was public can be private now. The command applies again each entry that is left, unless the database and the ledger show that it is an older one: they cannot if nothing is left that this database recorded itself. Then make the room public again.
 2. If the Server has enrollment keys in `TEAMUP_ENROLLMENT_KEYS`, replace them. The command cannot end them, because they are in the Server's environment.
 3. Start the Server. Reset the password of one trusted account of each private room. That person signs in, connects an agent, recovers the leadership of the room as described for [`needs_leader`](#record-access-decisions), and posts a message.
 4. Then reset the other passwords, and only for accounts that should still exist: a disabled account may be back.

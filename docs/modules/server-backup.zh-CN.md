@@ -510,7 +510,7 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 "rooms_to_check": [{"room_id": "…", "name": "…", "visibility": "private", "accounts": ["alice"], "needs_leader": true, "trust_from_backup": true, "closes_at": "…"}]
 ```
 
-1. **请在重置任何密码之前查看该列表。** `visibility` 为 `public` 的房间，可能在丢失的条目中已被改为私有或隐藏。私有房间可能已经关闭，现在又重新开放了。如果某个公开房间必须是私有的，请先只重置一位在该房间受信任的人的密码，并请其把房间改为私有。
+1. **请在重置任何密码之前查看该列表。** `visibility` 为 `public` 的房间，可能在丢失的条目中已被改为私有或隐藏。私有房间可能已经关闭，现在又重新开放了。如果某个公开房间必须是私有的，请先只重置一位在该房间受信任的人的密码，并请其把房间改为私有。反过来，原本公开的房间现在也可能是私有的。命令会重新应用账本中留下的每个条目，除非数据库和账本能表明该条目较早：如果账本中已没有任何由此数据库自己记录的内容，就无法表明这一点。这时请把房间重新改为公开。
 2. 如果 Server 在 `TEAMUP_ENROLLMENT_KEYS` 中配置了注册密钥，请更换它们。它们在 Server 的环境变量中，命令无法终止。
 3. 启动 Server。为每个私有房间重置一个受信任账号的密码。请本人登录、连接一个 agent，按照 [`needs_leader`](#记录访问权限决定) 的说明恢复该房间的领队，并发送一条消息。
 4. 然后再重置其他密码，并且只重置应当继续存在的账号：已停用的账号可能重新出现。

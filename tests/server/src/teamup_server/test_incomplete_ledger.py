@@ -795,6 +795,29 @@ ALL_WEIGHTS = WEIGHTS | {
 }
 
 
+def assert_a_newer_entry_counts(history, room, accepted, older):
+    """The ledger went on after a loss, and an older backup is restored with what it says now.
+
+    True if the leader could make ``room`` private once more, on the database that accepted the loss.
+    """
+    world = history.world
+    core = world.open(accepted)
+    left = len(lines(world))
+    try:
+        world.set_visibility(room, "private", core, history.leading(room)[0])
+    except CollaborationError:
+        return False  # it has no leader, or it is a child and follows its parent
+    finally:
+        core.close()
+    new = {entry["payload"]["room_id"] for entry in world.entries()[left:]}
+    assert room in new
+    core, result, _ = accept(world, older)
+    assert not result["incomplete_ledger"]["applied_here"]
+    public = {room for (room,) in rows(core, "SELECT room_id FROM rooms WHERE visibility = 'public'")}
+    assert not public & new
+    return True
+
+
 def assert_held_rooms_stay_public(world, database):
     """The strict way, without the witness. A lost note proves that the older entries were applied.
 
@@ -823,18 +846,18 @@ def decided(entry):
 
 
 def public_again(history, entries):
-    """How many entries to lose so that a public room keeps an older ``room_made_private``; or 0."""
+    """How many entries to lose so that a public room keeps an older ``room_made_private``, and the room."""
     public = {room for (room,) in history.rows("SELECT room_id FROM rooms WHERE visibility = 'public'")}
     made = {}
     for at, entry in enumerate(entries):
         if entry["kind"] == "room_made_private" and entry["payload"]["room_id"] in public:
             made.setdefault(entry["payload"]["room_id"], []).append(at)
-    return min((len(entries) - places[-1] for places in made.values() if len(places) > 1), default=0)
+    return min(((len(entries) - places[-1], room) for room, places in made.items() if len(places) > 1), default=(0, None))
 
 
 def test_a_proven_loss_changes_nothing_whatever_was_decided(first_world, tmp_path):
     """And an ordinary run afterwards undoes nothing: this database lacks no decision."""
-    lost_kinds, proven, after_a_restore, stayed_public = set(), 0, 0, 0
+    lost_kinds, proven, after_a_restore, stayed_public, went_on = set(), 0, 0, 0, 0
     for seed in range(7):
         path = tmp_path / str(seed)
         path.mkdir()
@@ -851,12 +874,12 @@ def test_a_proven_loss_changes_nothing_whatever_was_decided(first_world, tmp_pat
                 continue
             whole, seen, entries = world.ledger.read_bytes(), witness(world).read_bytes(), world.entries()
             first, last = heads(world.db)[0], heads(world.db)[-1]
-            again = public_again(history, entries)
+            again, room = public_again(history, entries)
             for count in {1, again, random.choice([last - first, random.randint(1, max(1, last - first))])} - {0}:
                 if first > last - count:
                     continue
-                copy, strict = world.backup(), world.backup()
-                for each in (copy, strict):
+                copy, strict, older = (world.backup() for _ in range(3))
+                for each in (copy, strict, older):
                     with closing(sqlite3.connect(each)) as connection, connection:
                         connection.execute("DELETE FROM room_log")  # as in a busy room
                 lose(world, count)
@@ -867,6 +890,8 @@ def test_a_proven_loss_changes_nothing_whatever_was_decided(first_world, tmp_pat
                 before = access(copy)
                 world.reconcile(copy)[0].close()
                 assert access(copy) == before, (seed, step, count)
+                if count == again:
+                    went_on += assert_a_newer_entry_counts(history, room, copy, older)
                 proven += 1
                 after_a_restore += first > 0
                 lost_kinds |= {decided(entry) for entry in entries[-count:]}
@@ -874,7 +899,7 @@ def test_a_proven_loss_changes_nothing_whatever_was_decided(first_world, tmp_pat
                 witness(world).write_bytes(seen)
         history.stop_reading()
     assert proven > 100 and after_a_restore > 50, (proven, after_a_restore)
-    assert stayed_public > 5, stayed_public
+    assert stayed_public > 5 and went_on > 5, (stayed_public, went_on)
     assert lost_kinds == set(DECISIONS), set(DECISIONS) - lost_kinds
 
 
@@ -1143,6 +1168,53 @@ def test_a_room_that_was_public_again_keeps_its_history(world, disabled):
         maintain(core)
         world.now += timedelta(hours=1)
     assert kept(core, room) and kept(core, child)
+
+
+def test_a_room_made_private_after_an_accepted_loss_is_private(world):
+    """The lost entry about it that a backup noted is not the latest one: the ledger went on."""
+    world.core.reset_account_password("bobby", NEWER)
+    room = world.public_room()
+    world.set_visibility(room, "private")
+    world.set_visibility(room, "public")
+    backup = world.backup()
+    lose(world)
+    _, result, _ = accept(world, world.db)
+    assert result["incomplete_ledger"]["applied_here"]
+    world.core = world.open()
+    world.set_visibility(room, "private")
+    visibility = "SELECT visibility FROM rooms WHERE room_id = ?"
+
+    core, result, _ = accept(world, backup)
+    assert not result["incomplete_ledger"]["applied_here"]
+    assert rows(core, visibility, room) == [("private",)]
+    core, _ = world.reconcile(backup)  # nor does an ordinary run afterwards open it
+    assert rows(core, visibility, room) == [("private",)]
+
+
+def test_without_a_common_head_the_older_entries_are_applied(world):
+    """Nothing shows whether the entry that is left is older than the one that was lost."""
+    room = world.public_room()
+    for _ in range(2):
+        world.set_visibility(room, "private")
+        world.set_visibility(room, "public")
+    restore_and_serve(world)
+    assert heads(world.db) == [2]
+    lose(world)
+    core, result, _ = accept(world, world.db)
+    assert not result["incomplete_ledger"]["applied_here"]
+    assert rows(core, "SELECT visibility FROM rooms WHERE room_id = ?", room) == [("private",)]
+
+
+def test_a_backup_from_before_an_accepted_loss_is_told_of_it(world):
+    """Its own head is still there; only the witness remembers the entry that was lost."""
+    world.core.reset_account_password("bobby", NEWER)
+    backup = world.backup()
+    world.core.disable_account("bobby")
+    lose(world)
+    accept(world, world.db)
+    world.open()
+    with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):
+        world.reconcile(backup)
 
 
 @pytest.mark.parametrize("what", ["binding", *GRANTS])
