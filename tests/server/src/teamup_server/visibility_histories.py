@@ -3,7 +3,7 @@
 After every step the database is copied, and at the end each copy is restored with the final
 ledger. There is no model of the room: a restored database is judged by what the ledger, the
 copy and the live Server say (docs/modules/room-visibility.md#a-room-that-was-opened-and-hidden-again).
-A few seeds run on every pull request and many every week (NP-30).
+A few seeds run on every pull request and many every week (NP-32).
 """
 
 from __future__ import annotations

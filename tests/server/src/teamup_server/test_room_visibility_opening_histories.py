@@ -2,7 +2,7 @@
 
 Contract: docs/modules/room-visibility.md#a-room-that-was-opened-and-hidden-again.
 ``visibility_histories.py`` says what each restore has to keep. Many more seeds run every
-week as NP-30.
+week as NP-32.
 """
 
 from __future__ import annotations

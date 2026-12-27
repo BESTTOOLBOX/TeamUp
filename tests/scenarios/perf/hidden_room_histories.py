@@ -1,4 +1,4 @@
-"""NP-30: many seeded histories of a room that is hidden, opened and hidden again (#795).
+"""NP-32: many seeded histories of a room that is hidden, opened and hidden again (#795).
 
 Each history copies the Server's database after every step and restores every copy with the
 final reconciliation ledger. ``tests/server/src/teamup_server/visibility_histories.py`` holds
@@ -20,7 +20,7 @@ from tests._private import private_data_dir
 from tests.scenarios import _results, _stack
 from tests.scenarios.perf.benchmarks import BenchmarkFailure, metric, ms
 
-BENCHMARK = "NP-30"
+BENCHMARK = "NP-32"
 FIRST_SEED = 1000
 STEPS = 40
 HISTORIES = {"quick": 4, "weekly": 60}
@@ -73,11 +73,11 @@ async def hidden_room_histories(ws, quick: bool, profile: str):
     if broken:
         seed, problem = min(broken)
         raise BenchmarkFailure(
-            f"NP-30: {len(broken)} of {count} histories broke; seed={seed} {problem}", report()
+            f"NP-32: {len(broken)} of {count} histories broke; seed={seed} {problem}", report()
         )
     missing = [step for step in REQUIRED if not done[step]]
     if missing and not quick:  # four histories are too few to contain everything
-        raise BenchmarkFailure(f"NP-30: no history contains {missing}", report())
+        raise BenchmarkFailure(f"NP-32: no history contains {missing}", report())
     return report()
 
 
