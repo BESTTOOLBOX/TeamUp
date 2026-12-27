@@ -11,6 +11,8 @@ from teamup_server.collaboration import Collaboration, CollaborationError
 from teamup_server.main import create_app
 from teamup_server.transport_tickets import TransportTickets
 
+from tests._private import private_data_dir
+
 PASSWORD = "transport-ticket-password"
 IDENTITY = "/v1/server-identity"
 ISSUE = "/v1/auth/transport-ticket"
@@ -101,8 +103,7 @@ def test_a_malformed_redemption_is_refused(server):
 
 def test_a_restored_copy_states_the_same_identity_and_cannot_redeem(server, tmp_path):
     client, core, database, keys = server
-    copy = tmp_path / "copy" / "server.db"
-    copy.parent.mkdir(mode=0o700)
+    copy = private_data_dir(tmp_path, "copy") / "copy.db"
     with sqlite3.connect(database) as source, sqlite3.connect(copy) as target:
         source.backup(target)
     shutil.copymode(database, copy)
