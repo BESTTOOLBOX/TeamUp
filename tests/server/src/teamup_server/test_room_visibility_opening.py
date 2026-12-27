@@ -151,6 +151,7 @@ def test_the_change_is_logged_and_told_once_in_each_open_room(world: World) -> N
     heard: dict[str, list[int]] = {"bob": [], "carol": [], "erin": []}
     core = Collaboration(
         world.db_path, {}, clock=world.clock, reconciliation_ledger_path=world.root / "reconciliation.jsonl",
+        allow_room_hiding=True,
     )
     with core.inbox_changes(family.bob.token)(lambda: heard["bob"].append(1)), \
             core.inbox_changes(family.carol.token)(lambda: heard["carol"].append(1)), \
@@ -285,27 +286,18 @@ def test_a_closed_room_is_not_opened(world: World) -> None:
     assert _hidden(world, successor, root) == [OPEN, OPEN]
 
 
-def test_a_server_without_its_ledger_opens_nothing(world: World) -> None:
+@pytest.mark.parametrize("missing", ["ledger", "hiding"])
+def test_a_server_without_the_ledger_or_the_option_opens_nothing(world: World, missing: str) -> None:
+    """The option is off while an update can be rolled back: the release before restores this wrongly."""
     family = _hidden_family(world)
-    world.ledger = False
+    setattr(world, missing, False)
     world.start()
     for path, who in (("/v1/sync/capabilities", family.lead), ("/v1/auth/capabilities", family.human)):
         assert "room_unhiding" not in world.ok(who, "GET", path)
-    assert _refused(world, family.human, family.root) == (409, "conflict", "reconciliation_ledger_required")
-    # Whoever may not ask learns no more than before.
-    assert _refused(world, family.bob.account, family.root) == FORBIDDEN
-    assert _refused(world, family.erin.account, family.root) == NOT_FOUND
-
-
-def test_opening_needs_no_operator_switch_and_hiding_again_does(world: World) -> None:
-    family = _hidden_family(world)
-    world.hiding = False
-    world.start()
-    for path, who in (("/v1/sync/capabilities", family.lead), ("/v1/auth/capabilities", family.human)):
-        answer = world.ok(who, "GET", path)
-        assert answer["room_unhiding"] is True and "room_hiding" not in answer
-    assert _open(world, family.human, family.root).status_code == 200
-    assert _error(_convert(world, family.human, family.root)) == (422, "invalid_request", None)
+    # Before any look at the room, so it says the same to everybody and about any room.
+    for account in (family.human, family.bob.account, family.erin.account):
+        assert _refused(world, account, family.root) == (422, "invalid_request", None)
+    assert _hidden(world, family.root) == [(1, "private", None)]
 
 
 def test_the_repeated_creation_of_a_child_answers_as_it_did(world: World) -> None:
