@@ -461,6 +461,22 @@ def test_a_healthy_live_database_loses_nothing(world):
         world.reconcile(old_backup)
 
 
+def test_a_member_who_came_back_stays_when_a_later_entry_is_lost(world):
+    """The entries that are left were applied too: a second replay would remove the member again."""
+    room = world.public_room()
+    for _ in range(2):
+        world.core.join_room(world.agent, room)
+        world.core.leave_room(world.agent, room)
+    world.core.join_room(world.agent, room)
+    with closing(sqlite3.connect(world.db)) as connection, connection:
+        connection.execute("DELETE FROM room_log")  # a busy room has forgotten when they left
+    world.core.owner_release_member_binding(world.session["alice"], world.lead_id, 1)
+    before = access(world.db)
+    lose(world)
+    _, result, _ = accept(world, world.db)
+    assert result["incomplete_ledger"]["applied_here"] and access(world.db) == before
+
+
 @pytest.mark.parametrize("doubt", ["witness gone", "older database", "foreign entry"])
 def test_without_the_proof_the_strict_way_is_taken(world, doubt):
     world.core.reset_account_password("bobby", NEWER)
@@ -575,6 +591,8 @@ def test_whatever_was_lost_nobody_keeps_access(world, decision):
     for item in named.values():
         assert item["accounts"] == ["alice"] and item["needs_leader"] and item["closes_at"]
     assert all(kept(core, room[each]) for each in ("public", "private", "hidden"))
+    for each in ("private", "hidden"):  # who is trusted stays inside, everybody else is out
+        assert rows(core, "SELECT member_id FROM room_members WHERE room_id = ?", room[each]) == [(world.lead_id,)]
     assert rows(core, "SELECT visible_to_enabled FROM rooms WHERE room_id = ?", room["hidden"]) == [(1,)]
 
     core.close()
