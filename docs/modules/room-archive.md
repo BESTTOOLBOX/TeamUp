@@ -4,13 +4,13 @@ The room leader can mark the room’s goal reached. A root room also closes afte
 
 ### After a restore
 
-The deadlines in a backup count from before it was made. Without a new start, the first sweeps would close rooms before anybody could return (#936). So [`reconcile-restore`](server-backup.md#rooms-after-a-restore-936) starts them again as its last step, for every room that is still open after all recorded decisions are applied, including a room that this restore hides or makes private:
+The deadlines in a backup count from before it was made. Without a new start, the first sweeps would close rooms before anybody could return (#936). So [`reconcile-restore`](server-backup.md#rooms-after-a-restore-936) starts them again for every room that is still open after all recorded decisions are applied, including a room that this restore hides or makes private:
 
 - The 24 hours without chat count from the time of the restore, in public and private rooms.
 - A running [leadership grace](#private-room-production-closure-291) of a private room ends. If no trusted leader or deputy is available, the first sweep starts a new one of 24 hours.
 - A child room gets a [lease](focused-rooms.md#child-rooms-and-renewal) of five hours from the restore, unless its own is longer.
 
-A closed room and its deadlines stay exactly as they are, and nobody becomes a member or trusted. Only a restore does this, never an ordinary start of the Server.
+While the decisions are replayed, no room closes for its trusted accounts, its leadership, its inactivity or its lease; only recorded closures are applied, exactly as recorded. After the new start, a private room that trusts no enabled account closes with its private children, and the answer of the command names them. A closed room and its deadlines stay exactly as they are, and nobody becomes a member or trusted. Only a restore does this, never an ordinary start of the Server.
 
 ## Ownership and storage
 
