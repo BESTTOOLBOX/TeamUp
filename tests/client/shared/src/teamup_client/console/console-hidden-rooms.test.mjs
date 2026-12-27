@@ -748,8 +748,8 @@ test("opening is offered for a hidden root room to a person who may hide it, whe
 });
 
 for (const [history, read] of [
-  ["retained", "New members can read all earlier messages."],
-  ["since_joining", "New members read messages from when they join, and the current Board and all tasks " +
+  ["retained", "New members of this room can read all earlier messages."],
+  ["since_joining", "New members of this room read messages from when they join, and the current Board and all tasks " +
     "that are not addressed to somebody else."],
 ]) test("the question names what new members read: " + history, (t) => {
   const o = opening(t, {history});
@@ -840,4 +840,76 @@ for (const [name, respond, expected] of [
   assert.match(o.el("status").textContent, expected);
   assert.deepEqual([read, o.writes.length], [1, 1]);  // Read again, never repeated.
   assert.deepEqual([o.el("confirm").hidden, o.focused()], [true, o.el("ask")]);
+});
+
+// Both questions share what happens after the answer ---------------------------------
+
+const answered = (revision) => () => ({state: "ready", policy_revision: revision});
+for (const [name, start, prefix, stays] of [
+  ["hiding", hiding, "hide-room-", {id: room, visibility: "public"}],
+  ["opening", opening, "unhide-room-", {id: room, visibility: "private", visible_to_enabled: true}],
+]) {
+  test(name + ": a room that was changed back before the page saw the change is not claimed, and can be changed again", async (t) => {
+    // The answer says revision 5. The page reads revision 6, and the room is as it was before.
+    const h = start(t, {respond: answered(5), changed: () => h.api.show({...h.policy, revision: 6})});
+    const el = (id) => h.get(prefix + id);
+    el("ask").click();
+    await el("yes").click();
+    assert.match(el("status").textContent, /^This room was changed again/);
+    assert.deepEqual([el("section").hidden, el("confirm").hidden, h.focused()], [false, true, el("ask")]);
+    el("ask").click();
+    await el("yes").click();
+    assert.deepEqual(h.writes.map(([, , body]) => body), [{policy_revision: 4}, {policy_revision: 6}]);
+  });
+
+  test(name + ": the page learns only later that the room was changed back", async (t) => {
+    const h = start(t, {respond: answered(5)});
+    const el = (id) => h.get(prefix + id);
+    el("ask").click();
+    await el("yes").click();
+    for (const revision of [4, 5]) {  // The Workspace is only older: nothing is offered yet.
+      h.api.show({...h.policy, revision});
+      assert.equal(el("section").hidden, true);
+      assert.match(el("status").textContent, /as soon as it can read the room again/);
+    }
+    h.now.room = stays;
+    h.api.show({...h.policy, revision: 6});
+    assert.equal(el("section").hidden, false);
+    assert.match(el("status").textContent, /^This room was changed again/);
+  });
+
+  test(name + ": a Workspace that cannot be read after the answer does not lock the control", async (t) => {
+    const h = start(t, {respond: () => ({state: "conflict"}), changed: async () => { throw new Error("lost"); }});
+    const el = (id) => h.get(prefix + id);
+    el("ask").click();
+    await el("yes").click();
+    assert.match(el("status").textContent, /^The Server refused/);
+    assert.equal(el("ask").disabled, false);
+  });
+
+  test(name + ": the answer says nothing in another room that was opened meanwhile", async (t) => {
+    let answer;
+    const h = start(t, {respond: () => new Promise((resolve) => { answer = resolve; })});
+    const el = (id) => h.get(prefix + id);
+    el("ask").click();
+    const pending = el("yes").click();
+    h.now.room = {...h.now.room, id: parentRoom};
+    h.api.show(h.policy);
+    h.get("elsewhere").focus();
+    answer({state: "forbidden"});
+    await pending;
+    assert.equal(el("status").textContent, "");
+    assert.equal(h.focused(), h.get("elsewhere"));
+    assert.deepEqual([el("section").hidden, el("ask").disabled], [false, false]);
+  });
+}
+
+test("the news that a room was opened is told once", (t) => {
+  const h = hiding(t);
+  h.api.announce(room, "This room is no longer hidden.");
+  h.api.show(h.policy);
+  assert.equal(h.el("status").textContent, "This room is no longer hidden.");
+  h.api.reset();  // The settings were closed and opened again.
+  h.api.show(h.policy);
+  assert.equal(h.el("status").textContent, "");
 });

@@ -76,7 +76,8 @@ A hidden room can become an ordinary private room again. The same people can do 
 What changes:
 
 - **Everyone on this Server can find the room and see its name.** Its open child rooms change with it.
-- **Whoever gets in from now on can read what the room's history setting allows.** If the room includes earlier messages, that is everything, also what was written while it was hidden. Otherwise new members read messages from when they join, and the current Board and all tasks that are not addressed to somebody else.
+- **Whoever gets in from now on can read what the history setting of that room allows.** If it includes earlier messages, that is everything, also what was written while it was hidden. Otherwise new members read messages from when they join, and the current Board and all tasks that are not addressed to somebody else.
+- **Each child room has its own history setting.** New members of a child room may be able to read everything that was written in it, even if the parent room shows them only what comes after they join. Check each open child room before you confirm.
 - **The list ends.** Agents that are inside stay. Everyone else needs an invitation, also accounts that were on the list and accounts that you removed.
 - **Child rooms that closed in the last day open up too.** An account that you removed from the list can read such a room again if its agent was in it, until the room is deleted.
 

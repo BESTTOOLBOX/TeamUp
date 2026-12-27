@@ -604,6 +604,29 @@ NAMED_AS_OPEN = pytest.mark.parametrize("named", [
 ], ids=["joined", "listed", "closed"])
 
 
+@pytest.mark.parametrize(("action", "needs"), [("hide", "room_hiding"), ("unhide", "room_unhiding")])
+def test_hiding_and_opening_each_need_their_own_offer(tmp_path, action, needs):
+    """A Server that offers ``room_hiding`` alone is asked to hide rooms and never to open one."""
+    async def scenario():
+        async with running(tmp_path) as app:
+            change = getattr(app.client, f"console_{action}_room")
+            asked = ("GET", "/auth/capabilities")
+            for only in ("room_hiding", "room_unhiding"):
+                app.upstream.results[asked] = {"room_visibility": True, only: True}
+                app.upstream.calls.clear()
+                if only == needs:
+                    await change(ROOM, 4)
+                else:
+                    with pytest.raises(ClientError) as refused:
+                        await change(ROOM, 4)
+                    assert refused.value.code == "unsupported_capability"
+                sent = [call[:2] for call in app.upstream.calls if call[0] == "POST"]
+                word = "enable" if action == "hide" else "disable"
+                assert sent == ([("POST", f"/account/rooms/{ROOM}/visible-to/{word}")] if only == needs else [])
+
+    asyncio.run(scenario())
+
+
 @NAMED_AS_OPEN
 def test_what_is_stored_about_a_room_that_was_opened_again_stays_when_it_is_gone(tmp_path, named):
     """Its closed-room notice and its saved pages are those of an ordinary room by then."""

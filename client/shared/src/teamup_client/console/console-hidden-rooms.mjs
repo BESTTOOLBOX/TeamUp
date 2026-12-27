@@ -543,9 +543,10 @@ const opening = {
     unsupported: "This TeamUp Server does not let people stop hiding a room. Nothing was changed.",
   },
 };
+const changedAgain = "This room was changed again in the meantime. If it is hidden, it has the label Hidden.";
 const newMembersRead = {
-  retained: "New members can read all earlier messages.",
-  since_joining: "New members read messages from when they join, and the current Board and all tasks that are not addressed to somebody else.",
+  retained: "New members of this room can read all earlier messages.",
+  since_joining: "New members of this room read messages from when they join, and the current Board and all tasks that are not addressed to somebody else.",
 };
 
 // Room Settings → Hide this room, and for a hidden room → Stop hiding this room. `subject` is
@@ -578,7 +579,7 @@ function visibilityQuestion({get, request, subject, nativeShell, available, chan
   let asked = null;  // The revision that was shown when the person was asked.
   let sending = null;  // The scope of the request under way. Closing the pane does not end it.
   let news = null;  // What to say when this pane is next shown for a room.
-  const ahead = new Set();  // Rooms the Server confirmed while the Workspace is older.
+  const ahead = new Map();  // Rooms the Server confirmed while the Workspace is older, with the revision it gave them.
   const key = (value) => value && [value.room.id, value.session.id, value.session.member_id].join("\n");
   const settled = (room) => isHidden(room) === words.hides;
   const offered = () => {
@@ -593,7 +594,16 @@ function visibilityQuestion({get, request, subject, nativeShell, available, chan
     status.textContent = "";
     render();
   }
+  // The room was changed again before the Workspace showed the first change. What the Workspace
+  // says is then the newer state, and waiting for the older one would never end.
+  function overtaken() {
+    const room = subject()?.room.id;
+    if (!ahead.has(room) || !(view?.revision > ahead.get(room))) return;
+    ahead.delete(room);
+    if (status.textContent === words.done) status.textContent = changedAgain;
+  }
   function render() {
+    overtaken();
     const shown = offered();
     if (!shown && !sending) asked = null;
     section.hidden = !shown;
@@ -649,7 +659,7 @@ function visibilityQuestion({get, request, subject, nativeShell, available, chan
     // The page changes the pane as soon as the Workspace shows the change, whoever made it.
     try { await changed(); } catch {}
     sending = null;
-    if (result?.state === "ready") ahead.add(room);
+    if (result?.state === "ready") ahead.set(room, result.policy_revision ?? Infinity);
     render();
     if (scope !== current) return;
     asked = null;
@@ -658,7 +668,7 @@ function visibilityQuestion({get, request, subject, nativeShell, available, chan
       status.textContent = "";
       return render();
     }
-    status.textContent = result?.state === "ready" ? words.done
+    status.textContent = result?.state === "ready" ? ahead.has(room) ? words.done : changedAgain
       : refusalReason(result) ?? words.refusals[result?.state] ?? unconfirmed + words.check;
     render();
     (section.hidden ? get("room-settings-close") : ask).focus();

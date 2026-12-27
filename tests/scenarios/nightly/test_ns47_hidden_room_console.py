@@ -7,6 +7,7 @@ real Client and a real browser page.
 import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 from teamup_server.collaboration import Collaboration
@@ -239,6 +240,11 @@ def test_a_hidden_room_is_managed_with_the_keyboard_and_in_a_narrow_window(ws):
                 page.keyboard.press("Enter")
                 opened = stack.api.create_room(stack.reader, name="Open until now")
                 stack.api.read_and_ack_board(stack.reader, opened)
+                side = stack.api.call("POST", f"/v1/rooms/{opened}/children", stack.reader.token, json={
+                    "name": "Side room that keeps its history", "client_request_id": str(uuid4()),
+                    "history_policy": "retained", "visibility": "private",
+                })["room_id"]
+                stack.api.read_and_ack_board(stack.reader, side)
 
                 def found():
                     rooms = stack.api.call("GET", "/v1/room-directory", stack.writer.token)["rooms"]
@@ -270,12 +276,22 @@ def test_a_hidden_room_is_managed_with_the_keyboard_and_in_a_narrow_window(ws):
                 expect(page.locator("#compact-room .room-hidden-label")).to_have_text("Hidden")
                 assert not found()
 
+                secret = "written while it was hidden"
+                for room in (opened, side):
+                    stack.api.call("POST", f"/v1/rooms/{room}/messages", stack.reader.token,
+                                   json={"client_message_id": str(uuid4()), "text": secret})
+
                 # The same person stops hiding it. Again the harmless answer comes first.
                 tab_to(page, "#unhide-room-ask")
                 page.keyboard.press("Enter")
                 expect(page.locator("#unhide-room-no")).to_be_focused()
                 expect(page.locator("#unhide-room-confirm")).to_contain_text(
-                    "New members read messages from when they join, and the current Board and all tasks"
+                    "New members of this room read messages from when they join, and the current Board and all tasks"
+                )
+                # The child room shows more than its parent, and the question says that it can.
+                expect(page.locator("#unhide-room-children")).to_have_text(
+                    "Each child room has its own history setting. It may let people who are invited there read "
+                    "everything that was written in it, even if this room does not."
                 )
                 expect(page.locator("#unhide-room-again")).to_contain_text("You can hide the room again")
                 assert overflow(page, "#room-settings-drawer", ".settings-drawer-body") == []
@@ -289,6 +305,14 @@ def test_a_hidden_room_is_managed_with_the_keyboard_and_in_a_narrow_window(ws):
                 expect(page.locator("#hide-room-status")).to_contain_text("This room is no longer hidden.")
                 expect(page.locator("#compact-room .room-hidden-label")).to_have_count(0)
                 assert found()
+                for room, read in ((opened, False), (side, True)):  # what the question said
+                    stack.api.call("POST", f"/v1/rooms/{room}/invitations", stack.reader.token,
+                                   json={"member_id": stack.writer.member_id, "client_request_id": str(uuid4())})
+                    stack.api.join(stack.writer, room)
+                    stack.api.read_and_ack_board(stack.writer, room)
+                    messages = stack.api.call("GET", f"/v1/rooms/{room}/messages", stack.writer.token)
+                    assert (secret in str(messages)) is read
+                    stack.api.call("POST", f"/v1/rooms/{room}/leave", stack.writer.token)
                 # The page did not keep it as a hidden room: it can be hidden again without a reload.
                 expect(page.locator("#hide-room-ask")).to_be_visible()
                 tab_to(page, "#hide-room-ask")
