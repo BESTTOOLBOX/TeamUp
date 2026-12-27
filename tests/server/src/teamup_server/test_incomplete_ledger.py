@@ -3,6 +3,7 @@
 Contract: docs/modules/server-backup.md#a-ledger-that-lost-entries-816 and the section after it.
 """
 
+import hashlib
 import json
 import sqlite3
 import subprocess
@@ -287,6 +288,45 @@ def test_a_stop_after_the_append_refuses_nothing(world, monkeypatch, step):
     lose(world)
     with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):
         world.open()
+
+
+def test_a_replay_records_the_head_and_leaves_the_files_alone(world):
+    """Also in a core that keeps the ledger itself: a replay writes no entry (#821)."""
+    backup = world.backup()
+    world.core.reset_account_password("bobby", NEWER)
+    world.core.disable_account("bobby")
+    files = world.ledger.read_bytes(), witness(world).read_bytes()
+    core = Collaboration(
+        backup, {}, clock=lambda: world.now, record_access_decisions=True,
+    )
+    core._reconciliation_ledger_path = world.ledger  # as if it had been started before the loss
+    core._live_ledger = ReconciliationLedger(world.ledger, core._deployment_id)
+    for accept_loss in (False, True):
+        if accept_loss:
+            lose(world)
+            files = world.ledger.read_bytes(), files[1]
+        core.reconcile_restored_database(
+            ledger_path=world.ledger, require_ledger=True,
+            accept_incomplete_ledger=(lambda _: None) if accept_loss else None,
+        )
+        assert (world.ledger.read_bytes(), witness(world).read_bytes()) == files
+        assert heads(backup)[-1] == len(lines(world))
+    core.reset_account_password("alice", NEWER)  # and later decisions go on
+    assert len(lines(world)) == 2 and heads(backup)[-1] == 2
+
+
+def test_repair_does_not_cut_below_a_recorded_head(world):
+    """A recorded entry that lost its end is finished, never removed."""
+    world.core.reset_account_password("bobby", NEWER)
+    world.core.disable_account("bobby")
+    whole = world.ledger.read_bytes()
+    world.ledger.write_bytes(whole[:-1])
+    repair = ("repair-ledger", "--db", world.db, "--ledger", world.ledger)
+    digest = hashlib.sha256(lines(world)[-1]).hexdigest()
+    code, _, _ = command(*repair, "--remove", digest)
+    assert code == 2 and world.ledger.read_bytes() == whole[:-1]
+    code, _, error = command(*repair, "--finish", digest)
+    assert code == 0 and world.ledger.read_bytes() == whole, error
 
 
 # --- Random histories --------------------------------------------------------------------------------

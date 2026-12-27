@@ -5,6 +5,7 @@ import json
 import os
 
 import pytest
+from teamup_core import reconciliation_ledger
 from teamup_core._ledger_head import (
     EMPTY_HEAD,
     HeadCheck,
@@ -15,7 +16,12 @@ from teamup_core._ledger_head import (
     witness_path,
     write_witness,
 )
-from teamup_core.reconciliation_ledger import VALID_DECISION_KINDS, ReconciliationLedger
+from teamup_core.reconciliation_ledger import (
+    VALID_DECISION_KINDS,
+    ReconciliationLedger,
+    ReconciliationLedgerError,
+    load_and_verify_ledger,
+)
 
 LINES = [b'{"seq":1}\n', b'{"seq":2}\n', b'{"seq":3}\n']
 
@@ -63,6 +69,22 @@ def test_the_head_covers_the_bytes_that_the_ledger_writes(tmp_path):
     # A field that this release ignores is protected too.
     changed = json.dumps({**json.loads(lines[0]), "replaces": 1}).encode() + b"\n"
     assert missing([changed, *lines[1:]], head_of(lines)) == [head_of(lines)]
+
+
+def test_a_kind_of_a_later_release_changes_nothing_about_the_head(tmp_path, monkeypatch):
+    path = tmp_path / "ledger"
+    ledger = ReconciliationLedger(path, "pilot")
+    monkeypatch.setattr(reconciliation_ledger, "VALID_DECISION_KINDS", VALID_DECISION_KINDS | {"of_later"})
+    for kind in ("account_disabled", "of_later", "account_disabled"):
+        ledger.append(kind, {"owner_id": "x"}, "2026-12-27T00:00:00Z")
+    lines = path.read_bytes().splitlines(keepends=True)
+    assert missing(lines, head_of(lines[:2]), head_of(lines)) == []
+    assert missing(lines[:1], head_of(lines[:2])) == [head_of(lines[:2])]
+    # A release that does not know the kind says that, and nothing about a loss.
+    monkeypatch.undo()
+    with pytest.raises(ReconciliationLedgerError) as error:
+        load_and_verify_ledger(path, expected_deployment_id="pilot", check=HeadCheck([head_of(lines)]))
+    assert "not complete" not in str(error.value)
 
 
 def test_the_witness_keeps_every_head_and_no_file_is_no_head(tmp_path):
