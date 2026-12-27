@@ -6,6 +6,8 @@ import os
 import socket
 import sys
 import time
+from contextlib import suppress
+from threading import Thread
 
 import httpx
 import pytest
@@ -17,8 +19,11 @@ from teamup_client._upstream import connect
 from teamup_client.ipc import ClientError
 
 from tests import _personal as server
+from tests._private import private_data_dir
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Native Windows is refused")
+needs_personal_server = pytest.mark.skipif(
+    sys.platform == "win32", reason="Native Windows has no personal profile, Server or Unix socket"
+)
 
 TOKEN = server.nonce()
 
@@ -38,6 +43,8 @@ def write_key(data_dir):
 
 
 def write_profile(directory, **fields):
+    if sys.platform == "win32":
+        directory = private_data_dir(directory, "profile")  # Modes make nothing private there.
     path = directory / "client.json"
     path.write_text(json.dumps({"socket_path": str(directory / "client.sock"), "bindings": [], **fields}))
     path.chmod(0o600)
@@ -65,6 +72,7 @@ def in_an_hour(hours=8):
 # Profiles -------------------------------------------------------------------
 
 
+@needs_personal_server
 def test_a_personal_profile_names_only_a_directory(socket_dir, data_dir):
     config = read_config(write_profile(socket_dir, personal_server=str(data_dir)))
     assert config.personal_server == data_dir.resolve()
@@ -78,14 +86,14 @@ def test_a_personal_profile_names_only_a_directory(socket_dir, data_dir):
     {"managed_ssh": {"host": "h", "remote_port": 1}}, {"enrollment_key": TOKEN},
 ])
 def test_a_personal_profile_refuses_fields_of_a_shared_one(socket_dir, data_dir, fields):
-    with pytest.raises(ConfigError):
+    with pytest.raises(ConfigError, match="Invalid Client configuration fields"):
         read_config(write_profile(socket_dir, personal_server=str(data_dir), **fields))
 
 
 def test_a_profile_without_a_server_is_refused(socket_dir):
-    with pytest.raises(ConfigError):
+    with pytest.raises(ConfigError, match="Invalid Client configuration fields"):
         read_config(write_profile(socket_dir))
-    with pytest.raises(ConfigError):
+    with pytest.raises(ConfigError, match="WSL" if sys.platform == "win32" else "absolute path"):
         read_config(write_profile(socket_dir, personal_server="relative/path"))
 
 
@@ -99,6 +107,7 @@ def test_native_windows_refuses_the_profile(socket_dir, data_dir, monkeypatch):
         _config._parse(path, data)
 
 
+@needs_personal_server
 def test_each_directory_is_an_address_of_its_own(socket_dir, data_dir):
     first = server_address(read_config(write_profile(socket_dir, personal_server=str(data_dir))))
     link = socket_dir / "link"
@@ -112,6 +121,7 @@ def test_each_directory_is_an_address_of_its_own(socket_dir, data_dir):
     assert len({first.key, other.key, shared.key}) == 3
 
 
+@needs_personal_server
 def test_login_refuses_a_personal_profile_before_it_asks_for_a_password(socket_dir, data_dir, monkeypatch):
     monkeypatch.setattr("getpass.getpass", lambda _: pytest.fail("asked for a password"))
     with pytest.raises(ConfigError, match="no sign-in"):
@@ -121,6 +131,7 @@ def test_login_refuses_a_personal_profile_before_it_asks_for_a_password(socket_d
 # The proof ------------------------------------------------------------------
 
 
+@needs_personal_server
 @pytest.mark.parametrize("changes", [
     {"server_proof": server.nonce()}, {"server_proof": "x"}, {"server_nonce": 7}, {"extra": 1},
 ])
@@ -138,6 +149,7 @@ def test_a_listener_that_does_not_prove_itself_gets_one_nonce(data_dir, changes)
     assert TOKEN.encode() not in request and key.encode() not in request
 
 
+@needs_personal_server
 def test_a_server_with_another_key_gets_no_proof(data_dir):
     write_key(data_dir)
     with (
@@ -148,6 +160,7 @@ def test_a_server_with_another_key_gets_no_proof(data_dir):
     assert len(received) == 1 and TOKEN.encode() not in received[0]
 
 
+@needs_personal_server
 def test_a_repeated_answer_of_the_real_server_does_not_fit(data_dir):
     """What the Server once answered to this Client is of no use to another listener."""
     key = write_key(data_dir)
@@ -168,6 +181,7 @@ def test_a_repeated_answer_of_the_real_server_does_not_fit(data_dir):
     assert len(received) == 3
 
 
+@needs_personal_server
 def test_an_open_socket_or_key_sends_nothing(data_dir):
     key = write_key(data_dir)
     with server.recording_listener(data_dir / "server.sock", answering(key)) as received:
@@ -186,6 +200,7 @@ def test_an_open_socket_or_key_sends_nothing(data_dir):
         assert received == []
 
 
+@needs_personal_server
 def test_a_listener_of_another_user_gets_nothing(data_dir, monkeypatch):
     """The reported user ID is replaced: this machine has one OS user to test with."""
     key = write_key(data_dir)
@@ -198,6 +213,7 @@ def test_a_listener_of_another_user_gets_nothing(data_dir, monkeypatch):
     assert b"".join(received) == b""
 
 
+@needs_personal_server
 def test_a_replaced_listener_gets_no_token(socket_dir, data_dir):
     """After the proof, another listener at the same path is a stranger again."""
     key = write_key(data_dir)
@@ -220,6 +236,7 @@ def test_a_replaced_listener_gets_no_token(socket_dir, data_dir):
     asyncio.run(scenario())
 
 
+@needs_personal_server
 def test_a_listener_replaced_during_the_connect_gets_no_token(socket_dir, data_dir, monkeypatch):
     key = write_key(data_dir)
     config = read_config(write_profile(socket_dir, personal_server=str(data_dir), account_token=TOKEN))
@@ -242,6 +259,7 @@ def test_a_listener_replaced_during_the_connect_gets_no_token(socket_dir, data_d
     asyncio.run(scenario())
 
 
+@needs_personal_server
 def test_the_session_deadline_moves_before_the_request_after_a_sleep(socket_dir, data_dir, monkeypatch):
     key = write_key(data_dir)
     config = read_config(write_profile(socket_dir, personal_server=str(data_dir), account_token=TOKEN))
@@ -269,6 +287,7 @@ def test_the_session_deadline_moves_before_the_request_after_a_sleep(socket_dir,
     asyncio.run(scenario())
 
 
+@needs_personal_server
 def test_a_command_never_takes_another_session(socket_dir, data_dir):
     """Another database answers with another token. What the profile holds is not for it."""
     key = write_key(data_dir)
@@ -285,6 +304,7 @@ def test_a_command_never_takes_another_session(socket_dir, data_dir):
     asyncio.run(scenario())
 
 
+@needs_personal_server
 def test_a_command_without_a_server_is_unavailable(socket_dir, data_dir):
     config = read_config(write_profile(socket_dir, personal_server=str(data_dir), account_token=TOKEN))
 
@@ -315,6 +335,126 @@ def test_a_shared_loopback_profile_never_reaches_the_personal_code(socket_dir, d
     assert httpx.URL(config.server_url).host == "127.0.0.1"
 
 
+@needs_personal_server
+def test_a_listener_of_another_user_gets_nothing_after_the_proof(socket_dir, data_dir, monkeypatch):
+    """The file at the path is still the proven one. The user behind the connection is not."""
+    key = write_key(data_dir)
+    config = read_config(write_profile(socket_dir, personal_server=str(data_dir), account_token=TOKEN))
+
+    async def scenario():
+        session = {"access_token": TOKEN, "expires_at": in_an_hour()}
+        with server.recording_listener(
+            data_dir / "server.sock", answering(key, sessions=[session])
+        ) as received:
+            async with connect(config) as upstream:
+                proven = len(received)
+                monkeypatch.setattr(_personal, "same_user", lambda _: False)
+                assert upstream._personal.available()
+                with pytest.raises(ClientError):
+                    await upstream.request("GET", "/auth/capabilities", TOKEN)
+                await asyncio.sleep(0.05)
+                assert b"".join(received[proven:]) == b""
+
+    asyncio.run(scenario())
+
+
+@needs_personal_server
+def test_a_socket_with_the_same_inode_number_is_another_one(data_dir):
+    """A file system may give the number of a removed file to the next one."""
+    path = data_dir / "server.sock"
+    with server.recording_listener(path):
+        personal = PersonalServer(data_dir, TOKEN)
+        before, inode = personal._identity(), path.stat().st_ino
+        time.sleep(0.02)
+        path.chmod(0o600)  # Nothing but the change time moves.
+        assert path.stat().st_ino == inode
+        assert personal._identity() != before
+
+
+@needs_personal_server
+def test_a_serving_client_takes_no_other_session_after_its_start(data_dir, monkeypatch):
+    """The database was replaced while the Client runs."""
+    monkeypatch.setattr(_personal, "server_command", lambda: None)
+    key = write_key(data_dir)
+    sessions = [
+        {"access_token": TOKEN, "expires_at": in_an_hour()},
+        {"access_token": server.nonce(), "expires_at": in_an_hour()},
+        {"access_token": server.nonce(), "expires_at": in_an_hour()},
+    ]
+
+    async def scenario():
+        personal = PersonalServer(data_dir, None, adopt=True)
+        await personal.prove()
+        assert await personal.signed_in(0) == TOKEN
+        with pytest.raises(PersonalServerError) as refusal:
+            await personal.prove()
+        assert refusal.value.code == "personal_server_refused"
+        assert personal.token == TOKEN and not personal.available()
+        # Another start would find the same database, and end the Server that others use.
+        await asyncio.wait_for(personal._supervise(), 10)
+
+    with server.recording_listener(data_dir / "server.sock", answering(key, sessions=sessions)):
+        asyncio.run(scenario())
+
+
+@needs_personal_server
+@pytest.mark.parametrize("failure", ["wrong proof", "connection closed", "silence", "endless answer"])
+def test_a_later_proof_that_fails_ends_the_trust_in_the_same_socket(data_dir, monkeypatch, failure):
+    monkeypatch.setattr(_personal, "_PROOF_SECONDS", 0.5)
+    key = write_key(data_dir)
+    good = answering(key, sessions=[{"access_token": TOKEN, "expires_at": in_an_hour()}])
+    answered = []
+
+    def answer(body):
+        if len(answered) < 2:
+            answered.append(1)
+            return good(body)
+        if failure == "connection closed":
+            raise OSError
+        if failure == "silence":
+            time.sleep(1)
+        return {"server_nonce": "x" * (1 << 20 if failure == "endless answer" else 1)}
+
+    async def scenario():
+        personal = PersonalServer(data_dir, TOKEN)
+        await personal.prove()
+        assert personal.available()
+        with pytest.raises(PersonalServerError):
+            await personal.prove()
+        assert not personal.available()
+
+    with server.recording_listener(data_dir / "server.sock", answer):
+        asyncio.run(scenario())
+
+
+@needs_personal_server
+def test_an_unproven_listener_cannot_fill_the_memory(data_dir):
+    """The Client stops reading soon after the limit."""
+    write_key(data_dir)
+    path, sent = data_dir / "server.sock", []
+
+    def serve(listener):
+        peer, _ = listener.accept()
+        with peer:
+            peer.recv(65536)
+            with suppress(OSError):
+                peer.sendall(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n")
+                while sum(sent) < 64 << 20:
+                    sent.append(peer.send(b" " * 65536))
+
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        path.chmod(0o600)
+        listener.listen()
+        thread = Thread(target=serve, args=(listener,))
+        thread.start()
+        with pytest.raises(PersonalServerError) as refusal:
+            asyncio.run(PersonalServer(data_dir, TOKEN).prove())
+        thread.join(10)
+    assert refusal.value.code == "personal_server_unproven"
+    assert sum(sent) < 4 << 20
+
+
 # The lease ------------------------------------------------------------------
 
 
@@ -329,7 +469,8 @@ def fake_server(directory, body):
     return path
 
 
-def test_a_refused_start_is_not_repeated(socket_dir, data_dir, monkeypatch):
+@needs_personal_server
+def test_a_refused_start_is_repeated_only_at_the_longest_interval(socket_dir, data_dir, monkeypatch):
     program = fake_server(socket_dir, f"open({str(socket_dir / 'starts')!r}, 'a').write('x'); sys.exit(2)")
     monkeypatch.setattr(_personal, "server_command", lambda: program)
 
@@ -343,6 +484,79 @@ def test_a_refused_start_is_not_repeated(socket_dir, data_dir, monkeypatch):
     asyncio.run(scenario())
 
 
+@needs_personal_server
+def test_a_refusal_ends_once_its_cause_is_repaired(socket_dir, data_dir, monkeypatch):
+    monkeypatch.setattr(_personal, "_LONGEST_WAIT", 0.2)
+    write_key(data_dir)
+    program = fake_server(socket_dir, f"""
+import time
+if not os.path.exists({str(socket_dir / 'repaired')!r}): sys.exit(2)
+time.sleep(60)""")
+    monkeypatch.setattr(_personal, "server_command", lambda: program)
+
+    async def scenario():
+        async with PersonalServer(data_dir, TOKEN) as personal:
+            assert await personal.signed_in() == TOKEN
+            assert personal.error == "personal_server_refused" and not personal.available()
+            (socket_dir / "repaired").touch()
+            sessions = [{"access_token": TOKEN, "expires_at": in_an_hour()}]
+            key = (data_dir / "owner.key").read_text()
+            with server.recording_listener(data_dir / "server.sock", answering(key, sessions=sessions)):
+                async with asyncio.timeout(10):
+                    while not personal.available():
+                        await asyncio.sleep(0.02)
+                assert personal.error is None
+
+    monkeypatch.setattr(_personal, "_STOP_SECONDS", 0.2)
+    asyncio.run(scenario())
+
+
+@needs_personal_server
+@pytest.mark.parametrize("stopping", ["while it is used", "while it is restarted"])
+def test_the_server_is_gone_when_its_client_has_stopped(socket_dir, data_dir, monkeypatch, stopping):
+    """A Server that hangs is killed, also if the Client was already ending it to start it again."""
+    monkeypatch.setattr(_personal, "_STOP_SECONDS", 1)
+    program = fake_server(socket_dir, "import time; time.sleep(60)")
+    monkeypatch.setattr(_personal, "server_command", lambda: program)
+    processes = []
+
+    class Hanging(PersonalServer):
+        async def _start(self):
+            processes.append(await super()._start())
+            return processes[-1]
+
+        async def _reach(self, process):
+            pass
+
+        async def _watch(self, process):
+            if stopping == "while it is used":
+                await asyncio.sleep(60)
+            raise PersonalServerError(_personal.UNAVAILABLE)
+
+    async def scenario():
+        async with Hanging(data_dir, None) as personal:
+            await personal.signed_in(10)
+            await asyncio.sleep(0.3)
+        [process] = processes
+        assert process.returncode is not None
+
+    asyncio.run(scenario())
+
+
+def test_a_stop_ends_the_wait_for_the_first_proof(data_dir, monkeypatch):
+    monkeypatch.setattr(_personal, "server_command", lambda: None)
+
+    async def scenario():
+        stop = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.2, stop.set)
+        async with PersonalServer(data_dir, None, adopt=True) as personal:
+            async with asyncio.timeout(5):
+                assert await personal.signed_in(stop=stop) is None
+
+    asyncio.run(scenario())
+
+
+@needs_personal_server
 def test_a_refusal_counts_although_a_stranger_failed_the_proof_first(socket_dir, data_dir, monkeypatch):
     write_key(data_dir)
     starts = socket_dir / "starts"
@@ -386,6 +600,7 @@ def test_a_server_that_ends_right_after_its_proof_is_started_ever_less_often(
     assert (len(starts) > 4) is repeats, len(starts)
 
 
+@needs_personal_server
 def test_a_busy_listener_does_not_stop_the_client(socket_dir, data_dir, monkeypatch):
     """The probe of a shared Server returns at once, also while its queue is full."""
     personal = PersonalServer(data_dir, None)
@@ -411,6 +626,30 @@ def test_a_busy_listener_does_not_stop_the_client(socket_dir, data_dir, monkeypa
     assert longest == [str(data_dir / "server.sock")]
 
 
+@needs_personal_server
+def test_the_end_of_another_clients_server_is_noticed(data_dir, monkeypatch):
+    """A killed Server leaves its socket file, and this Client has no process to look at."""
+    path = data_dir / "server.sock"
+    personal = PersonalServer(data_dir, None)
+    monkeypatch.setattr(personal, "available", lambda: True)
+    monkeypatch.setattr(_personal.time, "monotonic", lambda clock=time.monotonic: clock() + 100)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        listener.listen()
+
+        async def scenario():
+            watch = asyncio.create_task(personal._watch(None))
+            await asyncio.sleep(0.5)
+            assert not watch.done()
+            listener.close()
+            with pytest.raises(PersonalServerError) as ended:
+                await asyncio.wait_for(watch, 5)
+            assert ended.value.code == "personal_server_unavailable"
+
+        asyncio.run(scenario())
+
+
+@needs_personal_server
 def test_the_server_gets_no_enrollment_keys_and_no_update_runner(socket_dir, data_dir, monkeypatch):
     seen = socket_dir / "seen"
     program = fake_server(socket_dir, (

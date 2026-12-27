@@ -86,7 +86,7 @@ def configured_profile(config):
     if not path.is_absolute():
         raise LaunchError("The Client configuration must name an absolute socket path.")
     # As written, like the Client: the resolved path can be longer than a socket allows.
-    return path, "managed_ssh" in raw
+    return path, "managed_ssh" in raw, "personal_server" in raw
 
 
 def require_socket_path(path):
@@ -226,7 +226,7 @@ def attach_console(client, config, socket_path, running):
 
 def ensure_console(config, client, state_dir, *, ssh_provider=None, allow_stop_for_update=False):
     config = config.parent.resolve() / config.name
-    socket_path, managed = configured_profile(config)
+    socket_path, managed, personal = configured_profile(config)
     # Names the private state, which every spelling of the directory shares.
     resolved_socket = socket_path.parent.resolve() / socket_path.name
     if managed:
@@ -323,7 +323,8 @@ def ensure_console(config, client, state_dir, *, ssh_provider=None, allow_stop_f
             process = start_client(flag)
             try:
                 write_private(pidfile, str(process.pid).encode())
-                deadline = time.monotonic() + 12
+                # A personal Server starts first, for which the Client waits 20 seconds.
+                deadline = time.monotonic() + (28 if personal else 12)
                 while time.monotonic() < deadline and process.poll() is None:
                     value = server_endpoint(url_file)
                     if value:

@@ -85,7 +85,7 @@ def configured_socket(config):
     if not path.is_absolute():
         raise LaunchError("The Client configuration must name an absolute socket path.")
     # As written, like the Client: the resolved path can be longer than a socket allows.
-    return path
+    return path, "personal_server" in raw
 
 
 def require_socket_path(path):
@@ -189,7 +189,7 @@ def running_pid(pid):
 
 
 def ensure_console(config, client, state_dir, ssh_provider=None):
-    socket_path = configured_socket(config)
+    socket_path, personal = configured_socket(config)
     # Names the private state, which every spelling of the directory shares.
     resolved_socket = socket_path.parent.resolve() / socket_path.name
     private_directory(state_dir)
@@ -271,7 +271,8 @@ def ensure_console(config, client, state_dir, ssh_provider=None):
             )
         try:
             write_private(pidfile, str(process.pid).encode())
-            deadline = time.monotonic() + 12
+            # A personal Server starts first, for which the Client waits 20 seconds.
+            deadline = time.monotonic() + (28 if personal else 12)
             while time.monotonic() < deadline and process.poll() is None:
                 value = server_url(url_file)
                 if value:

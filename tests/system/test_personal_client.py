@@ -4,9 +4,12 @@ import json
 import os
 import signal
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
+import time
+from contextlib import closing
 
 import pytest
 from teamup_client.ipc import ClientError
@@ -66,6 +69,21 @@ def test_a_browser_console_offers_no_admin(ws):
     with desk.console("--console") as http:
         assert works(http)
         assert http.get("/api/access").json() == {}
+
+
+def test_a_session_that_the_server_ended_asks_for_no_sign_in(ws):
+    """No Console of a personal Server can sign in again, so none may ask for it."""
+    desk = Desk(ws)
+    with desk.console(None) as http:
+        assert works(http)
+        with closing(sqlite3.connect(desk.data_dir / "teamup.db")) as database:
+            database.execute("UPDATE account_sessions SET expires_at = 0")
+            database.commit()
+        ended = time.monotonic() + 10  # A Console that checks its account does so every 4 seconds.
+        while time.monotonic() < ended:
+            http.get("/api/workspace")
+            assert http.get("/api/login").json()["state"] == "ready"
+            time.sleep(0.5)
 
 
 def test_a_killed_server_comes_back_with_the_same_session(ws):
