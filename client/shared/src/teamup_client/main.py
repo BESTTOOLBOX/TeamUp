@@ -250,9 +250,11 @@ class _NoPersonalServer(ConfigError):
     """The first start found no personal Server, so there is no session yet."""
 
 
-async def _personal_session(path, config, personal):
+async def _personal_session(path, config, personal, stop):
     """The profile with the local owner's session, saved if it is a new one."""
-    token = await personal.signed_in()
+    token = await personal.signed_in(stop=stop)
+    if token is None and stop.is_set():
+        return config
     if token is None:
         raise _NoPersonalServer(f"The personal Server did not start ({personal.error or 'timeout'})")
     if token == config.account_token:
@@ -329,7 +331,9 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                         config.personal_server, config.account_token, adopt=True,
                         log=config.socket_path.with_name(config.socket_path.name + ".personal-server.log"),
                     ))
-                    config = await _personal_session(path, config, personal)
+                    config = await _personal_session(path, config, personal, stop)
+                    if stop.is_set():
+                        return
                     transport_ready = personal.available
                 activation = await runtime.enter_async_context(AsyncExitStack())
                 offline_cache = (

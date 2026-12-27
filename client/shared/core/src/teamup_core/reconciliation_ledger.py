@@ -32,8 +32,19 @@ VALID_DECISION_KINDS = frozenset(
         "visible_to_fenced",
         "visible_to_enabled",
         "visible_to_trusted",
+        "account_access_ended",
+        "member_access_ended",
+        "room_made_private",
     }
 )
+# What an entry of these kinds says that has ended, in its field "access".
+_ENDED_ACCESS = {
+    "account_access_ended": frozenset({
+        "password", "console_read", "account_admin", "server_deploy",
+        "maintenance_read", "logs_read", "transcript_read",
+    }),
+    "member_access_ended": frozenset({"binding", "member"}),
+}
 
 
 class ReconciliationLedgerError(ValueError):
@@ -510,6 +521,11 @@ def _verify_entry(
         raise ReconciliationLedgerError(
             f"Reconciliation blocked: {ledger_path}:{line_no} holds a change of trust that only a newer "
             "release can replay. Use the release that wrote this ledger, or a later one."
+        )
+    if kind in _ENDED_ACCESS and payload.get("access") not in _ENDED_ACCESS[kind]:
+        raise ReconciliationLedgerError(
+            f"Reconciliation blocked: {ledger_path}:{line_no} ends an access that this release does "
+            "not know. Use the release that wrote this ledger, or a later one."
         )
     return LedgerEntry(
         seq=seq,

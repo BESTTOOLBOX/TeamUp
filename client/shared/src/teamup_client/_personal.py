@@ -38,8 +38,11 @@ UNPROVEN = "personal_server_unproven"
 # The Client's exit status when its first start finds no personal Server to sign in to.
 NO_PERSONAL_SERVER = 84
 START_SECONDS = 20
+_SAVED_SECONDS = 5  # The start of a Client that already has a session does not wait longer.
 _STOP_SECONDS = 45  # Longer than a Server's own limits for its last requests and storage.
 _PROOF_SECONDS = 10
+_ANSWER_BYTES = 16 * 1024
+_LONGEST_WAIT = 30
 _STEADY_SECONDS = 5  # A Server that ends sooner after its proof counts as one that did not start.
 _RENEW_SECONDS = 3600
 _ORIGIN = "http://localhost"
@@ -102,6 +105,7 @@ class PersonalServer:
         self._adopt = adopt
         self._expires_at = 0
         self._proven = None
+        self._replaced = False
         self._proof_lock = asyncio.Lock()
         self._settled = asyncio.Event()
         self._runner = None
@@ -181,6 +185,7 @@ class PersonalServer:
             if token != self._token and not self._adopt:
                 # Another database: what this Client holds belongs to the earlier one.
                 self._proven = None
+                self._replaced = True
                 raise PersonalServerError(REFUSED)
             self._token, self._expires_at, self._proven = token, expires_at, listener
             self.error = None
@@ -195,13 +200,18 @@ class PersonalServer:
         ) as pool:
 
             async def post(route, body):
-                response = await pool.request(
+                content = b""
+                async with pool.stream(
                     "POST", f"{_ORIGIN}/v1/personal/{route}",
                     headers={"Content-Type": "application/json", "Accept": "application/json"},
                     content=json.dumps(body).encode(),
-                )
+                ) as response:
+                    async for part in response.aiter_stream():
+                        content += part
+                        if len(content) > _ANSWER_BYTES:
+                            raise PersonalServerError(UNPROVEN)
                 try:
-                    answer = decode_json(response.content)
+                    answer = decode_json(content)
                 except (ValueError, RecursionError):
                     answer = None
                 if response.status != 200 or not isinstance(answer, dict):
@@ -246,17 +256,23 @@ class PersonalServer:
         with suppress(asyncio.CancelledError):
             await self._runner
 
-    async def _first_result(self, seconds):
-        with suppress(TimeoutError):
-            async with asyncio.timeout(seconds):
-                await self._settled.wait()
+    async def _first_result(self, seconds, stop=None):
+        events = [asyncio.create_task(event.wait()) for event in (self._settled, stop) if event is not None]
+        try:
+            await asyncio.wait(events, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for event in events:
+                event.cancel()
 
-    async def signed_in(self, seconds=START_SECONDS):
+    async def signed_in(self, seconds=None, *, stop=None):
         """The session token after the first proof, else the saved one.
 
         From here on the Client holds this token, so the Server may not change it.
+        ``stop`` is an event that ends the wait early.
         """
-        await self._first_result(seconds)
+        if seconds is None:
+            seconds = START_SECONDS if self._token is None else _SAVED_SECONDS
+        await self._first_result(seconds, stop)
         self._adopt = False
         return self._token
 
@@ -290,11 +306,13 @@ class PersonalServer:
                 self.error = REFUSED  # Also when another listener failed the proof first.
             if self.error == REFUSED:
                 self._settled.set()
-                return
+                if self._replaced:
+                    return
+                delay = _LONGEST_WAIT  # A full disk or the folder's mode can be repaired meanwhile.
             if proven_at is not None and time.monotonic() - proven_at >= _STEADY_SECONDS:
                 delay = 0.5
             await asyncio.sleep(delay)
-            delay = min(30, delay * 2)
+            delay = min(_LONGEST_WAIT, delay * 2)
 
     async def _start(self):
         program = server_command()
@@ -359,8 +377,21 @@ class PersonalServer:
             await asyncio.sleep(0.25)
         raise PersonalServerError(UNAVAILABLE)
 
+    @classmethod
+    async def _stop(cls, process):
+        """End the Server, also when this Client stops meanwhile: nobody else would."""
+        ending, cancelled = asyncio.create_task(cls._end(process)), None
+        while not ending.done():
+            try:
+                await asyncio.shield(ending)
+            except asyncio.CancelledError as error:
+                cancelled = error
+        if cancelled is not None:
+            raise cancelled
+        ending.result()
+
     @staticmethod
-    async def _stop(process):
+    async def _end(process):
         assert process.stdin is not None
         process.stdin.close()
         try:

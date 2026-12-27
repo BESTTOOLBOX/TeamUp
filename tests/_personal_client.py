@@ -50,15 +50,21 @@ class Desk:
     def spawn(self, flag="--desktop-console"):
         return self.ws.spawn(
             self.home.name,
-            [self.python, "-m", "teamup_client.main", "serve", "--config", str(self.profile), flag],
+            [self.python, "-m", "teamup_client.main", "serve", "--config", str(self.profile),
+             *([flag] if flag else [])],
             minimal_env() | {"HOME": str(self.home)},
         )
 
     @contextmanager
     def console(self, flag="--desktop-console"):
+        """The Client's Console. Without a flag it is attached to a Client that serves none."""
         process = self.spawn(flag)
         try:
-            launch = wait_for(lambda: LAUNCH.search(process.text()), process, PROCESS_START_TIMEOUT, "the Console")
+            if flag:
+                launch = wait_for(lambda: LAUNCH.search(process.text()), process, PROCESS_START_TIMEOUT, "the Console")
+            else:
+                wait_for(self.socket.exists, process, PROCESS_START_TIMEOUT, "the Client's socket")
+                launch = LAUNCH.search(self.command("console-endpoint").stdout)
             origin, bearer, private = launch.groups()
             transport = httpx.HTTPTransport(uds=private) if private else None
             with httpx.Client(
@@ -104,7 +110,11 @@ def server_pids(data_dir):
 
 
 def works(http):
-    return http.get("/api/workspace").status_code == 200
+    """Whether the Console opens and reaches its Server. It answers 200 without one too."""
+    return (
+        http.get("/api/workspace").status_code == 200
+        and http.get("/api/versions").json()["server_version"] is not None
+    )
 
 
 def register(desk, who, name):

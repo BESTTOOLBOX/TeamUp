@@ -155,16 +155,16 @@ So the Client sends no account token and no member token to a listener that has 
 
 | What happens | What the Client does | Code |
 | --- | --- | --- |
-| The Server exits with status 2, also when another listener failed the proof meanwhile | Stops trying until the Client restarts. The Server's log holds the reason | `personal_server_refused` |
+| The Server exits with status 2, also when another listener failed the proof meanwhile | Tries again every 30 seconds, because a full disk or the mode of the folder can be repaired meanwhile. The Server's log holds the reason | `personal_server_refused` |
 | It exits with status 3 | Uses the running Server, with the same proof | none |
 | It exits with another status, or its command is missing and no Server runs | Tries again | `personal_server_unavailable` |
 | No socket within 20 seconds, one that is not owner-only, or a listener that does not answer within 10 seconds. A Server that is only slow looks the same | Stops the Server it started and tries again | `personal_server_unavailable` |
-| `owner.key` is missing or not private, or the challenge or its answer is wrong in any way | Sends nothing more and tries again | `personal_server_unproven` |
+| `owner.key` is missing or not private, or the challenge or its answer is wrong in any way or longer than 16 KiB | Sends nothing more and tries again | `personal_server_unproven` |
 | The session request answers anything but 200 with a valid token | Tries again | `personal_server_unproven` |
 
 The code goes to the local log and to the **Test connection** result. It carries no path, key or token. The Server's own output goes to a file beside the Client's socket, named like the socket with `.personal-server.log` added, mode `0600`. Each Client has its own. The file starts anew at each start.
 
-When the Client stops, it closes the pipe and waits for its Server to end. The Client keeps running after the desktop window closes, and so does the Server. If two Clients use one data directory and the one that started the Server stops, the other starts it again.
+When the Client stops, it closes the pipe and waits for its Server to end. It kills a Server that has not ended after 45 seconds. Both also hold when the Client stops while it is starting its Server again. The Client keeps running after the desktop window closes, and so does the Server. If two Clients use one data directory and the one that started the Server stops, the other starts it again.
 
 One-shot commands such as `teamup-client members` never start a Server. They run the proof with the profile's saved token and then their request. They never write the profile. Without a Server, or if the proof fails, they answer `unavailable`. If the Server returns another token than the saved one, they answer `unauthorized`.
 
@@ -174,8 +174,9 @@ The Client opens the local session before it serves the Console or agents, and s
 
 A Server that is not there and one that fails the proof look the same to a person: the personal Server is unavailable. TeamUp keeps trying. It never falls back to a password form and never sends a secret.
 
-- With a saved token the Client waits up to 20 seconds as well, because the Server may replace that token only at this moment. Then it starts anyway and shows the Server as unavailable until the proof succeeds.
-- Without one, on the very first start, the Client waits up to 20 seconds for its Server and otherwise ends with status 84. The desktop shows a message of its own and tries again.
+- With a saved token the Client waits up to 5 seconds, because the Server may replace that token only at this moment. Then it starts anyway and shows the Server as unavailable until the proof succeeds.
+- Without one, on the very first start, the Client waits up to 20 seconds for its Server and otherwise ends with status 84. The desktop shows a message of its own and tries again. Its launcher waits 28 seconds for a personal profile, so it hears that answer.
+- A stop signal ends either wait at once. The Client then stops its Server and ends without opening a Console.
 
 If the Server answers a proven Client with a new token while it runs, its database was replaced. The transport stays closed until the Client restarts.
 
@@ -185,7 +186,7 @@ The desktop opens the [Admin Console](admin-console.md) in its own window, which
 
 ### Switching to a shared Server
 
-Switching selects another profile, as in [Settings](client-console.md#settings-and-connection-profiles-359). The shared profile has its own socket, bindings and sign-in form. Nothing is copied from the personal one, and `owner.key` is not opened.
+Switching selects another profile, as in [Settings](client-console.md#settings-and-connection-profiles-359). The shared profile has its own socket, bindings and sign-in form. Nothing is copied from the personal one, and `owner.key` is not opened. A profile that somebody edits by hand from personal to shared keeps its `account_token`, and one-shot commands then send it to the shared address. The token is of no use there, because it opens only a personal Server behind its owner-only socket. Remove the field when you edit a profile by hand.
 
 ## Desktop
 
