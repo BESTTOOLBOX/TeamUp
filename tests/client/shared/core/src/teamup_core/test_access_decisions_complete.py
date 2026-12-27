@@ -136,6 +136,8 @@ EXCEPTIONS = {
     ("update_trusted_pool_directly", "room_trusted_pool", "-"):
         "Known gap: an account removed from the trusted accounts is trusted again.",
     ("renew_account_session", "account_sessions", "expires_at"): "It only prolongs a live session.",
+    ("open_local_owner_session", "account_sessions", "expires_at"):
+        "It only prolongs the local owner's session, and leaves a revoked one alone.",
     ("_LIFECYCLE_SCHEMA", "room_members", "membership_id"): "A migration that gives every membership an ID.",
     ("_revive_private_room_tx", "room_visible_to_fences", "+"): "The successor room is new.",
     ("_revive_private_room_tx", "rooms", "visible_to_enabled"): "The successor room is new.",
