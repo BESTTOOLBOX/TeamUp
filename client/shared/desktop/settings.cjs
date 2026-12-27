@@ -31,6 +31,8 @@ function displayText(value) {
 function destinationView(document) {
   if (!document || typeof document !== "object" || Array.isArray(document)) return null;
   const {transport, origin, host, port} = document;
+  // The personal Server on this computer has no address to show (#574).
+  if (transport === "personal") return {transport};
   if (transport === "ssh") {
     return displayText(host) && sshHost.test(host) && Number.isInteger(port) && port >= 1 && port <= 65535
       ? {transport, host, port} : null;
@@ -77,7 +79,7 @@ async function destinationAnswer(name, read) {
       else if (answer.status === 200 && body && typeof body === "object" && Object.hasOwn(body, "destination")) {
         const destination = destinationView(body.destination);
         if (destination) {
-          const direct = destination.transport !== "ssh" && !destination.private_socket;
+          const direct = Object.hasOwn(destination, "origin") && !destination.private_socket;
           return {profile_name: profileName, destination,
             ...(direct && directFailures.has(body.failure) ? {failure: body.failure} : {})};
         }

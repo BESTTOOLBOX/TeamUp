@@ -125,9 +125,11 @@ def test_login_refuses_a_personal_profile_before_it_asks_for_a_password(socket_d
 ])
 def test_a_listener_that_does_not_prove_itself_gets_one_nonce(data_dir, changes):
     key = write_key(data_dir)
-    with server.recording_listener(data_dir / "server.sock", answering(key, **changes)) as received:
-        with pytest.raises(PersonalServerError) as refusal:
-            asyncio.run(PersonalServer(data_dir, TOKEN).prove())
+    with (
+        server.recording_listener(data_dir / "server.sock", answering(key, **changes)) as received,
+        pytest.raises(PersonalServerError) as refusal,
+    ):
+        asyncio.run(PersonalServer(data_dir, TOKEN).prove())
     assert refusal.value.code == "personal_server_unproven"
     [request] = received
     body = json.loads(request.partition(b"\r\n\r\n")[2])
@@ -137,19 +139,32 @@ def test_a_listener_that_does_not_prove_itself_gets_one_nonce(data_dir, changes)
 
 def test_a_server_with_another_key_gets_no_proof(data_dir):
     write_key(data_dir)
-    with server.recording_listener(data_dir / "server.sock", answering(server.nonce())) as received:
-        with pytest.raises(PersonalServerError):
-            asyncio.run(PersonalServer(data_dir, TOKEN).prove())
+    with (
+        server.recording_listener(data_dir / "server.sock", answering(server.nonce())) as received,
+        pytest.raises(PersonalServerError),
+    ):
+        asyncio.run(PersonalServer(data_dir, TOKEN).prove())
     assert len(received) == 1 and TOKEN.encode() not in received[0]
 
 
 def test_a_repeated_answer_of_the_real_server_does_not_fit(data_dir):
+    """What the Server once answered to this Client is of no use to another listener."""
     key = write_key(data_dir)
-    recorded = answering(key)({"client_nonce": server.nonce()})
-    with server.recording_listener(data_dir / "server.sock", lambda _: recorded) as received:
+    recorded = []
+
+    def answer(body):
+        if "client_proof" in body:
+            return {"access_token": TOKEN, "expires_at": in_an_hour()}
+        if not recorded:
+            recorded.append(answering(key)(body))
+        return recorded[0]
+
+    with server.recording_listener(data_dir / "server.sock", answer) as received:
+        asyncio.run(PersonalServer(data_dir, TOKEN).prove())
+        assert len(received) == 2
         with pytest.raises(PersonalServerError):
             asyncio.run(PersonalServer(data_dir, TOKEN).prove())
-    assert len(received) == 1
+    assert len(received) == 3
 
 
 def test_an_open_socket_or_key_sends_nothing(data_dir):
@@ -174,9 +189,11 @@ def test_a_listener_of_another_user_gets_nothing(data_dir, monkeypatch):
     """The reported user ID is replaced: this machine has one OS user to test with."""
     key = write_key(data_dir)
     monkeypatch.setattr(_personal, "same_user", lambda _: False)
-    with server.recording_listener(data_dir / "server.sock", answering(key)) as received:
-        with pytest.raises(PersonalServerError):
-            asyncio.run(PersonalServer(data_dir, TOKEN).prove())
+    with (
+        server.recording_listener(data_dir / "server.sock", answering(key)) as received,
+        pytest.raises(PersonalServerError),
+    ):
+        asyncio.run(PersonalServer(data_dir, TOKEN).prove())
     assert b"".join(received) == b""
 
 

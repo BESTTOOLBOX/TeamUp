@@ -72,6 +72,9 @@ test("each transport is worded plainly", () => {
   assert.deepEqual(destinationView(local, "Client ready"), {note: "", rows: [
     ["Connection", "Local"], ["Server", "http://127.0.0.1:8765"], ["Status", "Client ready"],
   ]});
+  assert.deepEqual(destinationView({destination: {transport: "personal"}}, "Live"), {note: "", rows: [
+    ["Connection", "Personal Server"], ["Server", "On this computer"], ["Status", "Live"],
+  ]});
   assert.deepEqual(destinationView({destination: {...local.destination, private_socket: true}}, "Live").rows[0],
     ["Connection", "Local, through a private socket"]);
 });

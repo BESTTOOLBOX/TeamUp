@@ -1182,11 +1182,12 @@ Response, HTTP 200:
 {"destination": {"transport": "https", "origin": "https://team.example.com:8765"}}
 {"destination": {"transport": "ssh", "host": "team-server", "port": 8765}}
 {"destination": {"transport": "http", "origin": "http://127.0.0.1:8765"}}
+{"destination": {"transport": "personal"}}
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `transport` | The same identifiers as the Settings connection types (`ssh`, `https`, `http`). `"https"`: the profile's `server_url` is an HTTPS origin. `"ssh"`: the profile has `managed_ssh` (TeamUp owns the forward). `"http"`: a loopback HTTP origin without `managed_ssh`, shown as **Local**, whether reached over loopback TCP or through a user-provided `server_socket`. |
+| `transport` | The same identifiers as the Settings connection types (`ssh`, `https`, `http`). `"https"`: the profile's `server_url` is an HTTPS origin. `"ssh"`: the profile has `managed_ssh` (TeamUp owns the forward). `"http"`: a loopback HTTP origin without `managed_ssh`, shown as **Local**, whether reached over loopback TCP or through a user-provided `server_socket`. `"personal"`: the [personal Server](personal-server.md) on this computer. It has no other field, because its directory is a private path. |
 | `origin` (`https`, `http`) | The profile's normalized `server_url` (`server_origin`): `scheme://host[:port]`, default port omitted, IPv6 in brackets. It cannot carry userinfo, a path, a query or a fragment. |
 | `host` (`ssh`) | The OpenSSH host or alias as configured, with any `user@` prefix removed. |
 | `port` (`ssh`) | The TeamUp Server port on the SSH host (`managed_ssh.remote_port`), an integer from 1 to 65535. The SSH daemon port is not reported. |
@@ -1310,6 +1311,7 @@ from the exact Console origin. The bridge always answers HTTP 200:
   default port written out (`https://host:443`, `http://localhost:80`); and a
   host with a percent-encoded character or a space (`a%40b`, `a b`). One form is looser: a host with non-ASCII letters is
   passed through as the Client wrote it, without normalization.
+- A `personal` destination is copied as its `transport` alone.
 - `failure` (#572) is copied only when it is one of the three
   [direct failure classes](#fixed-codes) and the destination is valid with
   transport `https`, or `http` without `private_socket`. Any other value is
@@ -1348,7 +1350,7 @@ attributes. A **Connection details** button sits with it in one group. Pointer
 hover over the group, keyboard focus on the button, and click or Enter all
 show a small panel, a sibling outside the live region, with the profile name
 (when the host supplies one), the transport in words (**HTTPS**,
-**SSH tunnel**, **Local**; **Local, through a private socket** when
+**SSH tunnel**, **Local**, **Personal Server**; **Local, through a private socket** when
 `private_socket` is set), the destination, and whatever text the status shows
 at that moment. The state line is read from the status itself, never from a
 stored copy, so the two cannot disagree. The panel stays while the pointer is

@@ -204,7 +204,7 @@ The parts that are not implemented yet change these documents first, in the pull
 
 | Document | Change |
 | --- | --- |
-| [Client Console](client-console.md) | The `personal` destination, launcher status 84, the first-run choice and the hidden account controls |
+| [Client Console](client-console.md) | Launcher status 84, the first-run choice and the hidden account controls |
 | [macOS Client package](macos-client-package.md) | The Server in the bundle, and its update |
 | [Quickstart](quickstart.md), in both languages | The first run on one computer |
 
