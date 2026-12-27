@@ -50,6 +50,8 @@ class History:
     done: Counter[str] = field(default_factory=Counter)
     #: Ledger numbers of the hidings that committed. A failed one leaves an entry too.
     committed: list[int] = field(default_factory=list)
+    #: (room, account) of each forced removal that nobody took back since.
+    put_out: set[tuple[str, str]] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         live = self.live
@@ -115,6 +117,7 @@ class History:
                 self.members[self.owner]["token"], room, member["member_id"], str(uuid4())
             )
         self.live.join(member, room)
+        self.put_out = {(where, who) for where, who in self.put_out if who != name}
         return name
 
     def leave(self) -> str:
@@ -127,7 +130,13 @@ class History:
         room = room or self._somewhere()
         name = self._pick(self._account_of(room) & ({name} if name else set(ACCOUNTS)))
         self.live.remove(room, self.members[name], by=self.members[self.owner])
+        self.put_out.add((room, name))
         return name
+
+    def remove_from_the_open_room(self, name: str, room: str) -> str:
+        """The last step of a history: no later hiding says who was removed."""
+        assert not self.hidden
+        return self.remove(name, room)
 
     def trust(self, name: str | None = None, room: str | None = None) -> str:
         name, room = name or self._other(), room or self._somewhere()
@@ -252,6 +261,9 @@ class History:
                 for call in planned():
                     self._take(call)
             self._take(*self.rng.choices(calls, [weight for _, weight in weighted]))
+        if self.rng.random() < 0.6:
+            for call in self._open_at_the_end():
+                self._take(call)
 
     def _take(self, call: Callable[[], str]) -> None:
         kind = getattr(call, "func", call).__name__
@@ -293,6 +305,21 @@ class History:
         yield partial(self.revoke, first)
         yield self.open
         yield self.hide
+
+    def _open_at_the_end(self) -> Iterator[Callable[[], str]]:
+        """Somebody without trust is inside a hidden room, which is opened and stays open. Then he is removed."""
+        if not self.hidden:
+            yield self.hide
+        room = self._somewhere()
+        trusted = names(self.live.db, "room_trusted_pool", self.root) | names(self.live.db, "room_trusted_pool", room)
+        name = self.rng.choice(sorted(set(ACCOUNTS) - trusted - {self.owner}) or [self._other()])
+        if name not in self._account_of(self.root):
+            yield partial(self.enter, name, self.root)
+        if name not in self._account_of(room):
+            yield partial(self.enter, name, room)
+        yield self.open
+        if not self.hidden:
+            yield partial(self.remove_from_the_open_room, name, room)
 
     # --- What every restore has to keep ------------------------------------------------
 
@@ -376,6 +403,7 @@ class History:
             assert {"room_id": root, "accounts": []} in summary["trust_to_check"], "nobody can manage the room"
 
         self._check_removals(database, later)
+        self._check_put_out(database)
         self._check_closed_children(database, revokes)
 
         # Restoring the result changes nothing more.
@@ -397,6 +425,26 @@ class History:
             assert rows(
                 database, f"SELECT 1 FROM {table} WHERE room_id = ? AND owner_id = ?", *where
             ), "a forced removal is forgotten"
+
+    def _check_put_out(self, database: Path) -> None:
+        """Judged by what happened and not by the ledger: who is put out does not get in by the list.
+
+        Except where the restored room trusts the account: a fence does not bind it, and trust
+        is not in the ledger. A room that was never hidden needs an invitation from everybody.
+        """
+        if not self.committed and not self.hidden_from_the_start:
+            return
+        listed = names(database, "room_visible_to", self.root)
+        for room, name in self.put_out:
+            if name not in listed or name in names(database, "room_trusted_pool", room) or rows(
+                database, "SELECT 1 FROM rooms WHERE room_id = ? AND visible_to_enabled = 1 AND archived_at IS NULL", room
+            ) == []:
+                continue
+            assert name not in self._inside(database, room), f"{name} was removed and is inside"
+            assert rows(
+                database, "SELECT 1 FROM room_visible_to_fences WHERE owner_id = ? AND room_id IN (?, ?)",
+                self.live.owners[name], room, self.root,
+            ), f"{name} was removed from the room and can join without an invitation"
 
     def _check_closed_children(self, database: Path, revokes: list[tuple[int, str]]) -> None:
         """A revoke ended the trust in each child that was closed by then, for good."""

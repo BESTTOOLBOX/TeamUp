@@ -15,6 +15,7 @@ from tests.server.src.teamup_server.visibility_histories import run_history
 
 #: Between them these reach a closed child whose trusted account is revoked and an owner who
 #: was replaced and revoked, each before a second hiding, and a room hidden from its creation.
+#: The last one ends with a forced removal from the room while it is open.
 SEEDS = (1008, 1009, 1011)
 
 
@@ -25,3 +26,5 @@ def test_every_restore_keeps_who_was_taken_off(tmp_path: Path, seed: int) -> Non
     # A change of the generator must not quietly empty a history of what it is here for.
     assert min(history.done[step] for step in ("hide", "open")) >= 2, history.steps
     assert history.done["revoke"], history.steps
+    if seed == SEEDS[-1]:
+        assert history.done["remove_from_the_open_room"], history.steps
