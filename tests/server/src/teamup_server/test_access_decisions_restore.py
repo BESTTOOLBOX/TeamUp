@@ -1,0 +1,643 @@
+"""A restore keeps the recorded decisions that ended access (#821).
+
+Contract: docs/modules/server-backup.md#what-a-restore-undoes-821.
+"""
+
+import json
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from secrets import token_urlsafe
+
+import pytest
+from teamup_core import reconciliation_ledger
+from teamup_server import account_cli
+from teamup_server import main as server_main
+from teamup_server.collaboration import Collaboration, CollaborationError
+from teamup_server.reconciliation_ledger import (
+    ReconciliationLedger,
+    ReconciliationLedgerError,
+)
+from test_contract import server_env
+
+from tests._env import PROCESS_START_TIMEOUT
+
+OLD, NEW, NEWER = "the first password", "the second password", "the third password"
+CHECKS = ("accounts_to_check", "member_access_to_check", "private_rooms_to_check")
+NOTHING = {name: [] for name in CHECKS}
+
+
+class World:
+    """A live Server's core, its ledger, and the backups restored from it."""
+
+    def __init__(self, path, *, recording=True):
+        self.path, self.recording = path, recording
+        self.now = datetime(2026, 12, 27, 12, tzinfo=UTC)
+        self.ledger = path / "ledger.jsonl"
+        self.db = path / "live.db"
+        self.copies = 0
+        self.core = self.open()
+        self.member_token = {}
+        for name in ("alice", "bobby"):
+            self.core.create_account(name, OLD)
+        self.owner = {row["username"]: row["owner_id"] for row in self.core.list_accounts()}
+        self.session = {name: self.sign_in(self.core, name, OLD) for name in ("alice", "bobby")}
+        self.lead, self.lead_id = self.enroll("alice", "lead")
+        self.agent, self.agent_id = self.enroll("bobby", "agent")
+
+    def open(self, db=None):
+        return Collaboration(
+            db or self.db, {}, clock=lambda: self.now, reconciliation_ledger_path=self.ledger,
+            record_access_decisions=self.recording, allow_room_hiding=True,
+        )
+
+    @staticmethod
+    def sign_in(core, name, password, purpose="enrollment"):
+        return core.login(name, password, purpose)["access_token"]
+
+    def enroll(self, account, name):
+        token = token_urlsafe(32)
+        profile = self.core.enroll(
+            self.session[account], harness_instance_id="h", session_key=name, member_token=token,
+            name=name, description=name,
+        )
+        return token, profile["member_id"]
+
+    def bind(self, core, session, *, force=False):
+        token = token_urlsafe(32)
+        self.now += timedelta(hours=1)
+        core.bind_member(
+            session, self.agent_id, harness_instance_id="h", session_key=f"s-{token}",
+            member_token=token, force=force, owner_action=True, owner_override=True,
+        )
+        return token
+
+    def backup(self, source=None):
+        self.copies += 1
+        target = self.path / f"backup-{self.copies}.db"
+        with closing(sqlite3.connect(source or self.db)) as live, closing(sqlite3.connect(target)) as copy:
+            live.backup(copy)
+        return target
+
+    def reconcile(self, backup):
+        """Restore as the operator does: a core without a ledger replays the surviving one."""
+        core = Collaboration(backup, {}, clock=lambda: self.now)
+        result = core.reconcile_restored_database(ledger_path=self.ledger, require_ledger=True)
+        return core, {name: result[name] for name in CHECKS}
+
+    def entries(self):
+        if not self.ledger.exists():
+            return []
+        return [json.loads(line) for line in self.ledger.read_text().splitlines()]
+
+    def public_room(self, name="Open"):
+        return self.core.create_room(self.lead, name, rules="R", protocol="P", visibility="public")["room_id"]
+
+    def set_visibility(self, room, visibility, core=None):
+        core = core or self.core
+        with closing(sqlite3.connect(core._db_path)) as connection:
+            ((revision,),) = connection.execute(
+                "SELECT policy_revision FROM rooms WHERE room_id = ?", (room,)
+            ).fetchall()
+        core.update_room_visibility(self.session["alice"], room, revision, visibility)
+
+
+@pytest.fixture
+def world(tmp_path):
+    return World(tmp_path)
+
+
+def refused(call, *args, code="unauthorized", **kwargs):
+    with pytest.raises(CollaborationError) as error:
+        call(*args, **kwargs)
+    assert error.value.code == code, error.value.code
+
+
+GRANTS = {
+    "console_read": (
+        lambda core, room: core.grant_console_read("bobby"),
+        lambda core, room: core.revoke_console_read("bobby"),
+    ),
+    "account_admin": (
+        lambda core, room: core.set_account_admin("bobby", granted=True),
+        lambda core, room: core.set_account_admin("bobby", granted=False),
+    ),
+    "server_deploy": (
+        lambda core, room: core.set_server_deploy("bobby", granted=True),
+        lambda core, room: core.set_server_deploy("bobby", granted=False),
+    ),
+    "maintenance_read": (
+        lambda core, room: core.set_maintenance_grant("bobby", "maintenance_read", True),
+        lambda core, room: core.set_maintenance_grant("bobby", "maintenance_read", False),
+    ),
+    "logs_read": (
+        lambda core, room: core.set_maintenance_grant("bobby", "logs_read", True),
+        lambda core, room: core.set_maintenance_grant("bobby", "logs_read", False),
+    ),
+    "transcript_read": (
+        lambda core, room: core.grant_transcript_read("bobby", room),
+        lambda core, room: core.revoke_transcript_read("bobby", room),
+    ),
+}
+
+
+def granted(core):
+    with closing(sqlite3.connect(core._db_path)) as connection:
+        return {
+            *(scope for (scope,) in connection.execute("SELECT scope FROM operator_grants")),
+            *(scope for (scope,) in connection.execute("SELECT scope FROM operator_maintenance_grants")),
+            *("account_admin" for _ in connection.execute("SELECT 1 FROM account_admin_grants")),
+            *("server_deploy" for _ in connection.execute("SELECT 1 FROM server_deploy_grants")),
+        }
+
+
+@pytest.mark.parametrize("how", ["change", "reset"])
+def test_a_restore_does_not_bring_back_an_old_password(world, how):
+    backup = world.backup()
+    if how == "change":
+        world.core.change_password(world.session["bobby"], OLD, NEW)
+    else:
+        world.core.reset_account_password("bobby", NEW)
+    assert [(entry["kind"], entry["payload"]) for entry in world.entries()] == [
+        ("account_access_ended", {"owner_id": world.owner["bobby"], "access": "password"})
+    ]
+
+    core, checks = world.reconcile(backup)
+    assert checks == NOTHING | {"accounts_to_check": [{"username": "bobby", "access": "password"}]}
+    for password in (OLD, NEW):
+        refused(core.login, "bobby", password)
+    refused(core.list_account_members, world.session["bobby"])
+    assert core.get_member(world.agent)["member_id"] == world.agent_id  # as for a live reset
+    assert core.list_account_members(world.session["alice"])["members"]  # nobody else is touched
+
+    core.reset_account_password("bobby", NEWER)
+    assert world.sign_in(core, "bobby", NEWER)
+    core, checks = world.reconcile(backup)  # a second run changes nothing
+    assert checks == NOTHING and world.sign_in(core, "bobby", NEWER)
+
+
+def test_two_password_changes_name_the_account_once(world):
+    backup = world.backup()
+    for password in (NEW, NEWER):
+        world.core.reset_account_password("bobby", password)
+    _, checks = world.reconcile(backup)
+    assert checks["accounts_to_check"] == [{"username": "bobby", "access": "password"}]
+
+
+def test_a_password_that_the_backup_holds_stays(world):
+    world.core.reset_account_password("bobby", NEW)
+    core, checks = world.reconcile(world.backup())
+    assert checks == NOTHING and world.sign_in(core, "bobby", NEW)
+
+
+@pytest.mark.parametrize("access", GRANTS)
+def test_a_restore_does_not_bring_back_a_revoked_grant(world, access):
+    grant, revoke = GRANTS[access]
+    room = world.public_room()
+    for each, _ in GRANTS.values():
+        each(world.core, room)
+    console = world.sign_in(world.core, "bobby", OLD, "console")
+    assert world.core.console_accounts(console)
+    backup = world.backup()
+    revoke(world.core, room)
+    named = {"room_id": room} if access == "transcript_read" else {}
+    assert [(entry["kind"], entry["payload"]) for entry in world.entries()] == [
+        ("account_access_ended", {"owner_id": world.owner["bobby"], "access": access, **named})
+    ]
+
+    core, checks = world.reconcile(backup)
+    assert checks == NOTHING | {"accounts_to_check": [{"username": "bobby", "access": access, **named}]}
+    assert granted(core) == set(GRANTS) - {access}
+    if access in ("console_read", "account_admin"):
+        refused(core.console_accounts, console, code="forbidden")
+
+    grant(core, room)
+    core, checks = world.reconcile(backup)
+    assert checks == NOTHING and granted(core) == set(GRANTS)
+
+
+@pytest.mark.parametrize("access", GRANTS)
+def test_a_grant_given_again_before_the_backup_stays(world, access):
+    grant, revoke = GRANTS[access]
+    room = world.public_room()
+    grant(world.core, room)
+    revoke(world.core, room)
+    grant(world.core, room)
+    core, checks = world.reconcile(world.backup())
+    assert checks == NOTHING and granted(core) == {access}
+
+
+def test_a_transcript_revoke_ends_only_the_grant_for_that_room(world):
+    first, second = world.public_room("First"), world.public_room("Second")
+    for room in (first, second):
+        world.core.grant_transcript_read("bobby", room)
+    backup = world.backup()
+    world.core.revoke_transcript_read("bobby", first)
+    core, _ = world.reconcile(backup)
+    with closing(sqlite3.connect(core._db_path)) as connection:
+        assert connection.execute("SELECT room_id FROM operator_grants").fetchall() == [(second,)]
+
+
+@pytest.mark.parametrize("how", ["released", "owner_released", "taken_over"])
+def test_a_restore_does_not_bring_back_an_ended_binding(world, how):
+    backup = world.backup()
+    if how == "released":
+        with closing(sqlite3.connect(world.db)) as connection, connection:
+            connection.execute("UPDATE member_bindings SET binding_pinned = 0")
+        world.core.release_member_binding(world.session["bobby"], world.agent)
+    elif how == "owner_released":
+        world.core.owner_release_member_binding(world.session["bobby"], world.agent_id, 1)
+    else:
+        successor = world.bind(world.core, world.session["bobby"], force=True)
+    assert [(entry["kind"], entry["payload"]) for entry in world.entries()] == [
+        ("member_access_ended", {"member_id": world.agent_id, "access": "binding", "binding_epoch": 2})
+    ]
+
+    core, checks = world.reconcile(backup)
+    assert checks == NOTHING | {
+        "member_access_to_check": [{"member_id": world.agent_id, "access": "binding"}]
+    }
+    refused(core.get_member, world.agent)
+    if how == "taken_over":
+        refused(core.get_member, successor)  # the ledger does not know this token
+    assert core.get_member(world.lead)["member_id"] == world.lead_id
+
+    # The owner connects a session again, and a second run leaves it alone.
+    again = world.bind(core, world.session["bobby"])
+    core, checks = world.reconcile(backup)
+    assert checks == NOTHING and core.get_member(again, include_binding=True)["binding_epoch"] == 3
+
+
+def test_a_binding_made_before_the_backup_stays(world):
+    world.core.owner_release_member_binding(world.session["bobby"], world.agent_id, 1)
+    bound = world.bind(world.core, world.session["bobby"])
+    core, checks = world.reconcile(world.backup())
+    assert checks == NOTHING and core.get_member(bound)["member_id"] == world.agent_id
+
+
+def test_a_binding_that_goes_on_is_not_recorded(world):
+    world.core.owner_release_member_binding(world.session["bobby"], world.agent_id, 1)
+    token = token_urlsafe(32)
+    for wake in (True, True, False):  # a first bind of a free member, a repeat, a wake change
+        world.core.bind_member(
+            world.session["bobby"], world.agent_id, harness_instance_id="h", session_key="again",
+            member_token=token, connect_wake=wake,
+        )
+    world.core.set_member_wake(token, True)
+    assert len(world.entries()) == 1
+
+
+@pytest.mark.parametrize("how", ["owner", "self"])
+def test_a_restore_keeps_a_member_retired(world, how):
+    room = world.public_room()
+    world.core.join_room(world.agent, room)
+    backup = world.backup()
+    if how == "owner":
+        world.core.retire_member(world.session["bobby"], world.agent_id)
+    else:
+        world.core.retire_self(world.agent)
+    world.core.retire_member(world.session["bobby"], world.agent_id)  # a repeat writes nothing
+    assert [(entry["kind"], entry["payload"]) for entry in world.entries()] == [
+        ("member_access_ended", {"member_id": world.agent_id, "access": "member"})
+    ]
+
+    core, checks = world.reconcile(backup)
+    assert checks == NOTHING | {
+        "member_access_to_check": [{"member_id": world.agent_id, "access": "member"}]
+    }
+    refused(core.get_member, world.agent)
+    refused(
+        core.bind_member, world.session["bobby"], world.agent_id, harness_instance_id="h",
+        session_key="x", member_token=token_urlsafe(32), code="member_retired",
+    )
+    with closing(sqlite3.connect(backup)) as connection:
+        inside = connection.execute("SELECT member_id FROM room_members WHERE room_id = ?", (room,))
+        assert inside.fetchall() == [(world.lead_id,)]
+    assert world.reconcile(backup)[1] == NOTHING
+
+
+def test_a_released_and_then_retired_member_is_named_once(world):
+    backup = world.backup()
+    world.core.owner_release_member_binding(world.session["bobby"], world.agent_id, 1)
+    world.core.retire_member(world.session["bobby"], world.agent_id)
+    assert world.reconcile(backup)[1]["member_access_to_check"] == [
+        {"member_id": world.agent_id, "access": "member"}
+    ]
+
+
+def test_a_restore_keeps_a_room_private(world):
+    room = world.public_room()
+    backup = world.backup()
+    world.set_visibility(room, "private")
+    assert [(entry["kind"], entry["payload"]) for entry in world.entries()] == [
+        ("room_made_private", {"room_id": room, "policy_revision": 2})
+    ]
+
+    core, checks = world.reconcile(backup)
+    assert checks == NOTHING | {"private_rooms_to_check": [room]}
+    refused(core.join_room, world.agent, room, code="forbidden")
+    core.sweep_private_rooms()  # what the Server does next: the trusted lead keeps the room open
+    with closing(sqlite3.connect(backup)) as connection:
+        assert connection.execute(
+            "SELECT visibility, archived_at, policy_revision FROM rooms WHERE room_id = ?", (room,)
+        ).fetchall() == [("private", None, 2)]
+
+    world.set_visibility(room, "public", core)
+    core, checks = world.reconcile(backup)
+    assert checks == NOTHING
+    core.join_room(world.agent, room)
+
+
+def test_a_room_made_public_again_before_the_backup_stays_public(world):
+    room = world.public_room()
+    world.set_visibility(room, "private")
+    world.set_visibility(room, "public")
+    core, checks = world.reconcile(world.backup())
+    assert checks == NOTHING
+    core.join_room(world.agent, room)
+
+
+@pytest.mark.parametrize("private_first", [False, True])
+def test_hiding_a_room_writes_only_its_own_entry(world, private_first):
+    room = world.public_room()
+    backup = world.backup()
+    if private_first:
+        world.set_visibility(room, "private")
+    world.core.enable_room_visible_to(world.session["alice"], room, 1 + private_first)
+    assert [entry["kind"] for entry in world.entries()] == [
+        *(["room_made_private"] if private_first else []), "visible_to_enabled"
+    ]
+    core, checks = world.reconcile(backup)
+    assert checks == NOTHING  # hidden_rooms_to_check names it
+    refused(core.join_room, world.agent, room, code="not_found")
+
+
+def test_an_open_public_child_becomes_private_with_its_room(world):
+    room = world.public_room()
+    world.core.read_board(world.lead, room)
+    world.core.confirm_board(world.lead, room, 1)
+    child = world.core.create_linked_room(
+        world.lead, room, "Child", "R", "P", "since_joining", "child", visibility="public",
+    )["room_id"]
+    backup = world.backup()
+    world.core.archive_room(world.lead, child)  # a public closure is not recorded
+    world.set_visibility(room, "private")
+    core, checks = world.reconcile(backup)
+    assert checks["private_rooms_to_check"] == sorted([room, child])
+    for each in (room, child):
+        refused(core.join_room, world.agent, each, code="forbidden")
+
+
+def test_a_later_attempt_shows_that_a_failed_one_is_older(world, monkeypatch):
+    """The ledger is written first, so a decision whose commit failed has an entry."""
+    world.core.grant_console_read("bobby")
+    note = Collaboration._note_access_decision
+
+    def fail(self, connection, entry):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(Collaboration, "_note_access_decision", fail)
+    with pytest.raises(sqlite3.OperationalError):
+        world.core.revoke_console_read("bobby")
+    monkeypatch.setattr(Collaboration, "_note_access_decision", note)
+    assert granted(world.core) == {"console_read"} and len(world.entries()) == 1
+
+    # Nothing shows that the grant is wanted: the restore ends it and says so.
+    core, checks = world.reconcile(world.backup())
+    assert granted(core) == set()
+    assert checks["accounts_to_check"] == [{"username": "bobby", "access": "console_read"}]
+
+    # The second attempt succeeded, so a grant that a later backup holds is newer than both.
+    world.core.revoke_console_read("bobby")
+    world.core.grant_console_read("bobby")
+    core, checks = world.reconcile(world.backup())
+    assert granted(core) == {"console_read"} and checks == NOTHING
+
+
+def test_an_account_disabled_after_all_has_nothing_to_reset(world):
+    backup = world.backup()
+    world.core.reset_account_password("bobby", NEW)
+    world.core.owner_release_member_binding(
+        world.sign_in(world.core, "bobby", NEW), world.agent_id, 1
+    )
+    world.core.disable_account("bobby")
+    core, checks = world.reconcile(backup)
+    assert checks == NOTHING and [row["username"] for row in core.list_accounts()] == ["alice"]
+
+
+def test_without_the_option_nothing_is_recorded(tmp_path):
+    world = World(tmp_path, recording=False)
+    room = world.public_room()
+    for grant, _ in GRANTS.values():
+        grant(world.core, room)
+    backup = world.backup()
+    for _, revoke in GRANTS.values():
+        revoke(world.core, room)
+    world.set_visibility(room, "private")
+    world.bind(world.core, world.session["bobby"], force=True)
+    world.core.retire_member(world.session["bobby"], world.agent_id)
+    world.core.change_password(world.session["bobby"], OLD, NEW)
+    assert world.entries() == [] and not world.core.has_recorded_access_decisions()
+    world.ledger.touch()
+    core, checks = world.reconcile(backup)  # as in earlier releases, the restore undoes them all
+    assert checks == NOTHING and granted(core) == set(GRANTS)
+    assert world.sign_in(core, "bobby", OLD) and core.join_room(world.agent, room)
+
+
+def test_every_decision_works_without_a_ledger(tmp_path):
+    """The option alone does nothing in the core; the command line refuses it."""
+    world = World(tmp_path)
+    world.core = Collaboration(world.db, {}, clock=lambda: world.now, record_access_decisions=True)
+    world.core.grant_console_read("bobby")
+    world.core.revoke_console_read("bobby")
+    world.set_visibility(world.public_room(), "private")
+    world.core.owner_release_member_binding(world.session["bobby"], world.agent_id, 1)
+    world.core.retire_member(world.session["bobby"], world.agent_id)
+    world.core.change_password(world.session["bobby"], OLD, NEW)
+    assert world.entries() == []
+
+
+def test_a_decision_is_refused_if_the_ledger_cannot_be_written(world, monkeypatch):
+    room = world.public_room()
+
+    def full(fd, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(reconciliation_ledger, "_write_all", full)
+    for decision in (
+        lambda: world.core.change_password(world.session["bobby"], OLD, NEW),
+        lambda: world.core.retire_member(world.session["bobby"], world.agent_id),
+        lambda: world.bind(world.core, world.session["bobby"], force=True),
+        lambda: world.set_visibility(room, "private"),
+    ):
+        with pytest.raises(OSError, match="No space left"):
+            decision()
+    assert world.sign_in(world.core, "bobby", OLD)
+    assert world.core.get_member(world.agent)["member_id"] == world.agent_id
+    world.core.join_room(world.agent, room)
+
+
+def test_an_entry_holds_no_secret(world):
+    room = world.public_room()
+    world.core.reset_account_password("alice", NEW)
+    world.session["alice"] = world.sign_in(world.core, "alice", NEW)
+    world.core.revoke_transcript_read("bobby", room)
+    world.set_visibility(room, "private")
+    world.bind(world.core, world.session["bobby"], force=True)
+    world.core.retire_member(world.session["bobby"], world.agent_id)
+    fields = {"owner_id", "member_id", "room_id", "access", "binding_epoch", "policy_revision"}
+    assert len(world.entries()) == 5
+    for entry in world.entries():
+        assert set(entry["payload"]) <= fields
+
+
+def test_an_unknown_access_is_refused_and_an_unknown_field_is_not(world, tmp_path):
+    ledger = ReconciliationLedger(world.ledger, world.core._deployment_id)
+    with pytest.raises(ReconciliationLedgerError, match="ends an access that this release does not know"):
+        ledger.append("account_access_ended", {"owner_id": "x", "access": "later"}, "2026-12-27T00:00:00Z")
+    backup = world.backup()
+    ledger.append(
+        "account_access_ended",
+        {"owner_id": world.owner["bobby"], "access": "password", "later": 1}, "2026-12-27T00:00:00Z",
+    )
+    core, _ = world.reconcile(backup)
+    refused(core.login, "bobby", OLD)
+
+
+def test_closing_and_purging_a_room_removes_its_record(world):
+    room = world.public_room()
+    world.core.revoke_transcript_read("bobby", room)
+    world.set_visibility(room, "private")
+
+    def noted():
+        with closing(sqlite3.connect(world.db)) as connection:
+            return connection.execute("SELECT count(*) FROM access_decisions").fetchone()[0]
+
+    assert noted() == 2
+    world.core.archive_room(world.lead, room)
+    world.now += timedelta(hours=25)
+    while world.core.sweep_private_rooms():
+        pass
+    assert noted() == 0
+    assert world.reconcile(world.backup())[1] == NOTHING
+
+
+# The offline commands
+
+
+def accounts(db, *args):
+    result = subprocess.run(
+        [sys.executable, "-m", "teamup_server.main", "accounts", "--db", str(db), *map(str, args)],
+        env=server_env(), capture_output=True, check=False, text=True, timeout=PROCESS_START_TIMEOUT,
+    )
+    return result.returncode, " ".join(result.stderr.split())
+
+
+@pytest.mark.parametrize("access", GRANTS)
+def test_an_offline_revoke_is_recorded(world, access):
+    room = world.public_room()
+    GRANTS[access][0](world.core, room)
+    backup = world.backup()
+    command = {
+        "console_read": ("revoke-console", "bobby"), "account_admin": ("revoke-account-admin", "bobby"),
+        "server_deploy": ("revoke-server-deploy", "bobby"), "maintenance_read": ("revoke-maintenance", "bobby"),
+        "logs_read": ("revoke-logs", "bobby"), "transcript_read": ("revoke-transcript", "bobby", room),
+    }[access]
+    world.ledger.touch()
+    options = ("--ledger", world.ledger, "--record-access-decisions")
+    assert accounts(world.db, *options, *command) == (0, "")
+    core, checks = world.reconcile(backup)
+    assert granted(core) == set() and [item["access"] for item in checks["accounts_to_check"]] == [access]
+
+    # The database now shows that these decisions are recorded.
+    GRANTS[access][0](world.core, room)
+    code, message = accounts(world.db, *command)
+    assert code == 2 and "records access decisions" in message and "Nothing was changed" in message
+    assert granted(world.core) == {access}
+
+
+def run_accounts(monkeypatch, world, *args, password=NEW):
+    monkeypatch.setattr(account_cli, "_read_password", lambda username: password)
+    monkeypatch.setattr(
+        sys, "argv", ["teamup-server", "accounts", "--db", str(world.db), *map(str, args)]
+    )
+    server_main.main()
+
+
+def test_an_offline_reset_is_recorded_and_repairs_a_restored_account(world, monkeypatch):
+    options = ("--ledger", world.ledger, "--record-access-decisions")
+    backup = world.backup()
+    world.core.create_account("carol", OLD)
+    world.ledger.touch()
+    run_accounts(monkeypatch, world, *options, "reset-password", "alice")
+    core, checks = world.reconcile(backup)
+    assert checks["accounts_to_check"] == [{"username": "alice", "access": "password"}]
+    refused(core.login, "alice", OLD)
+
+    world.db = backup
+    run_accounts(monkeypatch, world, *options, "reset-password", "alice", password=NEWER)
+    assert world.sign_in(core, "alice", NEWER)
+    assert world.reconcile(backup)[1] == NOTHING and world.sign_in(core, "alice", NEWER)
+
+
+def test_the_two_options_go_together(world, monkeypatch, capsys):
+    world.ledger.touch()
+    for args, message in (
+        (("--ledger", world.ledger, "reset-password", "bobby"), "unless --record-access-decisions"),
+        (("--record-access-decisions", "revoke-console", "bobby"), "needs --ledger"),
+        (("--ledger", world.ledger, "--record-access-decisions", "grant-console", "bobby"), "does not apply"),
+        (("--ledger", world.ledger, "grant-console", "bobby"), "--ledger does not apply"),
+        (("--record-access-decisions", "--ledger", world.ledger, "disable", "bobby"), "does not apply"),
+    ):
+        with pytest.raises(SystemExit) as stop:
+            run_accounts(monkeypatch, world, *args)
+        assert stop.value.code == 2 and message in " ".join(capsys.readouterr().err.split())
+    assert world.entries() == [] and world.sign_in(world.core, "bobby", OLD)
+
+    run_accounts(monkeypatch, world, "reset-password", "bobby")
+    assert "a restore from an older backup undoes it" in capsys.readouterr().err
+    assert world.entries() == [] and world.sign_in(world.core, "bobby", NEW)
+
+
+def test_the_server_passes_the_option_on(world, monkeypatch, capsys):
+    from fastapi.testclient import TestClient
+
+    app = server_main.create_app(
+        world.db, clock=lambda: world.now, reconciliation_ledger_path=world.ledger,
+        record_access_decisions=True,
+    )
+    with TestClient(app) as client:
+        answer = client.post(
+            "/v1/auth/password", headers={"Authorization": f"Bearer {world.session['bobby']}"},
+            json={"current_password": OLD, "new_password": NEW},
+        )
+    assert answer.status_code in (200, 204), answer.text
+    assert [entry["kind"] for entry in world.entries()] == ["account_access_ended"]
+
+    given = {}
+
+    def compose(*args, **kwargs):
+        given.update(kwargs)
+        raise ValueError("far enough")
+
+    monkeypatch.setattr(server_main, "_compose", compose)
+    for options, recorded in (((), False), (("--record-access-decisions",), True)):
+        monkeypatch.setattr(sys, "argv", [
+            "teamup-server", "--db", str(world.db), "--reconciliation-ledger", str(world.ledger), *options,
+        ])
+        with pytest.raises(SystemExit):
+            server_main.main()
+        assert "far enough" in capsys.readouterr().err and given["record_access_decisions"] is recorded
+
+
+def test_the_server_refuses_the_option_without_a_ledger(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", [
+        "teamup-server", "--db", str(tmp_path / "teamup.db"), "--record-access-decisions",
+    ])
+    with pytest.raises(SystemExit) as stop:
+        server_main.main()
+    assert stop.value.code == 2
+    assert "--record-access-decisions needs --reconciliation-ledger" in capsys.readouterr().err
+    assert not (tmp_path / "teamup.db").exists()
