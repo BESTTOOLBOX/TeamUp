@@ -11,10 +11,12 @@ import tempfile
 import threading
 import weakref
 from contextlib import closing
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import httpx
@@ -24,6 +26,11 @@ from teamup_server.main import create_app
 from teamup_server.presence import Presence
 
 from tests._private import private_data_dir
+
+if TYPE_CHECKING:
+    from tests.server.src.teamup_server.test_room_visibility_conversion_restore import (
+        Deployment,
+    )
 
 PASSWORD = "a sufficiently long test password"
 #: Accounts every prepared database holds, each with an enrollment session.
@@ -135,6 +142,41 @@ def prepared_database() -> tuple[bytes, dict[str, Account]]:
         return path.read_bytes(), accounts
 
 
+@dataclass(frozen=True)
+class Kept:
+    """The files of a finished setup, so that many tests start from it and only one builds it.
+
+    Its Server must be closed. Each test gets its own copy of the files and of ``people``.
+    """
+
+    files: dict[str, bytes]
+    now: datetime
+    builder: object  # the World or deployment that ``people`` may refer to
+    people: object
+
+    @classmethod
+    def of(cls, builder: World | Deployment, people: object) -> Kept:
+        root = builder.root
+        for database in root.glob("*.db"), root.glob("*.sqlite3"):
+            for path in database:
+                with closing(sqlite3.connect(path)) as connection:
+                    connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        files = {path.name: path.read_bytes() for path in root.iterdir() if path.is_file()}
+        return cls({
+            name: content for name, content in files.items() if not name.endswith(("-wal", "-shm"))
+        }, builder.clock.now, builder, people)
+
+    def put(self, target: World | Deployment) -> object:
+        root = target.root
+        for name, content in self.files.items():
+            for stale in (f"{name}-wal", f"{name}-shm"):
+                (root / stale).unlink(missing_ok=True)
+            (root / name).touch(mode=0o600)
+            (root / name).write_bytes(content)
+        target.clock.now = self.now
+        return deepcopy(self.people, {id(self.builder): target})
+
+
 @dataclass
 class World:
     """One Server on one database, driven only through its public HTTP API."""
@@ -174,6 +216,18 @@ class World:
             allow_room_hiding=self.hiding,
             reconciliation_ledger_path=ledger_path,
         )) if self.composed else None
+
+    def keep(self, people: object) -> Kept:
+        self.core.close()
+        return Kept.of(self, people)
+
+    def begin_from(self, kept: Kept) -> object:
+        """Go on from a kept setup instead of the empty Server; return who and what is in it."""
+        self.core.close()
+        self.core, self._watch, self._version = None, None, None
+        people = kept.put(self)
+        self.start()
+        return people
 
     def send(self, method: str, path: str, **options):
         """One raw HTTP request to this World's Server."""

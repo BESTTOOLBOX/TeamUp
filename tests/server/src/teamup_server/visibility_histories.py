@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -52,6 +53,8 @@ class History:
     committed: list[int] = field(default_factory=list)
     #: (room, account) of each forced removal that nobody took back since.
     put_out: set[tuple[str, str]] = field(default_factory=set)
+    restored: int = 0
+    readers: dict[Path, sqlite3.Connection] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         live = self.live
@@ -329,29 +332,56 @@ class History:
         entries = self.live.entries()
         if not entries:
             return 0
+        before = None
         for index, copy in enumerate(self.copies):
+            # A refused step wrote nothing. The same database and ledger give the same restore.
+            now = sha256(copy.path.read_bytes()).digest(), copy.ledger_length
+            if now == before:
+                continue
+            before = now
+            self.restored += 1
             try:
                 self._check(copy, entries)
             except AssertionError as error:
                 history = "\n".join(f"{n}: {step}" for n, step in enumerate(self.steps, 1))
                 raise AssertionError(f"restored from after step {index}: {error}\n{history}") from error
+            finally:
+                self._done_with(*self.readers)
         return len(self.copies)
 
     def _restore(self, source: Path, name: str) -> tuple[Path, dict]:
         database = self.live.root / name
+        self._done_with(database)
         shutil.copy2(source, database)
         core = Collaboration(database, {}, clock=self.live.clock)
         summary = core.reconcile_restored_database(ledger_path=self.live.ledger, require_ledger=True)
         core.close()
         return database, summary
 
+    # One connection for all reads of a database: opening one takes longer than most of them.
+
+    def _rows(self, database: Path, sql: str, *values: object) -> list[tuple]:
+        if database not in self.readers:
+            self.readers[database] = sqlite3.connect(database)
+        return self.readers[database].execute(sql, values).fetchall()
+
+    def _names(self, database: Path, table: str, room_id: str) -> set[str]:
+        return {name for (name,) in self._rows(
+            database, f"SELECT a.username FROM {table} AS t JOIN accounts AS a USING (owner_id) WHERE t.room_id = ?", room_id
+        )}
+
+    def _done_with(self, *databases: Path) -> None:
+        for database in databases:
+            if (reader := self.readers.pop(database, None)) is not None:
+                reader.close()
+
     def _check(self, copy: Copy, entries: list[dict]) -> None:
         database, summary = self._restore(copy.path, "restored.db")
         root = self.root
         by_id = {owner: name for name, owner in self.live.owners.items()}
-        ((was_hidden,),) = rows(copy.path, "SELECT visible_to_enabled FROM rooms WHERE room_id = ?", root)
-        ((is_hidden,),) = rows(database, "SELECT visible_to_enabled FROM rooms WHERE room_id = ?", root)
-        listed = names(database, "room_visible_to", root)
+        ((was_hidden,),) = self._rows(copy.path, "SELECT visible_to_enabled FROM rooms WHERE room_id = ?", root)
+        ((is_hidden,),) = self._rows(database, "SELECT visible_to_enabled FROM rooms WHERE room_id = ?", root)
+        listed = self._names(database, "room_visible_to", root)
         later = list(enumerate(entries, 1))[copy.ledger_length:]
         hidings = [(n, e["payload"]) for n, e in later if e["kind"] == "visible_to_enabled"]
         revokes = [
@@ -364,7 +394,7 @@ class History:
         if is_hidden and not was_hidden:
             assert root in summary["hidden_rooms_to_check"], "nobody is told that the room is hidden"
         assert is_hidden or not listed, "an open room has a list"
-        assert rows(
+        assert self._rows(
             database, "SELECT f.room_id FROM room_visible_to_fences AS f JOIN rooms AS r USING (room_id) "
             "WHERE r.visible_to_enabled = 0"
         ) == [], "an open room has a fence"
@@ -388,18 +418,18 @@ class History:
 
         # Nobody comes in whom the copy did not have in the family.
         family = self._family(copy.path)
-        known = names(copy.path, "room_visible_to", root).union(
-            *(names(copy.path, "room_trusted_pool", room) for room in family),
+        known = self._names(copy.path, "room_visible_to", root).union(
+            *(self._names(copy.path, "room_trusted_pool", room) for room in family),
             *(self._inside(copy.path, room) for room in family),
         )
         assert listed <= known, f"listed out of nowhere: {listed - known}"
 
         if is_hidden:
             for room in self._family(database, live=True):
-                pool = names(database, "room_trusted_pool", room)
+                pool = self._names(database, "room_trusted_pool", room)
                 assert self._inside(database, room) <= listed, "a member is not listed"
                 assert pool <= listed, "a trusted account is not listed"
-        if root in summary["hidden_rooms_to_check"] and not names(database, "room_trusted_pool", root):
+        if root in summary["hidden_rooms_to_check"] and not self._names(database, "room_trusted_pool", root):
             assert {"room_id": root, "accounts": []} in summary["trust_to_check"], "nobody can manage the room"
 
         self._check_removals(database, later)
@@ -418,11 +448,11 @@ class History:
             if entry["kind"] != "visible_to_fenced":
                 continue
             where = entry["payload"]["room_id"], entry["payload"]["owner_id"]
-            if not rows(database, "SELECT 1 FROM rooms WHERE room_id = ?", where[0]):
+            if not self._rows(database, "SELECT 1 FROM rooms WHERE room_id = ?", where[0]):
                 continue  # a child made after the copy
-            ((hidden,),) = rows(database, "SELECT visible_to_enabled FROM rooms WHERE room_id = ?", where[0])
+            ((hidden,),) = self._rows(database, "SELECT visible_to_enabled FROM rooms WHERE room_id = ?", where[0])
             table = "room_visible_to_fences" if hidden else "room_share_owner_fences"
-            assert rows(
+            assert self._rows(
                 database, f"SELECT 1 FROM {table} WHERE room_id = ? AND owner_id = ?", *where
             ), "a forced removal is forgotten"
 
@@ -434,14 +464,14 @@ class History:
         """
         if not self.committed and not self.hidden_from_the_start:
             return
-        listed = names(database, "room_visible_to", self.root)
+        listed = self._names(database, "room_visible_to", self.root)
         for room, name in self.put_out:
-            if name not in listed or name in names(database, "room_trusted_pool", room) or rows(
+            if name not in listed or name in self._names(database, "room_trusted_pool", room) or self._rows(
                 database, "SELECT 1 FROM rooms WHERE room_id = ? AND visible_to_enabled = 1 AND archived_at IS NULL", room
             ) == []:
                 continue
             assert name not in self._inside(database, room), f"{name} was removed and is inside"
-            assert rows(
+            assert self._rows(
                 database, "SELECT 1 FROM room_visible_to_fences WHERE owner_id = ? AND room_id IN (?, ?)",
                 self.live.owners[name], room, self.root,
             ), f"{name} was removed from the room and can join without an invitation"
@@ -449,20 +479,19 @@ class History:
     def _check_closed_children(self, database: Path, revokes: list[tuple[int, str]]) -> None:
         """A revoke ended the trust in each child that was closed by then, for good."""
         for room, closed_at in self.closed_at.items():
-            stored = rows(database, "SELECT frozen_trusted_pool FROM rooms WHERE room_id = ?", room)
+            stored = self._rows(database, "SELECT frozen_trusted_pool FROM rooms WHERE room_id = ?", room)
             if not stored or stored[0][0] is None:
                 continue
             revoked = {self.live.owners[name] for n, name in revokes if n > closed_at}
             assert not revoked & set(json.loads(stored[0][0])), "a revoked account can revive a closed child"
 
     def _family(self, database: Path, *, live: bool = False) -> list[str]:
-        return [row[0] for row in rows(
+        return [row[0] for row in self._rows(
             database, "SELECT room_id FROM rooms WHERE (? = 0 OR archived_at IS NULL) ORDER BY room_id", int(live)
         )]
 
-    @staticmethod
-    def _inside(database: Path, room_id: str) -> set[str]:
-        return {row[0] for row in rows(
+    def _inside(self, database: Path, room_id: str) -> set[str]:
+        return {row[0] for row in self._rows(
             database, "SELECT a.username FROM room_members AS rm JOIN members AS m USING (member_id) "
             "JOIN accounts AS a USING (owner_id) WHERE rm.room_id = ?", room_id
         )}

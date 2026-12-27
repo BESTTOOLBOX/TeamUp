@@ -18,6 +18,8 @@ from tests.server.src.teamup_server.visibility_histories import run_history
 #: The last one ends with a forced removal from the room while it is open.
 SEEDS = (1008, 1009, 1011)
 
+pytestmark = pytest.mark.usefixtures("quick_password_hash")
+
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_every_restore_keeps_who_was_taken_off(tmp_path: Path, seed: int) -> None:

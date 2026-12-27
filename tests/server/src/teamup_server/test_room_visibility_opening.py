@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import tempfile
 from contextlib import closing
+from functools import cache
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,6 +18,7 @@ import pytest
 from teamup_core import collaboration as core_module
 from teamup_server.collaboration import Collaboration
 
+from tests._private import private_data_dir
 from tests.server.src.teamup_server.test_room_visibility_conversion import (
     CONFLICT,
     Family,
@@ -33,7 +36,10 @@ from tests.server.src.teamup_server.test_room_visibility_conversion import (
     _trust,
 )
 from tests.server.src.teamup_server.test_room_visibility_revival import (
-    _family as _lost_child_family,
+    Family as LostChildFamily,
+)
+from tests.server.src.teamup_server.test_room_visibility_revival import (
+    _family as _lose_the_child,
 )
 from tests.server.src.teamup_server.test_room_visibility_revival import (
     _revive,
@@ -41,6 +47,7 @@ from tests.server.src.teamup_server.test_room_visibility_revival import (
 )
 from tests.server.src.teamup_server.visibility_world import (
     Account,
+    Kept,
     Member,
     World,
     table_digests,
@@ -49,6 +56,8 @@ from tests.server.src.teamup_server.visibility_world import (
 FORBIDDEN = (403, "forbidden", None)
 NOT_FOUND = (404, "not_found", None)
 ARCHIVED = (409, "room_archived", None)
+
+pytestmark = pytest.mark.usefixtures("quick_password_hash")
 
 
 @pytest.fixture
@@ -85,10 +94,24 @@ def _stored(world: World, table: str) -> list[tuple]:
     return world.rows(f"SELECT room_id, owner_id FROM {table} ORDER BY room_id, owner_id")
 
 
+@cache
+def _kept(setup: str) -> Kept:
+    """A setup that several tests start from, built once: a hidden family, or one whose child closed."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
+        world = World(private_data_dir(Path(root)))
+        if setup == "lost child":
+            return world.keep(_lose_the_child(world))
+        family = _family(world, setup)
+        assert _convert(world, family.human, family.root).status_code == 200
+        return world.keep(family)
+
+
 def _hidden_family(world: World, visibility: str = "private") -> Family:
-    family = _family(world, visibility)
-    assert _convert(world, family.human, family.root).status_code == 200
-    return family
+    return world.begin_from(_kept(visibility))
+
+
+def _lost_child_family(world: World) -> LostChildFamily:
+    return world.begin_from(_kept("lost child"))
 
 
 def _reads(world: World, member: Member, room_id: str) -> int:
@@ -494,7 +517,7 @@ def test_every_forced_removal_counts_again(world: World) -> None:
 
 def test_a_fence_that_only_a_revival_set_counts_again(world: World) -> None:
     """The successor never saw the removal, so its fence is the only record."""
-    lost = _lost_child_family(world, before_closure=lambda f: world.remove(f.bob, f.child, f.dave))
+    lost = _lose_the_child(world, before_closure=lambda f: world.remove(f.bob, f.child, f.dave))
     separate = _revive(world, lost, lost.bob_two)["successor_room_id"]
     world.ack(lost.bob_two, separate)
     dave = world.account("dave").owner_id

@@ -27,6 +27,8 @@ from tests.server.src.teamup_server.test_room_visibility_conversion_restore impo
 OPEN, HIDDEN = (0, "private"), (1, "private")
 both_orders = pytest.mark.parametrize("opening_first", [True, False], ids=["opened-first", "opened-last"])
 
+pytestmark = pytest.mark.usefixtures("quick_password_hash")
+
 
 @pytest.fixture
 def live(tmp_path: Path) -> Deployment:
