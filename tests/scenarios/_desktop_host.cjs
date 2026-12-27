@@ -13,6 +13,9 @@ const {EventEmitter} = require("node:events");
 const http = require("node:http");
 const Module = require("node:module");
 
+// The hosts run in Electron, whose Node has this. An older Node of a runner may not.
+URL.parse ??= (...parts) => { try { return new URL(...parts); } catch { return null; } };
+
 const [main, userData, controlKey] = process.argv.slice(2);
 const scheme = "teamup://";
 const desktopCheck = 'const desktop = location.protocol === "teamup:";';

@@ -78,8 +78,8 @@ class Desk:
     def __init__(self, ws, bin_dir, profiles, *, platform="macos", extra=()):
         self.ws, self.bin_dir, self.profiles = ws, bin_dir, list(profiles)
         self.platform = platform
-        self.state = ws.path("launcher")
-        self.user_data = ws.path("desktop")
+        self.state = ws.path(f"launcher-{platform}")
+        self.user_data = ws.path(f"desktop-{platform}")
         self.key = new_secret()
         self.user_data.mkdir(mode=0o700)
         self.catalog.parent.mkdir(mode=0o700, exist_ok=True)
@@ -185,7 +185,7 @@ class Desk:
 
 def broken_record(ws, name="Broken"):
     """A saved connection whose profile file cannot be read by a Client."""
-    folder = ws.path(name.lower())
+    folder = ws.path(name.lower().replace(" ", "-"))
     folder.mkdir(mode=0o700)
     config = folder / "client.json"
     config.touch(mode=0o600)

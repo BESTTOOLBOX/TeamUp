@@ -65,6 +65,7 @@ def benchmark_registry(profile):
     from tests.scenarios.perf.leadership_churn import LEADERSHIP_BENCHMARKS
     from tests.scenarios.perf.pressure import PRESSURE_BENCHMARKS
     from tests.scenarios.perf.private_room_pressure import PRIVATE_PRESSURE_BENCHMARKS
+    from tests.scenarios.perf.profile_switching import profile_switching
     from tests.scenarios.perf.recovery import ARCHIVE_BENCHMARKS
     from tests.scenarios.perf.room_sync import ROOM_SYNC_BENCHMARKS
     from tests.scenarios.perf.session_pings import SESSION_PING_BENCHMARKS
@@ -97,6 +98,10 @@ def benchmark_registry(profile):
         weekly["NP-27"] = (
             "Concurrent ping delivery across member handoffs",
             binding_swap,
+        )
+        weekly["NP-30"] = (
+            "Rapid switching between desktop profiles",
+            profile_switching,
         )
         return dict(sorted(weekly.items()))
     return BENCHMARKS | {
