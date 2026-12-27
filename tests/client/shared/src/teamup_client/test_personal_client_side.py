@@ -360,6 +360,32 @@ def test_a_refusal_counts_although_a_stranger_failed_the_proof_first(socket_dir,
         asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("steady_seconds, repeats", [(5, False), (0, True)])
+def test_a_server_that_ends_right_after_its_proof_is_started_ever_less_often(
+    data_dir, monkeypatch, steady_seconds, repeats
+):
+    monkeypatch.setattr(_personal, "_STEADY_SECONDS", steady_seconds)
+    starts = []
+
+    class Crashing(PersonalServer):
+        async def _start(self):
+            starts.append(time.monotonic())
+
+        async def _reach(self, process):
+            pass
+
+        async def _watch(self, process):
+            raise PersonalServerError(_personal.UNAVAILABLE)
+
+    async def scenario():
+        async with Crashing(data_dir, None):
+            await asyncio.sleep(3.2)
+
+    asyncio.run(scenario())
+    # Half a second, one, two, four; or half a second each time.
+    assert (len(starts) > 4) is repeats, len(starts)
+
+
 def test_a_busy_listener_does_not_stop_the_client(socket_dir, data_dir, monkeypatch):
     """The probe of a shared Server returns at once, also while its queue is full."""
     personal = PersonalServer(data_dir, None)
