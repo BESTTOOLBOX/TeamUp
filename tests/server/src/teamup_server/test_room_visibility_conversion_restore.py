@@ -683,6 +683,8 @@ def test_a_ledger_that_lacks_the_conversion_is_refused(live: Deployment) -> None
     live.ledger.write_text("", encoding="utf-8")
     with pytest.raises(ReconciliationLedgerError, match="does not contain"):
         live.serve(live.db)
+    with pytest.raises(ReconciliationLedgerError):  # an empty one, for a database with a hidden room
+        live.restore(backup, name="empty.db")
 
 
 def test_a_restore_of_a_room_purged_since_leaves_nothing_behind(live: Deployment) -> None:

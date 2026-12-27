@@ -619,12 +619,11 @@ test("another revision, room or session takes the question back", (t) => {
 });
 
 for (const [name, respond, expected] of [
-  ["conflict", () => ({state: "conflict"}), /did not hide this room.*public child room/],
+  ["conflict", () => ({state: "conflict"}), /refused to hide this room.*public child room/],
   ["forbidden", () => ({state: "forbidden"}), /leads this room, or is its deputy/],
   ["unsupported", () => ({state: "unsupported"}), /does not let people hide existing rooms/],
   ["unauthorized", () => ({state: "unauthorized"}), /Sign in/],
   ["no answer", () => { throw new Error("lost"); }, /could not confirm.*label Hidden/],
-  ["a list that cannot be read yet", () => ({state: "ready"}), /now hidden.*as soon as/],
 ]) test("the answer is told in words: " + name, async (t) => {
   let read = 0;
   const h = hiding(t, {respond, changed: async () => { read++; }});
@@ -644,4 +643,42 @@ test("nothing can be hidden while the connection is lost", (t) => {
   assert.deepEqual([h.el("yes").disabled, h.el("no").disabled], [true, true]);
   h.el("yes").listeners.click();
   assert.deepEqual(h.writes, []);
+});
+
+test("a room that was hidden is not offered again while the Workspace is older", async (t) => {
+  const h = hiding(t);
+  h.el("ask").click();
+  await h.el("yes").click();
+  assert.match(h.el("status").textContent, /now hidden.*as soon as/);
+  assert.equal(h.el("section").hidden, true);
+  assert.equal(h.focused(), h.get("room-settings-close"));
+  h.api.reset();
+  h.api.show({...h.policy, revision: 5});
+  assert.equal(h.el("section").hidden, true);
+});
+
+test("closing and opening the settings again does not allow a second request", async (t) => {
+  let answer;
+  const h = hiding(t, {respond: () => new Promise((resolve) => { answer = resolve; })});
+  h.el("ask").click();
+  const pending = h.el("yes").click();
+  h.api.reset();
+  h.api.show(h.policy);
+  assert.match(h.el("status").textContent, /^Hiding/);
+  assert.equal(h.el("ask").disabled, true);
+  h.el("ask").listeners.click();
+  h.el("yes").listeners.click();
+  assert.equal(h.writes.length, 1);
+  answer({state: "forbidden"});
+  await pending;
+  assert.match(h.el("status").textContent, /leads this room/);
+  assert.equal(h.el("ask").disabled, false);
+});
+
+test("the focus stays in the pane when a changed revision takes the question back", (t) => {
+  const h = hiding(t);
+  h.el("confirm").append(h.el("yes"), h.el("no"));
+  h.el("ask").click();
+  h.api.show({...h.policy, revision: 5});
+  assert.equal(h.focused(), h.el("ask"));
 });
