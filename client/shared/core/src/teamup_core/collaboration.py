@@ -3062,6 +3062,8 @@ class Collaboration:
         # Set while this context replays a ledger, see _without_ledger.
         self._replaying: ContextVar[bool] = ContextVar("ledger_replaying", default=False)
         self._witness_failed = False
+        # Set by the start that recorded the ledger for the first time (#816).
+        self.ledger_recorded: str | None = None
         self._deployment_id: str = ""
         self._write_lock = Lock()
         # The running write turn: its method's name and its monotonic start.
@@ -3527,7 +3529,7 @@ class Collaboration:
                     path,
                 )
             else:
-                _LOGGER.info("Recorded the reconciliation ledger %s: %s", path, describe_head(check.head))
+                self.ledger_recorded = f"Recorded the reconciliation ledger {path}: {describe_head(check.head)}"
 
     def _recorded_ledger(self, connection: sqlite3.Connection, ledger: Path) -> RecordedLedger:
         return _with_witness(
@@ -13855,6 +13857,8 @@ class Collaboration:
                     self._record_loss(connection, lost, now_text)
                 self._set_heads(connection, [check.head])
         return {
+            **({"empty_ledger_accepted": True}
+               if ledger_path is not None and not entries and lost is None and recorded.accepted_empty else {}),
             **({"incomplete_ledger": {
                 "accepted": lost.described, "applied_here": False,
             }, "rooms_to_check": rooms_to_check} if lost is not None else {}),

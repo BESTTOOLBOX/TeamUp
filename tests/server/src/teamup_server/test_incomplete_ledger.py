@@ -15,9 +15,13 @@ from uuid import uuid4
 
 import pytest
 from argon2 import PasswordHasher
+from fastapi.testclient import TestClient
 from teamup_core import collaboration
 from teamup_core.reconciliation_ledger import _ENDED_ACCESS, VALID_DECISION_KINDS
+from teamup_server import ledger_repair
 from teamup_server.collaboration import Collaboration, CollaborationError
+from teamup_server.main import create_app
+from teamup_server.private_paths import PrivatePathError
 from teamup_server.reconciliation_ledger import (
     ReconciliationLedger,
     ReconciliationLedgerError,
@@ -207,10 +211,7 @@ def test_a_ledger_that_lost_entries_is_refused_everywhere(world, damage):
         world.reconcile(backup)
     with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):  # the running Server too
         world.core.disable_account("alice")
-    if damage == "gone":
-        world.ledger.unlink(missing_ok=True)  # the refused append may have made an empty one
-    else:
-        assert world.ledger.read_bytes() == before
+    assert (world.ledger.read_bytes() if world.ledger.exists() else None) == before
     assert [row["username"] for row in world.core.list_accounts() if not row["disabled"]] == ["alice"]
 
     world.ledger.write_bytes(whole)
@@ -1045,6 +1046,47 @@ def test_the_command_accepts_a_loss_once_and_says_what_it_does(world):
 
     code, out, error = command(*run)  # from now on it is an ordinary ledger
     assert code == 0 and "incomplete_ledger" not in json.loads(out), error
+
+
+def test_a_later_restore_knows_that_an_empty_ledger_was_accepted(world):
+    """The ordinary warning asks to restore the backup again, which would undo the acceptance."""
+    world.core.disable_account("bobby")
+    world.core.close()
+    run = ("reconcile-restore", "--db", world.db, "--ledger", world.ledger)
+    lose(world)
+    assert command(*run, "--accept-incomplete-ledger")[0] == 0
+    code, out, error = command(*run)
+    assert code == 0 and json.loads(out)["empty_ledger_accepted"] is True
+    assert "Do not restore the backup again" in error and "find it and restore" not in error
+    (world.path / "other").mkdir()
+    untouched = World(world.path / "other")
+    untouched.ledger.touch()
+    untouched.core.close()
+    code, out, error = command("reconcile-restore", "--db", untouched.db, "--ledger", untouched.ledger)
+    assert code == 0 and "empty_ledger_accepted" not in json.loads(out) and "find it and restore" in error
+
+
+def test_the_server_says_once_what_it_recorded(world, caplog):
+    world.core.disable_account("bobby")
+    as_before_this_release(world)
+    said = f"Recorded the reconciliation ledger {world.ledger}: 1 entry"
+    for expected in (True, False):
+        caplog.clear()
+        with (
+            caplog.at_level("INFO", "uvicorn.error"),  # as uvicorn sets it, in a real Server
+            TestClient(create_app(world.db, {}, reconciliation_ledger_path=world.ledger)),
+        ):
+            pass
+        assert (said in caplog.text) is expected
+
+
+def test_a_folder_that_is_not_private_names_the_witness_too(world, monkeypatch):
+    def refuse(_):
+        raise PrivatePathError("acl_not_private")
+
+    monkeypatch.setattr(ledger_repair, "require_windows_private", refuse)
+    with pytest.raises(ValueError, match=r"Move the ledger and its witness ledger\.jsonl\.head together"):
+        ledger_repair.require_private_folder(world.ledger)
 
 
 def test_a_torn_line_alone_is_no_loss(world):

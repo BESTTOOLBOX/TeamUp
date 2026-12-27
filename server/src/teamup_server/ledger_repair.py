@@ -68,8 +68,8 @@ def require_private_folder(ledger: Path) -> None:
     except PrivatePathError as exc:
         raise ValueError(
             f"{exc.category}: the removed line is saved in the ledger's folder, which is "
-            "not private to your account. Nothing was changed. Move the ledger to a "
-            "private folder first"
+            f"not private to your account. Nothing was changed. Move the ledger and its witness {ledger.name}.head "
+            "together to a private folder first"
         ) from None
 
 

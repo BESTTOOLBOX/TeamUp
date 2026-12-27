@@ -60,6 +60,12 @@ _EMPTY_LEDGER_WARNING = (
     "again before the Server starts."
 )
 
+_EMPTY_LEDGER_ACCEPTED = (
+    "The reconciliation ledger is empty, and this database records that this was accepted for good with "
+    "--accept-incomplete-ledger. So this is expected. Do not restore the backup again: that would undo the "
+    "acceptance."
+)
+
 
 def create_app(
     db_path: str | Path,
@@ -192,6 +198,8 @@ def _compose(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if collaboration.ledger_recorded is not None:  # said here, because uvicorn has set up its log now
+            logging.getLogger("uvicorn.error").info(collaboration.ledger_recorded)
         collaboration.start_liveness()
         try:
             collaboration.hold_database_open()
@@ -514,7 +522,8 @@ def main() -> None:
                     applied_here = summary["incomplete_ledger"]["applied_here"]
                     print(_APPLIED_HERE if applied_here else _ALL_ENDED, file=sys.stderr)
                 elif not summary["ledger_entries_applied"]:
-                    print(_EMPTY_LEDGER_WARNING, file=sys.stderr)
+                    accepted = summary.get("empty_ledger_accepted")
+                    print(_EMPTY_LEDGER_ACCEPTED if accepted else _EMPTY_LEDGER_WARNING, file=sys.stderr)
         except (ValueError, CollaborationError, PrivatePathError) as exc:
             parser.error(str(exc))
         return

@@ -220,6 +220,8 @@ class ReconciliationLedger:
                 raise ValueError
         except (TypeError, ValueError, OverflowError, RecursionError):
             raise ReconciliationLedgerError("Invalid reconciliation payload") from None
+        if not self._path.exists():
+            require_whole(self._path, check, exists=False)  # refused before an empty file is created
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with _locked(self._path, append=True) as fd:
             # Verify the entire prefix under the lock without retaining its payloads.
