@@ -12615,6 +12615,13 @@ class Collaboration:
                         if entry.seq in undone_removals or held["membership_id"] in revoked_memberships:
                             continue
                         members_to_check.append({"room_id": rid, "member_id": mid})
+                    state = _room_leader(connection, rid)
+                    if state is not None and state["leader_member_id"] == mid:
+                        # The membership is still there, as on the live departure of a
+                        # leader: the room never goes on naming somebody who is not a member.
+                        self._departing_room_leader(
+                            connection, state, notified_reconcile, reason="left", actor=mid
+                        )
                     cur = connection.execute(
                         "DELETE FROM room_members WHERE room_id = ? AND member_id = ?",
                         (rid, mid),
@@ -12720,6 +12727,16 @@ class Collaboration:
                             """,
                             (oid, *family),
                         ).fetchall():
+                            state = _room_leader(connection, stale["room_id"])
+                            if state is not None and state["leader_member_id"] == stale["member_id"]:
+                                # The membership is still there, as on the live departure
+                                # of a leader: the room never goes on naming somebody who
+                                # is not a member. The account left the trusted pool above,
+                                # so nobody that this revoke removes can succeed.
+                                self._departing_room_leader(
+                                    connection, state, notified_reconcile,
+                                    reason="left", actor=stale["member_id"],
+                                )
                             connection.execute(
                                 "DELETE FROM room_members WHERE room_id = ? AND member_id = ?",
                                 (stale["room_id"], stale["member_id"]),

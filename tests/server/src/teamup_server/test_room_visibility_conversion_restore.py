@@ -555,7 +555,11 @@ def test_a_room_that_was_closed_after_the_conversion_needs_no_check(live: Deploy
 
 @pytest.mark.parametrize("named", ["alice", "dave"])
 def test_the_operator_steps_hand_a_restored_room_over(live: Deployment, named: str) -> None:
-    """Exactly the steps of server-backup.md, in their order. alice led the room, dave did not."""
+    """Exactly the steps of server-backup.md, in their order.
+
+    alice led the room at the snapshot and dave did not, but the restore replayed the
+    removal of alice's membership, so neither of them leads the restored room (#836).
+    """
     root = live.room("private")
     agent = live.lead
     if named == "dave":
@@ -572,8 +576,11 @@ def test_the_operator_steps_hand_a_restored_room_over(live: Deployment, named: s
     account, bobby = live.sessions[named], live.sessions["bobby"]
     svc.join_room(agent["token"], root)
     ready(agent["token"])
-    if named == "dave":
-        svc.recover_room_leadership(account, root, agent["member_id"])
+    # The second step of the guide: an agent that does not lead the room recovers it.
+    assert rows(database, "SELECT leader_member_id FROM room_leadership WHERE room_id = ?", root) != [
+        (agent["member_id"],)
+    ]
+    svc.recover_room_leadership(account, root, agent["member_id"])
     svc.update_trusted_pool_directly(account, root, revision(), [live.owners["bobby"]], [])
     token = token_urlsafe(32)
     bob = svc.enroll(bobby, harness_instance_id="new", session_key="new", member_token=token, name="B", description="b")

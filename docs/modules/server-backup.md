@@ -526,6 +526,8 @@ A `membership_revoked` entry ends the one membership that its `membership_id` na
 | another membership that has an entry of its own | Lets that entry decide. |
 | another membership, without such proof | Ends it and reports the member. The removal may be newer than the backup. |
 
+When a replay ends the membership of a room's leader, the restore passes leadership on as the live departure does — the deputy first, then the [ranking](leadership.md#ranking), and with no eligible successor the room names nobody — so a restored room never names somebody who is not one of its members, and joining again does not by itself make the removed member the leader.
+
 An entry is proven older only by a value that the ledger and the snapshot both wrote for one and the same act:
 
 - **The removal itself.** The room log's `member_left` entry has the same `membership_id`, and its `at` equals the entry's `revoked_at` exactly. A removal reads the clock once and writes that value to both.

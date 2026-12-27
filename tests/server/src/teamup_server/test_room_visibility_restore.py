@@ -373,6 +373,24 @@ def _membership(db_path: Path, room_id: str, member: dict[str, str]) -> str:
     return membership_id
 
 
+def _roles(db_path: Path, room_id: str) -> tuple:
+    """What one room's leadership row says: who leads, who led before it, the deputy and
+    its source, the emergency deputy, the recorded acting leader and the epoch."""
+    return _query(
+        db_path,
+        """
+        SELECT leader_member_id, previous_member_id, deputy_member_id, deputy_source,
+            emergency_member_id, acting_member_id, leadership_epoch
+        FROM room_leadership WHERE room_id = ?
+        """,
+        room_id,
+    )[0]
+
+
+def _members(db_path: Path, room_id: str) -> set[str]:
+    return {row[0] for row in _query(db_path, "SELECT member_id FROM room_members WHERE room_id = ?", room_id)}
+
+
 def _fenced(db_path: Path) -> set[str]:
     return {
         row[0] for row in _query(
@@ -896,3 +914,41 @@ def test_a_replayed_revoke_deletes_the_accounts_closed_room_notices(tmp_path: Pa
     restored = Collaboration(restored_db, {}, reconciliation_ledger_path=world.ledger)
     restored.grant_room_visibility(world.lead["token"], room_id, "bobby")
     assert _query(restored_db, holders, *both) == [(carol["member_id"],)]
+
+
+def test_a_replayed_revoke_does_not_leave_a_removed_leader_named(tmp_path: Path) -> None:
+    """The revoke ends the membership of the account's members, its leader included."""
+    world = _Deployment(tmp_path)
+    room_id = world.hidden_room("bobby")
+    bob = world.enroll("bobby", "Bob")
+    world.svc.join_room(bob["token"], room_id)
+    world.ack(bob, room_id)
+    pool = world.svc.room_trusted_pool(world.lead["token"], room_id)
+    world.svc.update_trusted_pool_directly(
+        world.sessions["alice"], room_id, pool["policy_revision"], [world.owners["bobby"]], []
+    )
+    world.svc.record_leadership_heartbeat(bob["token"])
+    world.svc.record_leadership_heartbeat(world.lead["token"])
+    epoch = world.svc.room_leadership_candidates(world.lead["token"], room_id)["leadership_epoch"]
+    world.svc.handoff_room_leadership(
+        world.lead["token"], room_id, epoch, "choose",
+        member_id=bob["member_id"], membership_id=_membership(world.live_db, room_id, bob),
+    )
+    assert _roles(world.live_db, room_id)[0] == bob["member_id"]
+    backup = world.backup()
+    # On a live Server the revoke is refused while the account has members, so the ledger
+    # holds the revoke alone: it has to end the leader's membership by itself.
+    alone = _ledger_with_one_entry(world, "visible_to_revoked", room_id, "bobby")
+
+    # The live removal of the same leader, to compare the two states.
+    world.svc.leave_room(bob["token"], room_id)
+    live = _roles(world.live_db, room_id)
+    assert live[0] == world.lead["member_id"]
+
+    restored, restored_db = world.restore(backup)
+    summary = restored.reconcile_restored_database(ledger_path=alone, require_ledger=True)
+
+    assert summary["applied_visibility_revocations"] == 1
+    assert bob["member_id"] not in _members(restored_db, room_id)
+    assert _roles(restored_db, room_id)[0] in _members(restored_db, room_id) | {None}
+    assert _roles(restored_db, room_id) == live
