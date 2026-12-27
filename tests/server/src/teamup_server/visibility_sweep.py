@@ -59,6 +59,8 @@ OTHER_ROUTES = {
         "POST /v1/account/members/{member_id}/bind", "POST /v1/account/members/{member_id}/release",
         "POST /v1/account/private-retention-approvals", "POST /v1/auth/console-session",
         "POST /v1/auth/login", "POST /v1/auth/password", "POST /v1/auth/session/renew",
+        "GET /v1/server-identity", "POST /v1/auth/transport-ticket",
+        "POST /v1/auth/transport-ticket/redeem",
         "POST /v1/dms", "POST /v1/dms/{dm_id}/messages", "POST /v1/members",
         "POST /v1/members/me/release", "POST /v1/members/me/retire", "POST /v1/members/me/wake",
         "POST /v1/members/{member_id}/bind", "POST /v1/members/{member_id}/retire",

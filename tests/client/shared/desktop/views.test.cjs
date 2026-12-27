@@ -132,3 +132,24 @@ test("an interrupted page load is no error, any other failure is", async () => {
   assert.equal(await loadPage(window("ERR_ABORTED"), "x"), false);
   await assert.rejects(loadPage(window("ERR_FAILED"), "x"));
 });
+
+test("renewing the shown profile keeps its origin and nothing else (#577)", async () => {
+  const run = fixture();
+  run.views.show(base);
+  const before = run.views.shown;
+  void before.endpoints.get().catch(() => {});
+  run.views.renew();
+  const {shown} = run.views;
+  assert.notEqual(shown, before);
+  assert.equal(shown.url, before.url);
+  assert.deepEqual(run.loads, [shown.url]);
+  // The menu and the Admin window of the former view go.
+  assert.deepEqual(run.events, ["enter " + base, "leave " + base, "enter " + base]);
+  // An answer for the former view changes nothing, and the new one asks again.
+  const notices = run.notices.length;
+  run.launches[0].reject(Object.assign(new Error(), {reason: "home_unknown"}));
+  await tick();
+  assert.equal(run.notices.length, notices);
+  void shown.endpoints.get().catch(() => {});
+  assert.equal(run.launches.length, 2);
+});
