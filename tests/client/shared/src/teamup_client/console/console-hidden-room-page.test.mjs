@@ -575,3 +575,54 @@ test("a room that is hidden while its settings are open shows its list instead o
   assert.match(c.get("visible-to-status").textContent, /^This room is now hidden/);
   assert.match(c.get("visible-to-list").textContent, /dana/);
 });
+
+for (const who of ["this person", "somebody else"]) {
+  test("a hidden room that is opened by " + who + " shows the switch, and can be hidden again without a reload", async (t) => {
+    const c = await openConsole(t);
+    Object.assign(c.server.workspace.sessions[0], {room_hiding: true, room_unhiding: true});
+    const root = c.server.workspace.rooms[0];
+    root.history_policy = "retained";
+    const policy = (revision) => {
+      c.server.planned["/api/room-trusted-pool"] = Promise.resolve(
+        {state: "ready", policy_revision: revision, visibility: "private", can_manage_pool: true, accounts: [], proposals: []});
+    };
+    policy(7);
+    c.server.planned["/api/room-visible-to/disable"] = Promise.resolve({state: "ready"});
+    c.server.planned["/api/room-visible-to/enable"] = Promise.resolve({state: "ready"});
+    await c.update();
+    // It is hidden from this page first, so the page's own memory of that is in play.
+    delete root.visible_to_enabled;
+    await c.update();
+    await c.open(HIDDEN, "visibility");
+    await c.get("hide-room-ask").fire("click");
+    root.visible_to_enabled = true;
+    await c.get("hide-room-yes").fire("click");
+    assert.equal(c.get("settings-pane-visible-to").hidden, false);
+    assert.equal(c.get("unhide-room-section").hidden, false);
+    await c.get("unhide-room-ask").fire("click");
+    assert.equal(document.activeElement, c.get("unhide-room-no"));
+    assert.match(c.get("unhide-room-history").textContent, /all earlier messages/);
+    c.server.writes.length = 0;
+    delete root.visible_to_enabled;
+    policy(8);
+    if (who === "this person") {
+      await c.get("unhide-room-yes").fire("click");
+      assert.deepEqual(c.server.writes, [["/api/room-visible-to/disable", {room: HIDDEN}, {policy_revision: 7}]]);
+    } else await c.update();
+    await settle();
+    assert.deepEqual(["visibility", "visible-to"].map((pane) => c.get("settings-pane-" + pane).hidden), [false, true]);
+    assert.match(c.get("hide-room-status").textContent, /^This room is no longer hidden/);
+    assert.equal(c.get("unhide-room-status").textContent, "");
+    assert.equal(document.activeElement, c.get("room-settings-close"));
+    assert.equal(c.get("visible-to-list").textContent, "");
+    assert.equal(c.get("hide-room-section").hidden, false);
+    await c.get("hide-room-ask").fire("click");
+    await c.get("hide-room-yes").fire("click");
+    assert.deepEqual(c.server.writes.at(-1), ["/api/room-visible-to/enable", {room: HIDDEN}, {policy_revision: 8}]);
+  });
+}
+
+test("no page text says that hiding cannot be undone", async () => {
+  const html = await readFile(join(consoleDir, "index.html"), "utf8");
+  assert.doesNotMatch(html, /cannot be undone|never be (shown|made visible) to everyone/);
+});

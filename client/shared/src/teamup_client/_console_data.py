@@ -353,6 +353,8 @@ class SessionLifecycle(Protocol):
     async def console_change_visible_to(self, room_id: str, username: str, *, revoke: bool) -> dict: ...
     async def console_hide_room(self, room_id: str, policy_revision: int) -> dict: ...
 
+    async def console_unhide_room(self, room_id: str, policy_revision: int) -> dict: ...
+
     async def console_maintenance_notice(self) -> dict: ...
 
     async def console_access(self, *, private: bool = False) -> dict: ...
@@ -862,6 +864,7 @@ class ConsoleReader:
             self._hidden_rooms_answer = (key, {
                 **({"hidden_rooms": True} if _hidden_rooms.offered(answer) else {}),
                 **({"room_hiding": True} if _hidden_rooms.hiding_offered(answer) else {}),
+                **({"room_unhiding": True} if _hidden_rooms.unhiding_offered(answer) else {}),
             })
         return self._hidden_rooms_answer[1]
 
@@ -1667,6 +1670,11 @@ class ConsoleReader:
     async def hide_room(self, room_id: str, policy_revision: int) -> dict:
         return await self._hidden_room_write(
             lambda lifecycle: lifecycle.console_hide_room(room_id, policy_revision)
+        )
+
+    async def unhide_room(self, room_id: str, policy_revision: int) -> dict:
+        return await self._hidden_room_write(
+            lambda lifecycle: lifecycle.console_unhide_room(room_id, policy_revision)
         )
 
     async def confirm_trusted_pool(

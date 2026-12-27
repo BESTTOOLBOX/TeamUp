@@ -139,7 +139,7 @@ def test_the_hint_survives_malformed_arguments():
     assert main.hidden_room_support_hint("teamup_room_visible_to", {}, "not_found", BARE) == ""
 
 
-def test_the_descriptions_say_what_a_hidden_room_is_and_what_cannot_be_undone(monkeypatch):
+def test_the_descriptions_say_what_a_hidden_room_is_and_what_only_a_human_can_undo(monkeypatch):
     _, session = _session(monkeypatch, {"value": {}})
 
     async def exercise():
@@ -152,7 +152,7 @@ def test_the_descriptions_say_what_a_hidden_room_is_and_what_cannot_be_undone(mo
     assert "visible_to" not in create.inputSchema["required"]
     assert visible_to["maxItems"] == 50
     for phrase in ("hidden room", "sign-in usernames", "Nobody else can tell it exists",
-                   "cannot be undone", "only by a trusted human"):
+                   "Only a trusted human can later open the room again", "or remove an account"):
         assert phrase in visible_to["description"], phrase
     assert "only when your human asks" in create.description
     assert "unsupported_capability and creates nothing" in create.description

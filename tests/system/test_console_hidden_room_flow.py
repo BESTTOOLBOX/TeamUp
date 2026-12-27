@@ -67,11 +67,17 @@ class Page:
         )
         return answer.status_code, answer.json()
 
-    def hide(self, room_id, revision):
+    def switch(self, action, room_id, revision):
         answer = self.console.post(
-            f"{LIST}/enable", headers=self.origin, params={"room": room_id}, json={"policy_revision": revision}
+            f"{LIST}/{action}", headers=self.origin, params={"room": room_id}, json={"policy_revision": revision}
         )
         return answer.status_code, answer.json()
+
+    def hide(self, room_id, revision):
+        return self.switch("enable", room_id, revision)
+
+    def unhide(self, room_id, revision):
+        return self.switch("disable", room_id, revision)
 
     def visible_to(self, room_id):
         return self.console.get(LIST, params={"session": self.session, "room": room_id}).json()
@@ -217,7 +223,55 @@ def test_a_person_hides_a_room_that_already_exists(ws, allowed):
                 lambda: page.room(room_id).get("visible_to_enabled") is True, timeout=8, what="the Workspace to show it"
             )
             assert page.visible_to(room_id)["visible_to"] == ["reader"]
-            assert page.hide(room_id, 2) == (409, {"state": "conflict"})  # once and for all
+            assert page.hide(room_id, 2) == (409, {"state": "conflict"})  # it is hidden already
+
+
+@pytest.mark.parametrize("hiding", [True, False], ids=["can-hide-again", "cannot-hide-again"])
+def test_a_person_opens_a_hidden_room_again(ws, hiding):
+    """Opening needs the ledger alone. The running Client then clears its own mark of the room."""
+    arguments = (*hidden_server_args(ws), *(("--allow-room-hiding",) if hiding else ()))
+    with room_sync_stack(ws, server_args=arguments) as stack:
+        room_id = stack.api.create_room(stack.reader, name="Hidden until now", visible_to=[])
+        other = stack.api.create_room(stack.writer, name="Not the reader's", visible_to=["reader"])
+        unseen = stack.api.create_room(stack.writer, name="Unseen", visible_to=[])
+
+        def found():
+            rooms = stack.api.call("GET", "/v1/room-directory", stack.writer.token)["rooms"]
+            return {room["room_id"]: room for room in rooms}.get(room_id)
+
+        assert found() is None
+        with loopback_console(stack) as console:
+            page = Page(console, console_session_id(console, stack.reader))
+            (session,) = [s for s in page.workspace()["sessions"] if s["id"] == page.session]
+            assert (session.get("room_hiding"), session["room_unhiding"]) == (True if hiding else None, True)
+            wait_for(lambda: room_id in marked(stack.first_reader, stack.reader), timeout=8, what="the mark")
+            assert page.unhide(room_id, 9) == (409, {"state": "conflict"})
+            assert page.unhide(other, 1) == (403, {"state": "forbidden"})  # listed, not trusted
+            assert page.unhide(unseen, 1) == (404, {"state": "not_found"})
+            assert found() is None
+            status, opened = page.unhide(room_id, 1)
+            assert (status, opened["state"], opened["visible_to_enabled"], opened["visibility"]) == (
+                200, "ready", False, "private")
+            assert found()["visibility"] == "private" and "visible_to_enabled" not in found()
+            wait_for(
+                lambda: "visible_to_enabled" not in page.room(room_id), timeout=8, what="the Workspace to show it"
+            )
+            assert page.unhide(room_id, opened["policy_revision"]) == (409, {"state": "conflict"})
+            # Hiding it again needs the operator's switch.
+            again = page.hide(room_id, opened["policy_revision"])
+            if hiding:
+                assert (again[0], again[1]["visible_to"]) == (200, ["reader"])
+                again = page.unhide(room_id, again[1]["policy_revision"])
+                assert again[1]["state"] == "ready"
+            else:
+                assert again == (409, {"state": "unsupported"})
+        client = stack.first_reader.start()  # a check runs as soon as its stream is open
+        try:
+            wait_for(
+                lambda: marked(stack.first_reader, stack.reader) == {other}, timeout=20, what="the mark to be cleared"
+            )
+        finally:
+            client.stop()
 
 
 def test_one_headless_client_keeps_the_directories_of_two_accounts_apart(ws):

@@ -24,7 +24,7 @@ LONG_NAME = "a-colleague-with-the-longest-username-that-a-server-will-accept"
 LONG_ROOM = "Launch plan for the ninth, with every step that the harbour team still has to take"[:80]
 NARROW = {"width": 390, "height": 800}
 OPEN, CREATE = "#open-hidden-room", "#hidden-room-create"
-SETTINGS, PANE = "#room-settings-btn", "#settings-pane-visible-to"
+SETTINGS, PANE, LIST = "#room-settings-btn", "#settings-pane-visible-to", "#visible-to-list"
 STATUS, USERNAME = "#visible-to-status", "#visible-to-username"
 
 
@@ -139,10 +139,10 @@ def test_a_hidden_room_is_managed_with_the_keyboard_and_in_a_narrow_window(ws):
                 expect(page.locator("#settings-open-visibility")).to_be_hidden()
                 tab_to(page, "#settings-open-visible-to")
                 page.keyboard.press("Enter")
-                rows = page.locator(f"{PANE} li")
+                rows = page.locator(f"{LIST} li")
                 expect(rows).to_have_count(2)
-                expect(page.locator(f"{PANE} li", has_text="reader")).to_contain_text("Created this room")
-                expect(page.locator(f"{PANE} li", has_text="reader").locator("button")).to_have_count(0)
+                expect(page.locator(f"{LIST} li", has_text="reader")).to_contain_text("Created this room")
+                expect(page.locator(f"{LIST} li", has_text="reader").locator("button")).to_have_count(0)
 
                 tab_to(page, USERNAME)
                 page.keyboard.type("nobody")
@@ -268,4 +268,33 @@ def test_a_hidden_room_is_managed_with_the_keyboard_and_in_a_narrow_window(ws):
                 expect(page.locator(STATUS)).to_contain_text("This room is now hidden.")
                 expect(rows).to_have_count(1)
                 expect(page.locator("#compact-room .room-hidden-label")).to_have_text("Hidden")
+                assert not found()
+
+                # The same person stops hiding it. Again the harmless answer comes first.
+                tab_to(page, "#unhide-room-ask")
+                page.keyboard.press("Enter")
+                expect(page.locator("#unhide-room-no")).to_be_focused()
+                expect(page.locator("#unhide-room-confirm")).to_contain_text(
+                    "New members read messages from when they join, and the current Board and all tasks"
+                )
+                expect(page.locator("#unhide-room-again")).to_contain_text("You can hide the room again")
+                assert overflow(page, "#room-settings-drawer", ".settings-drawer-body") == []
+                page.keyboard.press("Enter")
+                expect(page.locator("#unhide-room-ask")).to_be_focused()
+                assert not found()
+                page.keyboard.press("Enter")
+                tab_to(page, "#unhide-room-yes", back=True)
+                page.keyboard.press("Enter")
+                expect(page.locator("#settings-pane-visibility")).to_be_visible()
+                expect(page.locator("#hide-room-status")).to_contain_text("This room is no longer hidden.")
+                expect(page.locator("#compact-room .room-hidden-label")).to_have_count(0)
+                assert found()
+                # The page did not keep it as a hidden room: it can be hidden again without a reload.
+                expect(page.locator("#hide-room-ask")).to_be_visible()
+                tab_to(page, "#hide-room-ask")
+                page.keyboard.press("Enter")
+                expect(page.locator("#hide-room-again")).to_contain_text("You can stop hiding the room later.")
+                tab_to(page, "#hide-room-yes", back=True)
+                page.keyboard.press("Enter")
+                expect(page.locator(STATUS)).to_contain_text("This room is now hidden.")
                 assert not found()

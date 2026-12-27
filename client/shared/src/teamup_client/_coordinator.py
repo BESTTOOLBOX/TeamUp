@@ -100,7 +100,7 @@ class Coordinator:
         session = self.bindings.console_session(session_id)
         if session is None:
             raise ClientError("not_found", "Unknown or unapproved session")
-        self._notices.remember_hidden_rooms(session.scope, room_ids - self._notices.hidden_rooms(session.scope))
+        self._notices.remember_hidden_rooms(session.scope, room_ids)
 
     def console_remembers_hidden_room(self, room_id: str) -> bool:
         """Whether some check will forget this room, so that it may be saved for offline use."""
@@ -117,10 +117,17 @@ class Coordinator:
         return await self._hidden_room_post(path, {"username": username}, _hidden_rooms.offered)
 
     async def console_hide_room(self, room_id: str, policy_revision: int) -> dict:
-        """The signed-in human turns an existing room into a hidden one. It cannot be undone."""
+        """The signed-in human turns an existing room into a hidden one."""
         return await self._hidden_room_post(
             f"/account/rooms/{room_id}/visible-to/enable", {"policy_revision": policy_revision},
             _hidden_rooms.hiding_offered,
+        )
+
+    async def console_unhide_room(self, room_id: str, policy_revision: int) -> dict:
+        """The signed-in human turns a hidden room into an ordinary private one."""
+        return await self._hidden_room_post(
+            f"/account/rooms/{room_id}/visible-to/disable", {"policy_revision": policy_revision},
+            _hidden_rooms.unhiding_offered,
         )
 
     async def _hidden_room_post(self, path: str, body: dict, offers) -> dict:
@@ -572,7 +579,7 @@ class Coordinator:
             self._notices.remember_hidden_rooms(session.scope, _hidden_rooms.hidden_ids(result.get("rooms")))
 
     async def _watch_hidden_rooms(self, session, request, wake):
-        """Forget hidden rooms that this session's account can no longer see.
+        """Forget hidden rooms that this session's account can no longer see, and unmark opened ones.
 
         The Server does not tell a revoked account (room-visibility.md#callers).
         """
@@ -601,10 +608,13 @@ class Coordinator:
                 return False
             raise
         notices, scope = self._notices, session.scope
+        self._adopt_hidden_rooms(session)
+        before = notices.hidden_marks()  # A later mark is newer than what this check is told.
         rooms = (await get("/rooms", {}))["rooms"]
         joined = {room["room_id"].lower() for room in rooms}
-        notices.remember_hidden_rooms(scope, _hidden_rooms.hidden_ids(rooms))
-        self._adopt_hidden_rooms(session)
+        marked = _hidden_rooms.hidden_ids(rooms)
+        notices.remember_hidden_rooms(scope, marked)
+        self._unmark_opened_rooms(session, joined - marked, before)
         # Joined and not marked as hidden. Rooms elsewhere are looked up one at a time.
         notices.remember_looked_up_rooms(scope, joined & notices.unplaced_rooms(scope))
         hidden = notices.hidden_rooms(scope)
@@ -620,9 +630,22 @@ class Coordinator:
             elif room is not None and _hidden_rooms.hidden_ids([room]):
                 notices.remember_hidden_rooms(scope, {room_id})
             else:
+                if room is not None:
+                    self._unmark_opened_rooms(session, {room_id}, before)
                 # Ordinary, or gone and never known to be hidden: what is stored stays.
                 notices.remember_looked_up_rooms(scope, {room_id})
         return True
+
+    def _unmark_opened_rooms(self, session, room_ids, before):
+        """The Server named these rooms as ordinary ones, so nothing about them is deleted any more.
+
+        The marks of ended sessions go too, or the next check would take them over again.
+        """
+        self._notices.unmark_hidden_rooms(session.scope, room_ids, before)
+        for room_id, ended in self._ended_hidden_rooms(session.owner_id).items():
+            if room_id in room_ids:
+                for scope, _member_id in ended:
+                    self._notices.unmark_hidden_rooms(scope, {room_id}, before)
 
     def _forget_room(self, session, room_id):
         # The mark goes last: whatever fails before that is done again by the next check.
