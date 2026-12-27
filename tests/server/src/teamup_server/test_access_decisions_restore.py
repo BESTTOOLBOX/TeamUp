@@ -58,7 +58,9 @@ class World:
         other.recording = options.pop("recording", self.recording)
         other.options = self.options | options
         other.ledger, other.db = path / self.ledger.name, path / self.db.name
-        self.backup().replace(other.db)
+        # Made there, not moved: on Windows a moved file keeps the access rules of its old folder.
+        with closing(sqlite3.connect(self.db)) as mine, closing(sqlite3.connect(other.db)) as theirs:
+            mine.backup(theirs)
         other.member_token, other.owner, other.session = dict(self.member_token), dict(self.owner), dict(self.session)
         other.core = other.open()
         return other

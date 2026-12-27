@@ -77,9 +77,18 @@ function createViews({base, create, load, notice, now}) {
         report: () => { if (isShown()) notice.show(view.endpoints.reason); },
       }),
     };
-    const view = {...create(page), host, url: page.origin + "/"};
+    const view = {...create(page), config, host, url: page.origin + "/"};
     views.set(config, view);
     return view;
+  }
+
+  function activate(next) {
+    const previous = shown;
+    shown = next;
+    previous?.leave?.();
+    next.enter?.();
+    notice.show(next.endpoints.reason);
+    if (previous) load(next.url);
   }
 
   return {
@@ -94,13 +103,14 @@ function createViews({base, create, load, notice, now}) {
     },
     show(config) {
       const next = viewOf(config);
-      if (next === shown) return;
-      const previous = shown;
-      shown = next;
-      previous?.leave?.();
-      next.enter?.();
-      notice.show(next.endpoints.reason);
-      if (previous) load(next.url);
+      if (next !== shown) activate(next);
+    },
+    // Show the same profile as after a start of the app: nothing that the window
+    // knew about its Client, sign-in or connection remains (#577).
+    renew() {
+      const {config} = shown;
+      views.delete(config);
+      activate(viewOf(config));
     },
     async handle(request) {
       const target = new URL(request.url);

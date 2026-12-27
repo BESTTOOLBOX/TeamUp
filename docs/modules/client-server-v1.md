@@ -47,6 +47,23 @@ The Server Gateway provides `GET /v1/version`. It returns HTTP 200, `Cache-Contr
 
 The Client reads the version using its configured Server address and TLS settings. The endpoint exposes only the software build version. It requires no account or member credentials and reads no collaboration data. Older Servers may return 404. This endpoint is independent of login, enrollment, member authorization, and connection status.
 
+### Server identity and transport tickets ([#577](https://github.com/Jianyu010/TeamUp/issues/577))
+
+These routes let a Client [change how a Workspace reaches the same Server](client-console.md#changing-a-workspaces-connection-577) without sending a long-lived credential to an address it has not checked. The provider is the Server Gateway; the caller is the Client's connection change. No other caller may use a ticket as proof of anything else.
+
+| Method and path | Request | Success response |
+| --- | --- | --- |
+| `GET /v1/server-identity` | No body and no credential. | `{"server_id":"…"}`: 64 lowercase hexadecimal characters. |
+| `POST /v1/auth/transport-ticket` | No body. Bearer enrollment-purpose account token. | `{"ticket":"…","server_id":"…","owner_id":"…","expires_in":120}`. |
+| `POST /v1/auth/transport-ticket/redeem` | `{"ticket":"…"}`. No bearer. | `{"server_id":"…","owner_id":"…"}` of the Server that issued the ticket and the account it was issued to. |
+
+- **`server_id`** is derived from the identity Collaboration stores in its database, so it is stable across restarts, updates and restores. It is not a secret and grants nothing. It is a value the Server states: another Server can state it too, and a restored copy of the database has the same one. It finds an honest mistake, such as an address that leads to another team's Server. It is never proof on its own.
+- **A ticket is the proof.** It is 32 random bytes as unpadded base64url. The Server process that issued it keeps only its digest, in memory, with the account's `owner_id`, for 120 seconds. The first redemption uses it up. A redemption that succeeds therefore shows that the redeeming address leads to the same running Server process, which a restored copy, another Server and the same Server after a restart cannot show. A ticket gives no access to anything, and redeeming one changes nothing but the ticket.
+- **What it does not prove.** A relay that holds a certificate the Client trusts can pass a ticket on to the real Server. That risk is accepted: it is the same trust as in an HTTPS address that a person types at sign-in.
+- **Errors.** Issuing returns 401 `unauthorized` for a member token, a console token, an enrollment key and an expired or revoked account token, and 429 `rate_limited` while the account has five unexpired tickets. Redeeming returns 401 `unauthorized` alike for a ticket that is unknown, malformed, used or expired, and 422 `invalid_request` for any other body. After 30 failed redemptions in a minute a Server process answers further failures with 429 `rate_limited`; a valid ticket is always accepted, so nobody can block a change by guessing.
+- All answers, errors included, carry `Cache-Control: no-store`. Tickets are never logged.
+- **Older Servers** have none of the routes and answer 404 `not_found`. A Client then reports `migration_unsupported` and sends no credential and no ticket. No stored data changes, so a Server can be updated or rolled back freely.
+
 The [planned Server maintenance notice](server-maintenance-notices.md) uses the signed-in account credential independently of agent registration and room membership.
 
 ## Data shapes

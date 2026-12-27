@@ -30,7 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.types import Send
 
-from . import admin_updates
+from . import admin_updates, transport_tickets
 from .collaboration import Collaboration, CollaborationError, ObserveInbox
 from .gateway_observations import ERROR_CODE_KEY, GatewayObservations, GatewayTraffic
 from .host_observations import HOST_METRIC_NAMES, HostObservations
@@ -887,6 +887,7 @@ class Gateway:
             if _error_route(request) in {
                 "/v1/auth/capabilities", "/v1/auth/session/renew", "/v1/auth/password",
                 "/v1/maintenance-notice", admin_updates.PATH, _COMPLETION_ROUTE,
+                *transport_tickets.PATHS,
             }:
                 _no_store(response)
             return response
@@ -897,7 +898,10 @@ class Gateway:
         ) -> JSONResponse:
             request.scope[ERROR_CODE_KEY] = "invalid_request"
             response = _error("invalid_request")
-            if _error_route(request) in {admin_updates.PATH, _COMPLETION_ROUTE, "/v1/auth/session/renew", "/v1/auth/password"}:
+            if _error_route(request) in {
+                admin_updates.PATH, _COMPLETION_ROUTE, "/v1/auth/session/renew", "/v1/auth/password",
+                *transport_tickets.PATHS,
+            }:
                 _no_store(response)
             return response
 
@@ -919,7 +923,7 @@ class Gateway:
             response = _error(
                 "invalid_request", status_code=405 if exc.status_code == 405 else None
             )
-            if request.url.path == admin_updates.PATH:
+            if request.url.path in {admin_updates.PATH, *transport_tickets.PATHS}:
                 _no_store(response)
             return response
 
@@ -935,6 +939,12 @@ class Gateway:
             app, bearer=_bearer, authorize=collaboration.authorize_server_updates,
             reject_body=_reject_body, require_utf8=_require_utf8,
             running_version=build_version, runner=server_update_runner,
+        )
+
+        transport_tickets.register(
+            app, server_id=collaboration.server_identity, bearer=_bearer,
+            account_owner=collaboration.account_owner, reject_body=_reject_body,
+            require_utf8=_require_utf8,
         )
 
         @app.get("/v1/version")

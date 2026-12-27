@@ -30,7 +30,8 @@ FORMS = _server_settings.FORMS
 # Windows it can end only wsl.exe, not this process inside WSL. So the helper has
 # the same limit.
 SUMMARY_SECONDS = 10
-READ_ONLY = {"summary", "missing"}
+READ_ONLY = {"summary", "missing", "connection"}
+CHANGES = {"connection", "move", "return", "resume"}
 
 
 def validate(form: dict, values: dict) -> None:
@@ -51,7 +52,10 @@ def validate(form: dict, values: dict) -> None:
 async def handle(request: dict, ssh_program: Path) -> dict:
     op = request["op"]
     if op == "describe":
-        return {"providers": FORMS}
+        # Native Windows has no managed SSH and no desktop that offers a change (#577).
+        return {"providers": FORMS, **({"moves": True} if sys.platform != "win32" else {})}
+    if op in CHANGES:
+        return await _change_connection(op, request, ssh_program)
     if op == "summary":
         return {"destinations": [_summary(path) for path in request["configs"]]}
     if op == "missing":
@@ -88,6 +92,22 @@ async def handle(request: dict, ssh_program: Path) -> dict:
             raise ProviderError("profile_location_unusable") from None
         return {"state": "ready"}
     raise ProviderError("invalid_request")
+
+
+async def _change_connection(op, request, ssh_program) -> dict:
+    """Change a Workspace's connection in place (#577)."""
+    from . import _connection_move as change
+
+    path = _profile_path(request["config"])
+    if op == "connection":
+        return change.describe(path)
+    if op == "resume":
+        return await change.resume(path)
+    if op == "return":
+        return await change.restore(path, ssh_program)
+    values = request["values"]
+    validate(next(form for form in FORMS if form["id"] == "https"), values)
+    return await change.move(path, values, ssh_program)
 
 
 def _summary(config) -> dict | None:
@@ -212,6 +232,8 @@ def main():
                 signal.setitimer(signal.ITIMER_REAL, 0)
     except (TransportError, ProviderError) as exc:
         result = {"error": exc.code}
+        if getattr(exc, "stopped", False):
+            result["stopped"] = True
     except ProfilePathTooLong as exc:
         result = {"error": "profile_path_too_long", "socket": exc.socket, "over": exc.over}
     except (ConfigError, ValueError, KeyError, TypeError):
