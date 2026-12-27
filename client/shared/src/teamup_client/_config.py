@@ -4,13 +4,14 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 import ssl
 import stat
 import sys
 import unicodedata
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
@@ -27,6 +28,7 @@ from ._local import (
     require_socket_path,
 )
 from ._protocol import decode_json, is_secret, is_string, is_uuid
+from ._server_address import WorkspaceScope, frozen_at, rooms_profile, transport_address
 from .wake_driver import HARNESS_KINDS
 
 
@@ -93,6 +95,15 @@ class Install:
 
 
 @dataclass(frozen=True)
+class ExpectedServer:
+    """The Server and account that a connection change proved (#577)."""
+
+    server_id: str
+    owner_id: str
+    confirmed: bool
+
+
+@dataclass(frozen=True)
 class ClientConfig:
     server_url: str
     socket_path: Path
@@ -117,6 +128,10 @@ class ClientConfig:
     dsh_pin_migrated: bool = False
     # The resolved data directory of a personal Server (personal-server.md).
     personal_server: Path | None = None
+    workspace_scope: WorkspaceScope | None = None
+    expected_server: ExpectedServer | None = None
+    # The transport before a connection change. It has no login and no bindings.
+    previous: "ClientConfig | None" = None
 
     @property
     def remember_scope(self) -> str | None:
@@ -220,6 +235,13 @@ def server_origin(value):
     return f"{origin.scheme}://{authority}"
 
 
+# How a profile reaches its Server. A connection change replaces these and nothing else.
+TRANSPORT_FIELDS = ("server_url", "server_socket", "managed_ssh", "ca_file")
+# What a connection change adds (client-console.md, #577).
+CHANGE_FIELDS = ("workspace_scope", "expected_server", "previous_transport")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
 def _read_contents(path):
     try:
         with os.fdopen(private_file(path), "rb") as source:
@@ -257,12 +279,13 @@ def _read(path):
         "zcode_state",
         "secure_private",
         "installs",
+        *CHANGE_FIELDS,
     }
     if not isinstance(data, dict) or not required <= data.keys() <= required | optional:
         raise ConfigError("Invalid Client configuration fields")
     # A profile names a shared Server or a personal one, never both.
     if ("server_url" in data) == ("personal_server" in data) or "personal_server" in data and (
-        data.keys() & {"server_socket", "managed_ssh", "ca_file", "enrollment_key"}
+        data.keys() & {"server_socket", "managed_ssh", "ca_file", "enrollment_key", *CHANGE_FIELDS}
     ):
         raise ConfigError("Invalid Client configuration fields")
     return data, contents
@@ -284,6 +307,88 @@ def _personal_server(value):
         return _socket_path(value, "personal_server").resolve()
     except (OSError, RuntimeError):
         raise ConfigError("The personal_server directory could not be resolved") from None
+
+
+def _parse_scope(value):
+    if not (
+        isinstance(value, dict)
+        and value.keys() == {"address", "state", "rooms", "server", "spellings"}
+        and all(is_string(value[name], 4096) for name in ("address", "state", "rooms", "server"))
+        and isinstance(value["spellings"], list)
+        and len(value["spellings"]) <= 16
+        and all(is_string(item, 4096) for item in value["spellings"])
+    ):
+        raise ConfigError("Invalid workspace_scope")
+    return WorkspaceScope(**{**value, "spellings": tuple(value["spellings"])})
+
+
+def _parse_change(path, data):
+    """The parsed ``CHANGE_FIELDS`` of a profile, None for each that is absent."""
+    scope = _parse_scope(data["workspace_scope"]) if "workspace_scope" in data else None
+    if ("expected_server" in data) != ("previous_transport" in data):
+        raise ConfigError("expected_server and previous_transport belong together")
+    if "expected_server" not in data:
+        return scope, None, None
+    expected, former = data["expected_server"], data["previous_transport"]
+    if not (
+        isinstance(expected, dict)
+        and expected.keys() == {"server_id", "owner_id", "confirmed"}
+        and is_string(expected["server_id"]) and _DIGEST.fullmatch(expected["server_id"])
+        and is_string(expected["owner_id"], 256)
+        and type(expected["confirmed"]) is bool
+        and scope is not None
+    ):
+        raise ConfigError("Invalid expected_server")
+    if not (
+        isinstance(former, dict) and {"server_url"} <= former.keys() <= set(TRANSPORT_FIELDS)
+    ):
+        raise ConfigError("Invalid previous_transport")
+    kept = {name: data[name] for name in ("socket_path", "secure_private") if name in data}
+    previous = _parse(path, {**kept, **former, "bindings": []}, load_trust=False)
+    if previous.server_url.startswith("https://"):
+        raise ConfigError("Invalid previous_transport")
+    return scope, ExpectedServer(**expected), previous
+
+
+def changed_profile(data, config, origin, ca_file, server_id, owner_id):
+    """The profile ``data`` after a change to the proven HTTPS ``origin`` (#577)."""
+    origin = server_origin(origin)
+    scope = frozen_at(config, origin)
+    updated = {
+        name: value for name, value in data.items()
+        if name not in (*TRANSPORT_FIELDS, *CHANGE_FIELDS)
+    }
+    updated["server_url"] = origin
+    if ca_file:
+        updated["ca_file"] = ca_file
+    updated["workspace_scope"] = {**asdict(scope), "spellings": list(scope.spellings)}
+    updated["expected_server"] = {
+        "server_id": server_id, "owner_id": owner_id, "confirmed": False,
+    }
+    updated["previous_transport"] = {
+        name: data[name] for name in TRANSPORT_FIELDS if name in data
+    }
+    return updated
+
+
+def confirmed_profile(data):
+    return {**data, "expected_server": {**data["expected_server"], "confirmed": True}}
+
+
+def restored_profile(path, data, *, keep_token=True):
+    """The profile ``data`` with its former transport, readable by older Clients."""
+    updated = {
+        name: value for name, value in data.items()
+        if name not in (*TRANSPORT_FIELDS, *CHANGE_FIELDS)
+        and (keep_token or name != "account_token")
+    }
+    updated.update(data["previous_transport"])
+    config, scope = _parse(path, updated, load_trust=False), data["workspace_scope"]
+    own = transport_address(config)
+    if (own.key, rooms_profile(config)) != (scope["state"], scope["rooms"]):
+        # Another setting, such as secure_private, was edited and gives other keys.
+        updated["workspace_scope"] = {**scope, "address": own.key}
+    return updated
 
 
 def _parse(path, data, *, load_trust=True):
@@ -444,6 +549,7 @@ def _parse(path, data, *, load_trust=True):
     secure_private = data.get("secure_private", True)
     if type(secure_private) is not bool:
         raise ConfigError("secure_private must be a boolean")
+    workspace_scope, expected_server, previous = _parse_change(path, data)
     return ClientConfig(
         server_url,
         socket_path,
@@ -467,6 +573,9 @@ def _parse(path, data, *, load_trust=True):
         dsh_state_pinned=dsh_state_pinned,
         dsh_pin_migrated=dsh_pin_migrated,
         personal_server=personal_server,
+        workspace_scope=workspace_scope,
+        expected_server=expected_server,
+        previous=previous,
     )
 
 

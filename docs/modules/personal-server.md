@@ -136,7 +136,7 @@ A web page cannot open a Unix socket. As a second line, the personal Server answ
 }
 ```
 
-`personal_server` is the absolute path of a data directory, and it is what makes a profile personal. It excludes `server_url`, `server_socket`, `managed_ssh`, `ca_file` and `enrollment_key`; a profile with both is refused. `account_token` holds the current session as for other profiles. A Client that predates the field refuses the profile.
+`personal_server` is the absolute path of a data directory, and it is what makes a profile personal. It excludes `server_url`, `server_socket`, `managed_ssh`, `ca_file`, `enrollment_key` and the three fields of a [connection change](client-console.md#changing-a-workspaces-connection-577), which a personal profile never offers; a profile with both is refused. `account_token` holds the current session as for other profiles. A Client that predates the field refuses the profile.
 
 **Address.** The address of a personal profile, which [keys the saved credentials of agents](mcp-client-v1.md), is `personal` with the resolved data directory. Two directories are two Servers, so no member token of one reaches the other. For HTTP the origin is always `http://localhost`, on the socket. It is no address and is never dialled over TCP. The profile has no `remember_scope`: **Remember me** and offline reading stay off, because the Server is on the same computer.
 

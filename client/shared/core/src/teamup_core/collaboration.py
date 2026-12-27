@@ -5333,6 +5333,15 @@ class Collaboration:
                 **({"owner_id": owner_id} if include_owner else {}),
             }
 
+    def server_identity(self) -> str:
+        """The public name of this ledger (#577). It states an identity and proves none."""
+        return sha256(b"teamup-server-identity-v1\0" + self._deployment_id.encode()).hexdigest()
+
+    def account_owner(self, token: str) -> str:
+        """The account of a live enrollment-purpose session, never of an enrollment key."""
+        with self._transaction() as connection:
+            return self._enrollment_owner(connection, token, allow_legacy=False)
+
     def console_capabilities(self, token: str) -> dict:
         with self._transaction() as connection:
             owner_id = self._console_operator(connection, token)

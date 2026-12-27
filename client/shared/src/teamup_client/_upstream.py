@@ -15,6 +15,7 @@ from ._failure import SERVER_UNAVAILABLE, exchange_step, transport_failure
 from ._local import LocalError, private_forward_socket, server_socket_refusal
 from ._personal import REFUSED, PersonalServer, PersonalServerError
 from ._protocol import decode_json, is_integer, is_secret, is_string
+from ._server_address import frozen_scope
 from .ipc import ClientError, refusal_reason
 
 
@@ -423,6 +424,58 @@ class _Transport(httpx.AsyncBaseTransport):
         await _to_the_end(self._pool.aclose())
 
 
+SERVER_IDENTITY_PATH = "/server-identity"
+# How long another Server's answer stands before the Client asks the address again.
+IDENTITY_REFUSAL_SECONDS = 30
+OTHER_SERVER = (
+    "This address now answers as another TeamUp Server than the one this Workspace was "
+    "moved to. No sign-in data was sent"
+)
+
+
+async def server_identity(request) -> str | None:
+    """What the Server at this address says it is, or None if it cannot say (#577)."""
+    try:
+        answer = await request("GET", SERVER_IDENTITY_PATH, member_auth=False)
+    except ClientError as error:
+        if error.code != "not_found":
+            raise
+        return None
+    identity = answer.get("server_id")
+    if not is_string(identity) or re.fullmatch(r"[0-9a-f]{64}", identity) is None:
+        raise unavailable(SERVER_UNAVAILABLE)
+    return identity
+
+
+class _IdentityCheck:
+    """Ask a changed connection which Server it leads to before anything secret (#577)."""
+
+    def __init__(self, config):
+        self.expected = config.expected_server.server_id
+        # A Server rolled back to a version that cannot say is trusted for its address,
+        # like any other profile's, and only where that address was proven.
+        self.accept_silence = (
+            config.expected_server.confirmed and frozen_scope(config) is not None
+        )
+        self.lock = asyncio.Lock()
+        self.passed = False
+        self.refused_until = 0.0
+
+    async def require(self, request):
+        if self.passed:
+            return
+        async with self.lock:
+            if self.passed:
+                return
+            if monotonic() >= self.refused_until:
+                found = await server_identity(request)
+                if found == self.expected or found is None and self.accept_silence:
+                    self.passed = True
+                    return
+                self.refused_until = monotonic() + IDENTITY_REFUSAL_SECONDS
+            raise unavailable(SERVER_UNAVAILABLE, refusal=OTHER_SERVER)
+
+
 @asynccontextmanager
 async def connect(config, *, transport_ready=None, personal=None):
     """``personal`` is the lease of a serving Client. Without it, the proof runs here."""
@@ -482,6 +535,7 @@ async def connect(config, *, transport_ready=None, personal=None):
         upstream = Upstream(
             request_clients, streams, server_socket=server_socket, transport_ready=transport_ready,
             refusal=refusal, personal=personal,
+            identity=_IdentityCheck(config) if getattr(config, "expected_server", None) else None,
         )
         # Last in, so it runs before the pools close.
         stack.push_async_callback(upstream.end_requests)
@@ -493,9 +547,11 @@ class _Ended(Exception):
 
 
 class Upstream:
-    def __init__(self, request_clients, streams, *, server_socket=None, transport_ready=None, refusal=None, personal=None):
+    def __init__(self, request_clients, streams, *, server_socket=None, transport_ready=None, refusal=None,
+                 identity=None, personal=None):
         self._personal = personal
         self._refusal = refusal
+        self._identity = identity
         self._request_clients = request_clients
         self._streams = streams
         self.server_socket = server_socket
@@ -534,6 +590,21 @@ class Upstream:
             if send:
                 raise not_sent(self._refusal)
             raise unavailable(refusal=self._refusal)
+
+    async def _require_server(self, *, send=False):
+        if self._identity is None:
+            return
+        try:
+            await self._identity.require(self.request)
+        except ClientError as error:
+            if send:
+                raise not_sent(OTHER_SERVER if error.message == OTHER_SERVER else None) from None
+            raise
+
+    def _connection_failed(self):
+        """The address may lead elsewhere when it answers again."""
+        if self._identity is not None:
+            self._identity.passed = False
 
     async def login_workspace(self, username: str, password: str, *, required: bool = False) -> tuple[str, str | None]:
         secret = token_urlsafe(32)
@@ -608,8 +679,12 @@ class Upstream:
                 writing = writing or event == _WRITING
 
             options["extensions"] = {"trace": trace}
+        # The two reads that carry nothing secret and find out what is there.
+        open_read = token is None and path in (SERVER_IDENTITY_PATH, "/version")
         for attempt in range(2):
             self._require_transport(send=send)
+            if not open_read:
+                await self._require_server(send=send)
             exchange_step.set("waiting")
             try:
                 response = await self._exchange(client.request(
@@ -623,6 +698,8 @@ class Upstream:
                     raise (outcome_unknown() if writing else not_sent()) from None
                 raise unavailable() from None
             except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError, httpx.ConnectError) as exc:
+                if isinstance(exc, httpx.ConnectError):
+                    self._connection_failed()
                 if send:
                     raise (not_sent() if isinstance(exc, httpx.ConnectError)
                            else outcome_unknown()) from None
@@ -631,6 +708,7 @@ class Upstream:
             except httpx.PoolTimeout:
                 raise (not_sent() if send else NoTurn()) from None
             except httpx.ConnectTimeout as exc:
+                self._connection_failed()
                 raise (not_sent() if send else unavailable(transport_failure(exc))) from None
             except httpx.HTTPError as exc:
                 raise (outcome_unknown() if send else unavailable(transport_failure(exc))) from None
@@ -660,6 +738,7 @@ class Upstream:
     @asynccontextmanager
     async def events(self, token):
         self._require_transport()
+        await self._require_server()
         try:
             # An open stream ends when its pool closes; only the opening needs ending.
             response = await self._exchange(self._streams.send(
@@ -686,5 +765,7 @@ class Upstream:
                 yield response.aiter_lines()
             finally:
                 await response.aclose()
-        except (httpx.HTTPError, _Ended):
+        except (httpx.HTTPError, _Ended) as exc:
+            if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                self._connection_failed()
             raise unavailable() from None

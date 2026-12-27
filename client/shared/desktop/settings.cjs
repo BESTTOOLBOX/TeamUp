@@ -10,8 +10,8 @@ const {isDeepStrictEqual} = require("node:util");
 // The page of a host that shows one profile only.
 const onlyPage = {origin: "teamup://console", shown: () => true};
 // What these operations do cannot change what a pending selection is about.
-const passive = new Set(["list", "alternatives"]);
-const openFailures = new Set(["socket_path_too_long", "home_unknown", "runtime_missing", "profile_missing"]);
+const passive = new Set(["list", "alternatives", "connection"]);
+const openFailures = new Set(["socket_path_too_long", "home_unknown", "runtime_missing", "profile_missing", "change_unconfirmed"]);
 const limit = 65536;
 
 const destinationReasons = new Set(["setup_required", "client_unavailable", "unauthorized", "unsupported", "invalid"]);
@@ -106,7 +106,9 @@ async function destinationBody(response) {
 
 // Operations share one queue, so a read that the page repeats on its own must
 // not hold up what a person clicks for as long as a connection test may take.
-const helperTimeouts = {summary: 10000, missing: 10000, other: 115000};
+// A change of connection ends by itself well before its limit (#577).
+const helperTimeouts = {summary: 10000, missing: 10000, connection: 10000, other: 115000,
+  move: 150000, return: 150000, resume: 150000};
 
 function runHelper(command, request, environment, timeouts = helperTimeouts) {
   return new Promise((resolve, reject) => {
@@ -133,8 +135,8 @@ function runHelper(command, request, environment, timeouts = helperTimeouts) {
 }
 
 // `views` moves the window to another profile in place (views.cjs, #575):
-// prepare(config), show(config) and ready(), which says whether the window can
-// move now. A host without it gives `restart` and opens the selection again.
+// prepare(config), show(config), renew() and ready(), which says whether the
+// window can move now. A host without it gives `restart` and opens the selection again.
 async function createSettings({base, directory, namespace = "", storage, invoke, actions, restart, views,
     reopen, noConnectionTypes = false}) {
   const key = createHash("sha256").update(JSON.stringify([base, namespace])).digest("hex").slice(0, 16);
@@ -163,7 +165,20 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
   // From the last check of a selection until its view is shown.
   let moving = false;
   let providers;
+  let moves = false;
   let pending = Promise.resolve();
+  // Changes of a connection (#577), each by the path of its profile, which stays
+  // the same. `settling`: the host starts no Client for the profile until this
+  // promise ends. `notices`: how a change ended that was still open.
+  const settling = new Map(), notices = new Map();
+  // The catalog marks a profile from before its change until the outcome is known.
+  const marked = config => Array.isArray(catalog.changing) && catalog.changing.includes(config);
+  function mark(config, open) {
+    const {changing, ...rest} = catalog;
+    const marks = (Array.isArray(changing) ? changing : []).filter(entry => entry !== config);
+    if (open) marks.push(config);
+    return marks.length ? {...rest, changing: marks} : rest;
+  }
 
   // Only native connections are supported. A saved record in any other mode,
   // such as a retired chat connection from an earlier build, is
@@ -226,6 +241,109 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     }
   }
 
+  async function describe() {
+    if (providers) return;
+    try {
+      const result = await invoke({op: "describe"});
+      if (Array.isArray(result.providers)) providers = result.providers;
+      moves = result.moves === true && Boolean(views) && !noConnectionTypes;
+    } catch { /* Settings actions stay available during runtime failures. */ }
+  }
+
+  // Finish or undo a change whose outcome is not known. Null: the helper could
+  // not tell, so the mark stays and the next opening of the profile asks again.
+  async function resume(config) {
+    try {
+      const result = await invoke({op: "resume", config});
+      return typeof result?.state === "string" ? result : null;
+    } catch { return null; }
+  }
+
+  // Show in the catalog what the profile is now, and take its mark away. The
+  // profile is final, whatever happens here: a catalog that cannot be written
+  // keeps the mark, and the next opening writes it. In the queue only.
+  async function settle(config, {provider, fields}) {
+    const next = mark(config, false);
+    const entry = next.profiles.find(p => p.config === config);
+    const changed = entry && typeof provider === "string" && fields && {...entry, provider, fields};
+    if (changed) next.profiles = next.profiles.map(p => p === entry ? changed : p);
+    try { await persist(next); } catch { return; }
+    if (changed && current.config === config) current = changed;
+  }
+
+  // The app or its helper ended during a change of this profile, or could not
+  // tell how it ended: settle it before the profile's Client starts. It is
+  // written in the settings queue. Resolves to whether the outcome is known.
+  function settleOpen({config}, starting = false) {
+    if (!marked(config)) return Promise.resolve(true);
+    if (!settling.has(config)) {
+      const asked = resume(config);
+      const write = async () => {
+        const result = await asked;
+        if (result) await settle(config, result);
+        if (!result) notices.set(config, "change_unconfirmed");
+        else if (result.state === "rolled_back") notices.set(config, "migration_rolled_back");
+        else notices.delete(config);
+        return Boolean(result);
+      };
+      // At a start Settings waits too. Later, the shown profile keeps its Settings.
+      const work = starting ? queue(write) : asked.then(() => queue(write));
+      settling.set(config, work);
+      work.catch(() => {}).then(() => settling.delete(config));
+    }
+    return settling.get(config);
+  }
+
+  async function connection() {
+    const result = await invoke({op: "connection", config: current.config});
+    if (result?.error) return {error: result.error};
+    return {
+      current: destinationView(result?.current), previous: destinationView(result?.previous),
+      change: ["move", "return"].includes(result?.change) ? result.change : null,
+    };
+  }
+
+  // Change how the shown profile reaches its Server (#577). The Client's
+  // configuration owner proves the Server and writes the profile. This only
+  // asks, keeps a mark while the answer is open, and starts the Client again.
+  async function change(op, values) {
+    // Not while the password sheet is open or the app prepares for an update.
+    if (!views.ready()) return {error: "switching"};
+    const {config} = current;
+    // An earlier change whose outcome is not known yet stays marked.
+    const before = marked(config);
+    let release;
+    settling.set(config, new Promise(resolve => { release = resolve; }));
+    let changed = false;
+    try {
+      await persist(mark(config, true));
+      let result;
+      try { result = await invoke({op, config, ...(values ? {values} : {})}); }
+      catch { result = {error: "unavailable", lost: true}; }
+      if (result?.state === "changed") await settle(config, result);
+      else if (result?.stopped || result?.lost) {
+        // The helper stopped the Client or gave no answer. What the profile is now
+        // decides what the person is told, not the error on the way there.
+        const now = await resume(config);
+        if (now) await settle(config, now);
+        if (!now) result = {error: "change_unconfirmed"};
+        else if (now.state === "rolled_back") result = {error: "migration_rolled_back"};
+        else if ((now.provider === "https") === (op === "move")) result = {state: "changed"};
+        else if (result.error === "unavailable") result = {error: "change_failed"};
+      } else if (!before) await persist(mark(config, false));
+      changed = result?.state === "changed";
+      if (changed) notices.delete(config);
+      return changed ? {state: "switching"} : {error: typeof result?.error === "string" ? result.error : "unavailable"};
+    } finally {
+      settling.delete(config);
+      // The page, the sign-in and the menus of the former connection go.
+      if (changed) views.renew();
+      // Also without a window, because agents need the Client. Its page reports a failure.
+      views.prepare(config).catch(() => {});
+      release();
+    }
+  }
+
   function queue(work) {
     const operation = pending.then(work);
     pending = operation.catch(() => {});
@@ -239,7 +357,11 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     if (choice !== latest) return superseded;
     // Start no Client for a window that cannot move.
     if (!views.ready()) return {error: "switching", ...saved};
-    try { await views.prepare(profile.config); }
+    try {
+      if (!await settleOpen(profile)) throw Object.assign(new Error(), {code: "change_unconfirmed"});
+      if (choice !== latest) return superseded;
+      await views.prepare(profile.config);
+    }
     catch (error) {
       if (choice !== latest) return superseded;
       return {error: openFailures.has(error.code) ? error.code : "client_startup_failed", ...saved};
@@ -250,7 +372,8 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
       moving = true;
       try {
         await persist({...catalog, active: profile.id});
-        current = profile;
+        // Settling a change may have replaced the record.
+        current = find(profile.id) ?? profile;
         views.show(profile.config);
       } catch (error) { throw Object.assign(error, {saved}); }
       finally { moving = false; }
@@ -261,6 +384,8 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
   // Show a profile when there is no previous one to stay on.
   function reveal(profile) {
     current = profile;
+    // The launch waits for this.
+    settleOpen(profile).catch(() => {});
     views.prepare(profile.config).catch(() => {});  // Its page reports the failure.
     views.show(profile.config);
     return {state: "switching"};
@@ -270,17 +395,25 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     if (switching) return {error: "switching"};
     const {op, id} = input;
     if (op === "list") {
-      if (!providers) {
-        try {
-          const result = await invoke({op: "describe"});
-          if (Array.isArray(result.providers)) providers = result.providers;
-        } catch { /* Settings actions stay available during runtime failures. */ }
-      }
+      await describe();
       // Only offer connection types this build supports; an older helper that
       // still lists chat providers must not bring them back.
       const supported = (providers ?? []).filter(p => p.mode === "native");
       return {providers: supported, profiles: [original, ...catalog.profiles].map(publicProfile),
-        active: current.id, actions: Object.keys(actions), noConnectionTypes};
+        active: current.id, actions: Object.keys(actions), noConnectionTypes,
+        ...(moves ? {moves} : {}), ...(notices.has(current.config) ? {notice: notices.get(current.config)} : {})};
+    }
+    if (op === "connection" || op === "move" || op === "return") {
+      if (noConnectionTypes) return {error: "invalid_request"};
+      await describe();
+      if (!moves) return {error: "update_required"};
+      if (op === "connection") return connection();
+      if (op === "return") return change(op);
+      const {url, ca_file = "", ...more} = input.fields ?? {};
+      if (typeof url !== "string" || typeof ca_file !== "string" || Object.keys(more).length) {
+        return {error: "invalid_request"};
+      }
+      return change(op, {url, ca_file});
     }
     if (op === "alternatives") {
       // Saved connections other than the running one, for the SSH offer
@@ -291,18 +424,24 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
       const others = noConnectionTypes ? [] :
         [original, ...catalog.profiles].filter(p => p !== current && !unsupported(p) && typeof p.config === "string" &&
           (room -= Buffer.byteLength(JSON.stringify(p.config)) + 1) >= 0);
-      if (!others.length) return {alternatives: []};
+      // A profile that was changed from SSH can go back to it. It has a key of its
+      // own: it is not another connection, and `select` must not name it (#577).
+      await describe();
+      const here = moves ? await connection().catch(() => null) : null;
+      const name = here?.change === "return" && here.previous?.transport === "ssh" && profileDisplayName(current.name);
+      const previous = name ? {previous: {id: current.id, name}} : {};
+      if (!others.length) return {alternatives: [], ...previous};
       // A helper that cannot run rejects, which `handle` answers as an error.
       const result = await invoke({op: "summary", configs: others.map(p => p.config)});
       // How a helper that predates the operation refuses it.
-      if (result?.error === "invalid_configuration") return {alternatives: []};
+      if (result?.error === "invalid_configuration") return {alternatives: [], ...previous};
       const destinations = result?.destinations;
       if (!Array.isArray(destinations) || destinations.length !== others.length) return {error: "unavailable"};
       return {alternatives: others.flatMap(({id, name}, index) => {
         const transport = destinationView(destinations[index])?.transport;
         const shown = profileDisplayName(name);
         return transport && shown ? [{id, name: shown, transport}] : [];
-      })};
+      }), ...previous};
     }
     if (Object.hasOwn(actions, op)) return (await actions[op]()) ?? {state: "done"};
     let selected = find(id);
@@ -320,7 +459,7 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
       // it: the app already runs the original profile in its place. Removing
       // any other record leaves the running profile exactly as it is.
       const active = catalog.active === selected.id ? original.id : catalog.active;
-      await persist({...catalog, profiles: profiles.filter(p => p.id !== selected.id), active});
+      await persist({...mark(selected.config, false), profiles: profiles.filter(p => p.id !== selected.id), active});
       if (selected === current) {
         // The running profile is gone from the list: open the original one.
         if (views) return reveal(original);
@@ -436,7 +575,7 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     if (selected === current) return {state: "current"};
     if (unsupported(selected)) return {error: "unsupported_connection"};
     if (views) return {open: selected};
-    await persist({profiles, active: selected.id});
+    await persist({...catalog, profiles, active: selected.id});
     switching = true;
     setImmediate(restart);
     return {state: "switching"};
@@ -464,7 +603,12 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     } catch (error) { return respond({error:"unavailable", ...error?.saved},503); }
   }
 
+  // Its Client starts only after that, and Settings answers only after that.
+  settleOpen(current, true).catch(() => {});
+
   return {
+    // Hosts wait for this before they start the Client of a profile.
+    changeSettled: config => settling.get(config),
     get current() { return publicProfile(current); }, config: current.config, handle,
     // The window was closed or its page loaded again: the choice is no longer on screen.
     withdraw() { latest++; },

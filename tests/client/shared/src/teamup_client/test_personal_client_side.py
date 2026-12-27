@@ -11,11 +11,12 @@ from threading import Thread
 
 import httpx
 import pytest
-from teamup_client import _login, _personal
+from teamup_client import _connection_move, _login, _personal
 from teamup_client._bindings import server_address
 from teamup_client._config import ConfigError, read_config
 from teamup_client._personal import PersonalServer, PersonalServerError
 from teamup_client._upstream import connect
+from teamup_client.communication import ProviderError
 from teamup_client.ipc import ClientError
 
 from tests import _personal as server
@@ -84,10 +85,25 @@ def test_a_personal_profile_names_only_a_directory(socket_dir, data_dir):
 @pytest.mark.parametrize("fields", [
     {"server_url": "http://127.0.0.1:1"}, {"server_socket": "/tmp/s"}, {"ca_file": "ca.pem"},
     {"managed_ssh": {"host": "h", "remote_port": 1}}, {"enrollment_key": TOKEN},
+    {"workspace_scope": {}}, {"expected_server": {}, "previous_transport": {}},
 ])
 def test_a_personal_profile_refuses_fields_of_a_shared_one(socket_dir, data_dir, fields):
     with pytest.raises(ConfigError, match="Invalid Client configuration fields"):
         read_config(write_profile(socket_dir, personal_server=str(data_dir), **fields))
+
+
+@needs_personal_server
+def test_a_personal_profile_offers_no_connection_change(socket_dir, data_dir):
+    """Its Server has no HTTPS address that the Workspace could move to."""
+    path = write_profile(socket_dir, personal_server=str(data_dir), account_token=TOKEN)
+    before = path.read_bytes()
+    assert _connection_move.describe(path) == {
+        "current": {"transport": "personal"}, "previous": None, "change": None,
+    }
+    with pytest.raises(ProviderError) as refusal:
+        asyncio.run(_connection_move.move(path, {"url": "https://team.example.com"}, None))
+    assert refusal.value.code == "invalid_request"
+    assert path.read_bytes() == before
 
 
 def test_a_profile_without_a_server_is_refused(socket_dir):

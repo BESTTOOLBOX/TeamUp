@@ -69,6 +69,8 @@ Use a separate private, per-profile file alongside the existing Client state dat
 
 A completed command retains a compact receipt and drops its submitted text. On permanent loss of access, remove the affected projection and discard private command payloads for that scope, retaining enough information to show that the operation was blocked or its outcome is unknown. Credentials stay with the session owner. Presence stays an expiring in-memory observation. The room directory, global member directory, DMs, and retired archives keep their own authorized read paths. Room records reference member IDs. Display names, sender retirement labels, and time-derived task stall status refresh through the existing authorized member, history, and task reads. Room-specific roles and Board acknowledgments are part of the room projection.
 
+A [connection change](../modules/client-console.md#changing-a-workspaces-connection-577) rewrites no row in any Client store. Both databases key their rows by values derived from the transport, so the change freezes those keys in the profile (`workspace_scope`), and the Client configuration owner supplies the frozen keys for as long as the profile names the address they cover. Room scopes, durable commands, approvals and notices therefore stay in place, in both directions. The offline Workspace cache and the remembered sign-in are the exception: they stay tied to the transport and are not offered on another one.
+
 ### Server application database
 
 Collaboration keeps the existing canonical member, room, membership, Board, message, task, and inbox records. The new records below belong to that same owner.
