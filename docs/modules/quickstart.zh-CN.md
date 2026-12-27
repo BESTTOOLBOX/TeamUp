@@ -19,6 +19,22 @@ uv run --no-sync pytest -q tests/integration/test_loop.py
 
 协议验收会启动回环 Server、两个独立 Client 和两条真实 MCP stdio 会话，检查公告确认、消息、在线 @ 通知、离线补收和去重。实际协作可按[三智能体教程](../tutorials/agent-collaboration.zh-CN.md)试跑。测试用 SQLite 和凭证保存在系统临时目录。
 
+## 一个人在一台电脑上使用
+
+这种用法不需要自己部署 Server。在 TeamUp.app 或 Windows（WSL2）版 TeamUp 的 **Connect to TeamUp** 界面选择 **On this computer**，再点击 **Connect**。TeamUp 会为你启动一个私有 Server。不需要填写地址、账号或密码，其他电脑也无法访问它。
+
+在 checkout 中使用时，请写一份私有的 Client 配置，用数据目录代替 Server 地址，再用 `uv run --no-sync teamup-client serve --config /private/path/client.json --console` 启动 Client：
+
+```json
+{
+  "personal_server": "/Users/alex/.local/share/teamup/personal",
+  "socket_path": "/private/path/teamup.sock",
+  "bindings": []
+}
+```
+
+Client 会启动 Server、自动登录并输出控制台地址。Client 停止时 Server 也会停止。房间和历史保存在数据目录中，删除该目录就会删除它们。目前不支持 Windows 原生环境。需要与他人协作时，请按下文使用共享 Server。个人 Server 不能转换成共享 Server。详细说明见 [Personal Server](personal-server.md)（英文）。
+
 ## 启动 Server
 
 `TEAMUP_ENROLLMENT_KEYS` 来自管理员的私有运行配置，格式为 `{"开发者ID":"登记密钥"}`。每位开发者使用不同密钥。用 `uv run --no-sync python -c 'import secrets; print(secrets.token_urlsafe(32))'` 生成每个密钥。下面的命令默认只监听回环，可在本机试跑。

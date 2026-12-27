@@ -18,9 +18,9 @@ const clientRuntime = {
   version: "0.3.2.dev43",
   architecture: "arm64",
   coreVersion: build.version,
-  imports: { teamup_core: true, teamup_client: true, teamup_mcp: true, teamup_server: false },
-  ownCommands: ["teamup-client", "teamup-mcp"],
-  distributionNames: ["teamup-client", "teamup-mcp"],
+  serverVersion: build.version,
+  imports: { teamup_core: true, teamup_client: true, teamup_mcp: true, teamup_server: true },
+  ownCommands: ["teamup-client", "teamup-mcp", "teamup-server"],
 };
 
 test("artifact names carry the full version and target architecture", () => {
@@ -50,14 +50,15 @@ test("the packaged Client agrees with the desktop and includes the MCP command",
   );
 });
 
-test("the packaged runtime rejects Server modules, commands and distribution metadata", () => {
-  for (const contaminated of [
-    { imports: { ...clientRuntime.imports, teamup_server: true } },
-    { ownCommands: [...clientRuntime.ownCommands, "teamup-server"] },
-    { distributionNames: [...clientRuntime.distributionNames, "teamup-server"] },
+test("the packaged runtime needs the personal Server of the same build", () => {
+  for (const incomplete of [
+    { imports: { ...clientRuntime.imports, teamup_server: false } },
+    { ownCommands: ["teamup-client", "teamup-mcp"] },
+    { serverVersion: "0.3.1" },
+    { serverVersion: undefined },
   ]) {
     assert.throws(
-      () => validateRuntimeReport(build, { ...clientRuntime, ...contaminated }),
+      () => validateRuntimeReport(build, { ...clientRuntime, ...incomplete }),
       /Server/,
     );
   }
@@ -77,6 +78,7 @@ test("packaged commands invoke the neighboring interpreter after relocation", as
   for (const [command, module] of [
     ["teamup-client", "teamup_client.main"],
     ["teamup-mcp", "teamup_mcp.main"],
+    ["teamup-server", "teamup_server.main"],
   ]) {
     const { stdout } = await exec(join(relocated, "bin", command), ["one argument", "two"], {
       cwd: dir,

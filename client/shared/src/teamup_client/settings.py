@@ -25,7 +25,6 @@ from ._local import LocalError, endpoint_in_use
 from .communication import ProviderError
 from .ipc import _expand_home
 
-FORMS = _server_settings.FORMS
 # The desktop ends a helper that only looks at files after this long, but from
 # Windows it can end only wsl.exe, not this process inside WSL. So the helper has
 # the same limit.
@@ -51,13 +50,13 @@ def validate(form: dict, values: dict) -> None:
 async def handle(request: dict, ssh_program: Path) -> dict:
     op = request["op"]
     if op == "describe":
-        return {"providers": FORMS}
+        return {"providers": _server_settings.forms()}
     if op == "summary":
         return {"destinations": [_summary(path) for path in request["configs"]]}
     if op == "missing":
         return _missing(request["config"])
     kind = request["provider"]
-    form = next((row for row in FORMS if row["id"] == kind), None)
+    form = next((row for row in _server_settings.forms() if row["id"] == kind), None)
     if not form:
         raise ProviderError("invalid_provider")
     values = request["values"]

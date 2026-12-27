@@ -7,6 +7,7 @@ const reasons = new Map([
   [81, "socket_path_too_long"],
   [82, "home_unknown"],
   [83, "runtime_missing"],
+  [84, "personal_server_unavailable"],
 ]);
 const texts = {
   socket_path_too_long: "TeamUp could not start the local Client: the path of its local socket is too long for this system. " +
@@ -17,6 +18,9 @@ const texts = {
     "TEAMUP_DESKTOP_STATE_DIR to absolute paths (on Windows, paths inside WSL) and open TeamUp again.",
   runtime_missing: "TeamUp could not start the local Client: its runtime is missing or cannot be run. " +
     "Install the TeamUp Client again (on Windows, inside WSL), then try again.",
+  personal_server_unavailable: "TeamUp could not start its own Server on this computer. " +
+    "Choose Try again. If it keeps failing, check that the folder .local/share/teamup/personal in your home folder " +
+    "belongs to you and that nobody else can open it.",
 };
 // Away from the page's own scripts, like a preload script.
 const isolatedWorld = 858;

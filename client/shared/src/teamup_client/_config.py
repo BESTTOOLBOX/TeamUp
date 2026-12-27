@@ -569,11 +569,17 @@ def create_managed_profile(path, host, port):
         raise ConfigError("The selected TeamUp profile already exists") from None
 
 
-def create_connection_profile(path: Path, origin: str, ssh: dict | None = None, ca_file=None):
+def _destination(origin, personal):
+    return {"personal_server": str(personal)} if personal is not None else {"server_url": server_origin(origin)}
+
+
+def create_connection_profile(
+    path: Path, origin: str | None, ssh: dict | None = None, ca_file=None, *, personal: Path | None = None,
+):
     """Publish a separate native profile. Never migrate credentials across destinations."""
     require_connection_paths(path, ssh=ssh is not None)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    data: dict = {"server_url": server_origin(origin), "socket_path": str(path.parent / "client.sock"), "bindings": []}
+    data: dict = {**_destination(origin, personal), "socket_path": str(path.parent / "client.sock"), "bindings": []}
     if ssh:
         data.update(managed_ssh=ssh, server_socket=str(path.parent / "server.sock"))
     if ca_file:
@@ -582,7 +588,9 @@ def create_connection_profile(path: Path, origin: str, ssh: dict | None = None, 
     _write_config(path, data, create=True)
 
 
-def create_original_profile(path: Path, origin: str, ssh: dict | None = None, ca_file=None):
+def create_original_profile(
+    path: Path, origin: str | None, ssh: dict | None = None, ca_file=None, *, personal: Path | None = None,
+):
     """Publish the original profile on first run (#571). Never replace a file.
 
     Every transport keeps its sockets in a new private directory, as
@@ -590,7 +598,7 @@ def create_original_profile(path: Path, origin: str, ssh: dict | None = None, ca
     with other files and other users' read access.
     """
     directory = new_private_directory(path)
-    data: dict = {"server_url": server_origin(origin), "socket_path": str(directory / "client.sock"), "bindings": []}
+    data: dict = {**_destination(origin, personal), "socket_path": str(directory / "client.sock"), "bindings": []}
     if ssh:
         data.update(managed_ssh=ssh, server_socket=str(directory / "server.sock"))
     if ca_file:

@@ -19,6 +19,22 @@ If pytest collects no tests, check that you’re in the repository root and that
 
 The protocol acceptance test starts a loopback Server, two independent Clients, and two real MCP stdio sessions. It checks room Board acknowledgments, messaging, online @mention notifications, offline catch-up, and deduplication. To try a real collaboration workflow, follow the [three-agent tutorial](../tutorials/agent-collaboration.md). The test keeps its SQLite database and credentials in the system temporary directory.
 
+## Work alone on one computer
+
+You do not need to set up a Server for this. In TeamUp.app, or in TeamUp for Windows with WSL2, choose **On this computer** on the **Connect to TeamUp** screen and select **Connect**. TeamUp starts a private Server for you. There is no address, account or password to enter, and other computers cannot reach it.
+
+From a checkout, write a private Client configuration with a data directory in place of a Server address, and start the Client with `uv run --no-sync teamup-client serve --config /private/path/client.json --console`:
+
+```json
+{
+  "personal_server": "/Users/alex/.local/share/teamup/personal",
+  "socket_path": "/private/path/teamup.sock",
+  "bindings": []
+}
+```
+
+The Client starts the Server, signs you in and prints the Console address. The Server stops with the Client. Your rooms and history stay in the data directory; deleting that directory deletes them. Native Windows is not supported yet. To work with other people, use a shared Server as described below. A personal Server cannot be turned into a shared one. See [Personal Server](personal-server.md) for the details.
+
 ## Start the Server
 
 The administrator's private runtime configuration supplies `TEAMUP_ENROLLMENT_KEYS` as a JSON object that maps developer IDs to enrollment keys. Give each developer a different key. Generate each key with `uv run --no-sync python -c 'import secrets; print(secrets.token_urlsafe(32))'`. The command below listens on loopback by default for a local trial.

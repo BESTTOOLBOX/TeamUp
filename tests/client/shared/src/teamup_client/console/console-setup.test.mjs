@@ -184,6 +184,27 @@ test("the screen never asks for a password and sends nothing to sign-in", async 
   assert.equal(fx.node("setup-status").textContent, "Connected. Opening sign-in…");
 });
 
+test("a computer that can run its own Server offers it, without a field to fill in", async () => {
+  const personal = {id: "personal", mode: "native", label: "On this computer", help: "A private Server.", fields: []};
+  let answer = {error: "personal_server_unproven"};
+  const fx = screen(body => body.op === "list" ? list({providers: [...PROVIDERS, personal]}) : answer);
+  fx.setup.show();
+  await fx.settle();
+  assert.deepEqual(fx.choices().map(choice => choice.name), ["HTTPS", "SSH", "Local", "On this computer"]);
+  // It is a choice of the person, never the one that is preselected.
+  assert.deepEqual(fx.choices().map(choice => choice.radio.checked), [true, false, false, false]);
+  await fx.pick("personal");
+  assert.deepEqual(fx.fields(), []);
+  await fx.connect();
+  assert.match(fx.node("setup-status").textContent, /^Another program answered .* sent it nothing/);
+  assert.equal(fx.connected, 0);
+  answer = {state: "ready"};
+  await fx.connect();
+  assert.deepEqual(fx.requests.at(-1).body, {op: "save", id: "default", provider: "personal", fields: {}});
+  assert.equal(fx.connected, 1);
+  assert.equal(fx.node("setup-status").textContent, "Your Server is ready. Opening TeamUp…");
+});
+
 test("a failed check is reported in plain words and can be retried", async () => {
   let reachable = false;
   const fx = screen(body => body.op === "list" ? list()

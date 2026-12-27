@@ -23,6 +23,9 @@ const messages = {
   profile_unconfirmed: "TeamUp could not look at this connection's folder. Restore access to it or check its disk, then try again.",
   profile_in_use: "The profile is gone, but its TeamUp Client is still running in the background. Restart this computer, then remove the connection again.",
   update_required: "Update the TeamUp Client runtime, then try again.",
+  personal_server_unavailable: "TeamUp could not start its Server on this computer. Try again. If it keeps failing, restart this computer.",
+  personal_server_refused: "TeamUp cannot use the folder where it keeps its Server on this computer. The folder .local/share/teamup/personal in your home folder must belong to you and be open to nobody else, and its path must not be too long.",
+  personal_server_unproven: "Another program answered in place of TeamUp's Server on this computer, so TeamUp sent it nothing. Restart this computer, then try again.",
   switching: "TeamUp is already opening a connection.",
 };
 
@@ -54,6 +57,14 @@ async function request(op, body = {}) {
   }
   if (!response.ok || result.error) throw Object.assign(new Error(result.error || "unavailable"), {answer: result});
   return result;
+}
+
+// Whether the running connection is the personal Server. No answer counts as no.
+async function onPersonalServer() {
+  try {
+    const response = await fetch("/api/destination", {cache: "no-store"});
+    return (await response.json()).destination?.transport === "personal";
+  } catch { return false; }
 }
 
 // What a failed connection check most likely means for each connection type
@@ -140,7 +151,8 @@ function fieldInput(field, value, remembered, run) {
 const setupChoices = [
   ["https", "HTTPS", "An address from your team operator"],
   ["ssh", "SSH", "Through a host you reach with SSH"],
-  ["http", "Local", "A TeamUp Server on this computer"],
+  ["http", "Local", "A Server that already runs on this computer"],
+  ["personal", "On this computer", "TeamUp runs a private Server for you, no account needed"],
 ];
 
 export function startSetup({onConnected}) {
@@ -295,7 +307,7 @@ export function startSetup({onConnected}) {
     void run(async () => {
       const result = await request(op, {...target, provider: chosen.id, fields});
       if (op === "test") return showStatus("Connection verified. Choose Connect to continue.");
-      showStatus("Connected. Opening sign-in…");
+      showStatus(chosen.id === "personal" ? "Your Server is ready. Opening TeamUp…" : "Connected. Opening sign-in…");
       if (result.state === "ready") await readSetup();
     }, op === "test" ? "Testing connection…" : "Checking connection…", origin);
   }
@@ -332,7 +344,7 @@ export function startSettings() {
   const trigger = get("open-settings"), panel = get("app-settings"), status = get("profile-status");
   const controls = get("profile-inputs"), actions = get("profile-actions"), form = get("profile-form");
   const host = get("host-actions"), profiles = get("profile-list"), add = get("add-profile");
-  let data, selected, busy = false;
+  let data, selected, busy = false, personal = false;
 
   function showStatus(text, error = false) {
     status.textContent = text;
@@ -526,6 +538,8 @@ export function startSettings() {
     for (const [op, label] of Object.entries({
       password: "Change Password…", forget: "Forget Saved Credentials", update: "Prepare for Update",
     })) {
+      // A personal Server has no password, so there is none to change or forget (#574).
+      if (personal && op !== "update") continue;
       if (data.actions.includes(op)) host.append(button(label, () => run(async () => {
         if (op === "forget" && !window.confirm("Forget the saved credentials for this connection?")) return;
         const result = await request(op);
@@ -549,7 +563,7 @@ export function startSettings() {
   function openSettings(adding) {
     panel.showModal();
     void run(async () => {
-      data = await request("list");
+      [data, personal] = await Promise.all([request("list"), onPersonalServer()]);
       populate(adding);
     }, "Loading connections…");
   }

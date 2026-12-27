@@ -10,6 +10,7 @@ import httpx
 from ._config import create_connection_profile, create_original_profile, server_origin
 from ._connection import SSHProvider, SSHSettings
 from ._failure import transport_failure
+from ._personal import PersonalServer, PersonalServerError, server_command
 from .communication import ProviderError
 from .ipc import _expand_home
 
@@ -79,6 +80,20 @@ FORMS: list[dict] = [
         ],
     },
 ]
+PERSONAL_FORM: dict = {
+    "id": "personal",
+    "mode": "native",
+    "label": "On this computer",
+    "help": "TeamUp runs a private Server for you on this computer. It needs no account and no password, "
+            "and other computers cannot reach it.",
+    "fields": [],
+}
+PERSONAL_DIRECTORY = "~/.local/share/teamup/personal"
+
+
+def forms():
+    """The connection types that work here. A personal Server needs its command beside this Client."""
+    return [*FORMS, PERSONAL_FORM] if server_command() is not None else FORMS
 
 
 def _file(value):
@@ -130,7 +145,17 @@ async def _check_server(origin, tls):
 async def prepare(kind: str, fields: dict, ssh_program: Path, path: Path | None, *, original=False):
     ssh = None
     ca = None
-    if kind == "ssh":
+    origin = None
+    personal = None
+    if kind == "personal":
+        personal = _expand_home(PERSONAL_DIRECTORY)
+        if not personal.is_absolute():
+            raise ProviderError("personal_server_unavailable")
+        try:
+            await PersonalServer.check(personal)
+        except PersonalServerError as error:
+            raise ProviderError(error.code) from None
+    elif kind == "ssh":
         host = fields["host"]
         if fields.get("user"):
             host = fields["user"] + "@" + host
@@ -160,4 +185,5 @@ async def prepare(kind: str, fields: dict, ssh_program: Path, path: Path | None,
             ca = _file(fields["ca_file"])
         await _probe(origin, ca)
     if path is not None:
-        (create_original_profile if original else create_connection_profile)(path, origin, ssh, ca)
+        (create_original_profile if original else create_connection_profile)(
+            path, origin, ssh, ca, personal=personal)

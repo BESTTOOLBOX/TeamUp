@@ -88,13 +88,15 @@ class PersonalServer:
     """One personal Server as this Client may use it: only while it is the proven one.
 
     ``token`` is the profile's saved account token. ``adopt`` allows the Server
-    to replace it, which only the start of a serving Client does.
+    to replace it, which only the start of a serving Client does. With
+    ``open_session=False`` the Server proves itself and nothing else happens.
     """
 
-    def __init__(self, directory, token, *, adopt=False, log=None):
+    def __init__(self, directory, token, *, adopt=False, log=None, open_session=True):
         self._directory = Path(directory)
         self._socket = self._directory / "server.sock"
         self._log = log
+        self._open_session = open_session
         self._token = token
         self._adopt = adopt
         self._expires_at = 0
@@ -217,6 +219,8 @@ class PersonalServer:
                 )
             ):
                 raise PersonalServerError(UNPROVEN)
+            if not self._open_session:
+                return self._token, self._expires_at
             session = await post("session", {
                 "client_nonce": client_nonce, "server_nonce": server_nonce,
                 "client_proof": _proof(key, _CLIENT_LABEL, client_nonce, server_nonce),
@@ -241,16 +245,27 @@ class PersonalServer:
         with suppress(asyncio.CancelledError):
             await self._runner
 
+    async def _first_result(self, seconds):
+        with suppress(TimeoutError):
+            async with asyncio.timeout(seconds):
+                await self._settled.wait()
+
     async def signed_in(self, seconds=START_SECONDS):
         """The session token after the first proof, else the saved one.
 
         From here on the Client holds this token, so the Server may not change it.
         """
-        with suppress(TimeoutError):
-            async with asyncio.timeout(seconds):
-                await self._settled.wait()
+        await self._first_result(seconds)
         self._adopt = False
         return self._token
+
+    @classmethod
+    async def check(cls, directory):
+        """Start the Server, let it prove itself, and stop it again. Opens no session."""
+        async with cls(directory, None, open_session=False) as personal:
+            await personal._first_result(START_SECONDS)
+            if not personal.available():
+                raise PersonalServerError(personal.error or UNAVAILABLE)
 
     async def _supervise(self):
         delay = 0.5

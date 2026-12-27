@@ -190,23 +190,13 @@ Switching selects another profile, as in [Settings](client-console.md#settings-a
 
 The first-run screen offers **On this computer** beside HTTPS, SSH and Local. The provider form is `personal` and has no fields. Settings offers it for a new connection too. The form is listed only where the `teamup-server` command is installed beside the Client's Python and the system is supported, so a person never sees a choice that cannot work. **Local** keeps its meaning: an existing Server on a loopback address, with an account.
 
-**Test connection** and **Connect** both start the Server in the default data directory, run the proof and stop that Server again. The test is a real start, so it creates the data directory. Only **Connect** publishes the profile.
+**Test connection** and **Connect** both start the Server in the default data directory, let it prove itself and stop it again. They open no session. The test is a real start, so it creates the data directory. Only **Connect** publishes the profile.
 
 The Console's `/api/destination` answers `{"transport":"personal"}`. It carries no path.
 
 The desktop packages contain the Server of the same build. An update replaces both. **Prepare for Update** stops the Client, which stops its Server and waits for it, before the package is replaced. The next start opens the same data directory with the new Server, which updates the database schema as any Server does. As with any Server, an older version can refuse a newer schema.
 
 **Prepare for Update** stops the selected Client. After a switch to a shared profile, the Client of the personal one keeps running with its Server, both from the old build, until it stops. The lock keeps a second Server away from the database in the meantime. The proof does not depend on the build, so a new Client can use an older running Server.
-
-## Contracts that change with the next parts
-
-The parts that are not implemented yet change these documents first, in the pull request that brings the code:
-
-| Document | Change |
-| --- | --- |
-| [Client Console](client-console.md) | Launcher status 84, the first-run choice and the hidden account controls |
-| [macOS Client package](macos-client-package.md) | The Server in the bundle, and its update |
-| [Quickstart](quickstart.md), in both languages | The first run on one computer |
 
 ## Threats
 

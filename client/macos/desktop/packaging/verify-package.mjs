@@ -16,6 +16,7 @@ export function validatePayload(resources, app) {
   const requiredResources = [
     "app.asar", "launch.py", "ssh.py", "teamup-keychain", "runtime/build.json",
     "runtime/bin/python", "runtime/bin/teamup-client", "runtime/bin/teamup-mcp",
+    "runtime/bin/teamup-server",
     "runtime/skills/teamup-collaboration/SKILL.md",
   ];
   const requiredApp = ["/main.cjs", "/settings.cjs", "/startup.cjs", "/console/console-settings.mjs", "/package.json", "/console/index.html", "/password.html", "/password-preload.cjs"];
@@ -23,9 +24,9 @@ export function validatePayload(resources, app) {
     requiredApp.find((file) => !app.includes(file));
   if (missing) throw new Error(`The macOS archive is missing ${missing}.`);
   if ([...resources, ...app].some((name) =>
-    /(?:^|\/)(?:teamup-server|teamup_server|teamup-pilot|deploy|Caddyfile)(?:\/|$)/.test(name)
+    /(?:^|\/)(?:teamup-pilot|deploy|Caddyfile)(?:\/|$)/.test(name)
   )) {
-    throw new Error("The macOS archive contains TeamUp Server or provisioning files.");
+    throw new Error("The macOS archive contains Server provisioning files.");
   }
 }
 
