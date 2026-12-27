@@ -10173,14 +10173,15 @@ class Collaboration:
             (*family, *family),
         )}.intersection(*(entry.payload["owner_ids"] for entry in entries))
         pools: dict[str, set[str]] = {}
-        for family_room in family:
+        for family_room in sorted(family, key=lambda each: each != room_id):  # the root first
             before = set(self._trusted_owners(connection, family_room))
             chosen = set.intersection(*(
                 set(rooms.get(family_room, rooms[room_id])["trusted"]) for rooms in recorded
             ))
             # If the pool changed completely, it goes to whom the snapshot has inside. Without
-            # anybody of them the snapshot's own trust stays, so that somebody can act.
-            pools[family_room] = before & chosen or chosen & listed or before
+            # anybody of them a child goes to whom the root trusts. Only the root keeps the
+            # snapshot's own trust, so that somebody can act.
+            pools[family_room] = before & chosen or chosen & listed or pools.get(room_id, before)
         for family_room, trusted in pools.items():
             listed |= trusted
             connection.execute(

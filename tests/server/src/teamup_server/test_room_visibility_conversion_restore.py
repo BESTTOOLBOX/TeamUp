@@ -379,6 +379,40 @@ def test_a_complete_change_of_the_trusted_accounts_does_not_close_the_restored_r
     assert rows(database, closed) == [(0,)]
 
 
+def test_a_child_whose_trust_changed_completely_goes_to_the_trusted_accounts_of_the_root(
+    live: Deployment,
+) -> None:
+    """bobby led the child in the snapshot and was gone from the family when it was hidden."""
+    root = live.room("private")
+    bob, dave = live.enroll("bobby", "Bob"), live.enroll("dave", "Dave")
+    live.invite(root, bob)
+    live.join(bob, root)
+    child = live.svc.create_linked_room(
+        bob["token"], root, "Bob's room", "R", "P", "since_joining", "bobs", visibility="private"
+    )["room_id"]
+    live.ack(bob, child)
+    backup = live.backup()
+    live.svc.invite_to_room(bob["token"], child, dave["member_id"], "dave")
+    live.join(dave, child)
+
+    def pool(name: str, add: list[str], remove: list[str]) -> None:
+        live.svc.update_trusted_pool_directly(live.sessions[name], child, live.revision(child), add, remove)
+
+    pool("bobby", [live.owners["dave"]], [])
+    ((epoch,),) = rows(live.db, "SELECT leadership_epoch FROM room_leadership WHERE room_id = ?", child)
+    live.svc.appoint_room_deputy(bob["token"], child, epoch, dave["member_id"], live.membership(child, dave))
+    pool("dave", [], [live.owners["bobby"]])
+    for room_id in (child, root):
+        live.svc.leave_room(bob["token"], room_id)
+    assert live.convert(root) == ["alice", "dave"]
+
+    svc, database, _ = live.restore(backup)
+
+    assert names(database, "room_visible_to", root) == {"alice"}
+    assert names(database, "room_trusted_pool", child) == {"alice"}
+    absent(svc, bob, root, child)
+
+
 def test_a_replay_leaves_no_role_with_an_account_that_had_lost_it(live: Deployment) -> None:
     """carol was the trusted deputy at the snapshot, and is a plain member at the conversion."""
     root = live.room("private")
