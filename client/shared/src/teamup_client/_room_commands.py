@@ -546,14 +546,17 @@ class RoomCommands[ActiveBinding: Binding]:
     ) -> None:
         """Answer a caller whose binding is gone by what the Client knows of its command.
 
-        The result itself stays hidden. A command this session stored is known to the
-        Client, so the caller must not take it for one that never happened and send it
-        again. One the Client never saw, another agent's included, stays `not_found`, so
-        that nobody learns whether such a command exists.
+        The result itself stays hidden. Only a command of this session that the Client
+        stored with the Server's receipt is answered `command_result_unavailable`, so
+        that the caller does not take a committed command for one that never happened and
+        send it again. Every other ask stays `not_found`: a command the Client never saw,
+        another agent's included, one it stored without a receipt, one the Server rejected
+        and one whose result was already released, which the lookup never returns.
         """
         if self._binding_current(binding):
             return
-        if self._store.find_command(scope, kind, retry_key, intent) is not None:
+        command = self._store.find_command(scope, kind, retry_key, intent)
+        if command is not None and command.receipt is not None:
             raise _result_unavailable()
         raise ClientError("not_found", "Local session is unavailable")
 
