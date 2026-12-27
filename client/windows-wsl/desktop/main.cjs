@@ -1,7 +1,7 @@
 const { app, BrowserWindow, dialog, protocol, safeStorage, session } = require("electron");
 const { join } = require("node:path");
 const { performance } = require("node:perf_hooks");
-const { CONSOLE_URL, createConsoleHandler, parseLaunch } = require("./console-protocol.cjs");
+const { createConsoleHandler, parseLaunch } = require("./console-protocol.cjs");
 const { launchConsole, runtimePath } = require("./launcher-command.cjs");
 
 const assetDirectory = app.isPackaged
@@ -17,29 +17,20 @@ protocol.registerSchemesAsPrivileged([{
 
 const {createSettings, runHelper} = require(app.isPackaged ? "./settings.cjs" : "../../shared/desktop/settings.cjs");
 const {createStartupNotice, startupReason} = require(app.isPackaged ? "./startup.cjs" : "../../shared/desktop/startup.cjs");
+const {createViews, loadPage} = require(app.isPackaged ? "./views.cjs" : "../../shared/desktop/views.cjs");
 const startupNotice = createStartupNotice();
 const sshProvider = app.isPackaged ? join(process.resourcesPath, "ssh.py") : join(__dirname, "../../shared/desktop/ssh.py");
 const base = process.env.TEAMUP_DESKTOP_CONFIG || "~/.config/teamup/client.json";
 let settings;
-let endpointPromise;
-// A profile can be created outside this window while the setup screen is shown
-// (#831), so a setup answer, like a failed launch, only serves the requests that
-// belong to the same attempt.
-const attemptReuse = 1000;
-// The renderer waits 6.5 seconds. The answer of a launch this slow may have come
-// too late for it, and is kept beyond the renderer's 5 second poll.
-const slowLaunch = 6000;
-const lateAnswerReuse = 10000;
-let answerExpires = Infinity;
-let failedLaunch;
+let views;
 let mainWindow;
 let opening;
 let consoleSession;
 
-async function prepareConsole() {
+async function prepareConsole(config) {
   let stdout;
   try {
-    ({ stdout } = await launchConsole({ launcher, windowsLauncher, sshProvider, environment: {...process.env, TEAMUP_DESKTOP_CONFIG: settings.config} }));
+    ({ stdout } = await launchConsole({ launcher, windowsLauncher, sshProvider, environment: {...process.env, TEAMUP_DESKTOP_CONFIG: config} }));
   } catch (error) {
     const detail = error.code === 1
       ? error.stderr?.trim()
@@ -52,34 +43,8 @@ async function prepareConsole() {
   return parseLaunch(stdout);
 }
 
-function resetEndpoint(stale) {
-  if (endpointPromise === stale && stale !== failedLaunch) endpointPromise = null;
-}
-
-function getEndpoint() {
-  if (!endpointPromise || performance.now() >= answerExpires) {
-    const started = performance.now();
-    const pending = prepareConsole();
-    endpointPromise = pending;
-    answerExpires = Infinity;
-    pending.then(endpoint => {
-      if (endpointPromise !== pending) return;
-      startupNotice.show();
-      if (!endpoint.setupStatus) return;
-      const now = performance.now();
-      answerExpires = now + (now - started < slowLaunch ? attemptReuse : lateAnswerReuse);
-    }, error => {
-      if (endpointPromise !== pending) return;
-      startupNotice.show(error.reason);
-      failedLaunch = pending;
-      answerExpires = performance.now() + attemptReuse;
-    });
-  }
-  return endpointPromise;
-}
-
 async function openConsole() {
-  void getEndpoint().catch(() => null);
+  void views.shown.endpoints.get().catch(() => null);
   const consoleWindow = new BrowserWindow({
     title: "TeamUp",
     icon: join(assetDirectory, "jet-pair.png"),
@@ -99,12 +64,16 @@ async function openConsole() {
   startupNotice.attach(consoleWindow.webContents);
   consoleWindow.once("closed", () => {
     mainWindow = null;
-    endpointPromise = null;
+    settings.withdraw();
+    views.shown.endpoints.drop();
   });
   consoleWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+  consoleWindow.webContents.on("did-start-navigation", ({isMainFrame, isSameDocument}) => {
+    if (isMainFrame && !isSameDocument) settings.withdraw();
+  });
   consoleWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   consoleWindow.once("ready-to-show", () => consoleWindow.show());
-  await consoleWindow.loadURL(CONSOLE_URL);
+  await loadPage(consoleWindow, views.shown.url);
 }
 
 function showConsole() {
@@ -117,6 +86,17 @@ function showConsole() {
       dialog.showErrorBox("Could not open TeamUp", error.message);
       app.quit();
     }).finally(() => { opening = null; });
+  }
+}
+
+// Load the page of the view that is shown now (#575).
+async function loadView(url) {
+  const consoleWindow = mainWindow;
+  if (!consoleWindow) return;
+  try {
+    if (await loadPage(consoleWindow, url)) consoleWindow.webContents.navigationHistory?.clear();
+  } catch (error) {
+    if (consoleWindow === mainWindow) dialog.showErrorBox("Could not open TeamUp", error.message);
   }
 }
 
@@ -141,17 +121,31 @@ if (!app.requestSingleInstanceLock()) {
       invoke: async input => runHelper(await launchConsole({
         launcher, windowsLauncher, sshProvider, settingsCommand: true,
       }), input),
-      restart: () => { app.relaunch(); app.quit(); },
-      // The selected profile exists now, published by first run or found
+      // Another profile is shown in the same window (#575). These run after
+      // `views` exists: the bridge answers its page only.
+      views: {
+        prepare: config => views.prepare(config),
+        show: config => views.show(config),
+        ready: () => true,
+      },
+      // The original profile exists now, published by first run or found
       // there: ask the launcher again.
-      reopen: () => { endpointPromise = null; },
+      reopen: () => views.shown.endpoints.drop(),
     });
+    views = createViews({
+      base, load: loadView, notice: startupNotice, now: () => performance.now(),
+      create: page => {
+        const endpoints = page.endpoints(() => prepareConsole(page.config));
+        return {endpoints, handle: createConsoleHandler(assetDirectory, endpoints.get, endpoints.reset, settings, page)};
+      },
+    });
+    views.show(settings.config ?? base);
 
     if (process.platform === "win32") app.setAppUserModelId("org.teamup.desktop");
     consoleSession = session.fromPartition("teamup-console");
     consoleSession.setPermissionCheckHandler(() => false);
     consoleSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-    consoleSession.protocol.handle("teamup", createConsoleHandler(assetDirectory, getEndpoint, resetEndpoint, settings));
+    consoleSession.protocol.handle("teamup", request => views.handle(request));
     app.on("activate", showConsole);
     app.on("second-instance", showConsole);
     showConsole();
