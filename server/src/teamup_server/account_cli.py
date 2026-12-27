@@ -26,8 +26,14 @@ def parser() -> argparse.ArgumentParser:
     accounts.add_argument("--db", required=True, type=Path)
     accounts.add_argument(
         "--ledger", type=Path,
-        help="With 'disable': the file the Server runs with as --reconciliation-ledger, "
-        "so that a restore from an older backup keeps the account disabled",
+        help="The file the Server runs with as --reconciliation-ledger, so that a restore from an "
+        "older backup keeps the decision. For 'disable', and for 'reset-password' and the 'revoke-' "
+        "commands together with --record-access-decisions",
+    )
+    accounts.add_argument(
+        "--record-access-decisions", action="store_true",
+        help="With 'reset-password' and the 'revoke-' commands: record the decision in the ledger. "
+        "Use it if the Server runs with this option, or if the command asks for it",
     )
     commands = accounts.add_subparsers(dest="command", required=True)
     for name in (
@@ -49,13 +55,32 @@ def parser() -> argparse.ArgumentParser:
     return accounts
 
 
+def _ends_access(command: str) -> bool:
+    """Whether the Server records this command's decision with --record-access-decisions."""
+    return command == "reset-password" or command.startswith("revoke-")
+
+
 def check_ledger(args: argparse.Namespace) -> None:
-    """Refuse a --ledger that would not record this command, before the database is opened."""
+    """Refuse options that would not record this command, before the database is opened."""
+    if _ends_access(args.command):
+        if args.ledger is not None and not args.record_access_decisions:
+            raise ValueError(
+                "--ledger applies only to disable, unless --record-access-decisions is given too. "
+                f"Nothing was changed. Use both for {args.command} if the Server runs with "
+                "--record-access-decisions, or if the command without them asks for both. Otherwise "
+                "leave --ledger out; earlier releases refuse a ledger with such an entry."
+            )
+        if args.record_access_decisions and args.ledger is None:
+            raise ValueError("--record-access-decisions needs --ledger. Nothing was changed.")
+    elif args.record_access_decisions:
+        raise ValueError(
+            f"--record-access-decisions does not apply to {args.command}. Nothing was changed."
+        )
     if args.ledger is None:
         return
-    if args.command != "disable":
+    if args.command != "disable" and not _ends_access(args.command):
         raise ValueError(
-            f"--ledger applies only to disable. {args.command} is not recorded in the ledger."
+            f"--ledger does not apply to {args.command}, which is not recorded in the ledger."
         )
     try:
         found = args.ledger.is_file()
@@ -71,6 +96,15 @@ def check_ledger(args: argparse.Namespace) -> None:
         )
 
 
+def check_recording(args: argparse.Namespace, collaboration: Collaboration) -> None:
+    """Refuse to leave a decision out of a ledger that the database shows is kept for it."""
+    if (
+        _ends_access(args.command) and args.ledger is None
+        and collaboration.has_recorded_access_decisions()
+    ):
+        raise ValueError(_ACCESS_LEDGER_REQUIRED)
+
+
 _LEDGER_REQUIRED = (
     "This deployment uses a reconciliation ledger. Nothing was changed. Run the command again with "
     "--ledger and the path that the Server runs with as --reconciliation-ledger. Without it, a "
@@ -80,6 +114,16 @@ _NOT_RECORDED = (
     "Warning: this command wrote nothing to a reconciliation ledger. If the Server runs with "
     "--reconciliation-ledger, a restore from an older backup enables the account again. Run the "
     "command again with --ledger and that path to add the entry."
+)
+_ACCESS_LEDGER_REQUIRED = (
+    "This deployment records access decisions in its reconciliation ledger. Nothing was changed. "
+    "Run the command again with --record-access-decisions and --ledger and the path that the Server "
+    "runs with as --reconciliation-ledger. Without them, a restore from an older backup would undo it."
+)
+_ACCESS_NOT_RECORDED = (
+    "Warning: this command wrote nothing to a reconciliation ledger, so a restore from an older "
+    "backup undoes it. If the Server runs with --record-access-decisions, run the command again "
+    "with that option and --ledger to add the entry."
 )
 
 _PASSWORD_LENGTH = range(12, 129)
@@ -143,19 +187,23 @@ def run(args: argparse.Namespace, collaboration: Collaboration) -> None:
         else:
             if args.ledger is None and collaboration.has_used_ledger():
                 raise ValueError(_LEDGER_REQUIRED)
-            try:
-                collaboration.disable_account(
-                    args.username, record_missing=args.ledger is not None
-                )
-            except OSError as exc:  # The ledger is written before the database commits.
-                raise ValueError(
-                    f"The ledger could not be written ({exc.strerror}). The command changed nothing."
-                ) from None
+            collaboration.disable_account(
+                args.username, record_missing=args.ledger is not None
+            )
     except CollaborationError as exc:
         raise ValueError(_failure_message(args.command, exc.code)) from None
+    except OSError as exc:
+        if args.ledger is None:
+            raise
+        # The ledger is written before the database commits.
+        raise ValueError(
+            f"The ledger could not be written ({exc.strerror}). The command changed nothing."
+        ) from None
     print(f"{args.command} succeeded for {args.username}")
     if args.command == "disable" and args.ledger is None:
         print(_NOT_RECORDED, file=sys.stderr)
+    elif _ends_access(args.command) and args.ledger is None:
+        print(_ACCESS_NOT_RECORDED, file=sys.stderr)
 
 
 def _failure_message(command: str, code: str) -> str:
