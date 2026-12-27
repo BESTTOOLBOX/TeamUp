@@ -7,6 +7,7 @@ from time import sleep
 from uuid import uuid4
 
 import pytest
+from _command import run_command
 from teamup_server.collaboration import Collaboration
 from test_contract import (
     KEYS,
@@ -610,14 +611,7 @@ def test_v4_upgrade_adds_dm_watermark_and_prunes_legacy_whole_second_rows(tmp_pa
 def test_cli_guards_dm_retention_hours(tmp_path):
     db_path = tmp_path / "team.sqlite3"
     for invalid in ("0", "-3", "876001", "1000000000000", "abc", "2.5"):
-        result = subprocess.run(
-            [*server_command(db_path), "--dm-retention-hours", invalid],
-            env=server_env(),
-            capture_output=True,
-            text=True,
-            timeout=PROCESS_START_TIMEOUT,
-            check=False,
-        )
+        result = run_command("--db", db_path, "--dm-retention-hours", invalid)
         assert result.returncode != 0, invalid
         assert "--dm-retention-hours" in result.stderr, invalid
     accepted = subprocess.run(
