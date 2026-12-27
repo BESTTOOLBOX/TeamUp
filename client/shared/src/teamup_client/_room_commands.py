@@ -392,7 +392,7 @@ class RoomCommands[ActiveBinding: Binding]:
         *,
         ephemeral_token: str | None = None,
     ) -> dict | None:
-        self._check_binding(binding)
+        self._check_result_binding(binding, scope, kind, retry_key, intent)
         command = self._store.find_command(scope, kind, retry_key, intent)
         if (
             command is not None and command.intent != intent and command.receipt is not None
@@ -516,7 +516,7 @@ class RoomCommands[ActiveBinding: Binding]:
             receipt = await self._dispatch(
                 binding, command, ephemeral_token=ephemeral_token, marked=marked, unoffered=unoffered
             )
-        self._check_binding(binding)
+        self._check_result_binding(binding, scope, kind, retry_key, intent)
         if not self._store.command_result_current(command.operation_id):
             raise _result_unavailable()
         try:
@@ -527,7 +527,7 @@ class RoomCommands[ActiveBinding: Binding]:
             if exc.code in ACCESS_LOST:
                 self._store.block_command(command.operation_id, redact=True)
             raise _result_unavailable() from None
-        self._check_binding(binding)
+        self._check_result_binding(binding, scope, kind, retry_key, intent)
         if not self._store.release_command_result(command.operation_id):
             raise _result_unavailable()
         return result
@@ -535,6 +535,27 @@ class RoomCommands[ActiveBinding: Binding]:
     def _check_binding(self, binding: ActiveBinding) -> None:
         if not self._binding_current(binding):
             raise ClientError("not_found", "Local session is unavailable")
+
+    def _check_result_binding(
+        self,
+        binding: ActiveBinding,
+        scope: CommandScope,
+        kind: str,
+        retry_key: str | None,
+        intent: str,
+    ) -> None:
+        """Answer a caller whose binding is gone by what the Client knows of its command.
+
+        The result itself stays hidden. A command this session stored is known to the
+        Client, so the caller must not take it for one that never happened and send it
+        again. One the Client never saw, another agent's included, stays `not_found`, so
+        that nobody learns whether such a command exists.
+        """
+        if self._binding_current(binding):
+            return
+        if self._store.find_command(scope, kind, retry_key, intent) is not None:
+            raise _result_unavailable()
+        raise ClientError("not_found", "Local session is unavailable")
 
     async def _read(
         self, binding: ActiveBinding, path: str, query: dict | None = None

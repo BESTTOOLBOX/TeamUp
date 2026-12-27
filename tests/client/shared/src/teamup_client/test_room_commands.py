@@ -703,12 +703,138 @@ def test_late_receipt_cannot_release_row_after_local_revocation(tmp_path):
         with open_room_store(socket_path) as store:
             with pytest.raises(ClientError) as hidden:
                 await send(server.client(store))
-            assert hidden.value.code == "not_found"
+            # The Client stored the command, so it says so and hides only the result.
+            assert hidden.value.code == "command_result_unavailable"
         assert not server.hydrations
         server.valid_binding = True
         server.revoke_after_commit = False
         with open_room_store(socket_path) as store:
             assert await send(server.client(store)) == server.messages[0]
+        assert len(server.attempts) == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_session_whose_binding_is_gone_is_told_its_own_command_is_known(tmp_path):
+    """room-sync.md#command-and-session-contract (#874)."""
+
+    async def scenario():
+        server = Server()
+        socket_path = tmp_path / "client.sock"
+        with open_room_store(socket_path) as store:
+            assert await send(server.client(store)) == server.messages[0]
+            # The Server committed it and the Client saved the receipt; then the session
+            # is rejected, and it asks for the result of that command again.
+            server.valid_binding = False
+            with pytest.raises(ClientError) as hidden:
+                await send(server.client(store))
+            assert hidden.value.code == "command_result_unavailable"
+            # The result itself stays hidden: no content and no event number.
+            shown = f"{hidden.value.code} {hidden.value.message} {hidden.value.reason}"
+            assert "Private draft" not in shown
+            assert str(server.messages[0]["message_id"]) not in shown
+        # The command is known, so it is never sent again.
+        assert len(server.attempts) == 1
+        assert len(server.messages) == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_command_the_client_never_saw_is_still_not_found(tmp_path):
+    """room-sync.md#command-and-session-contract (#874)."""
+
+    async def scenario():
+        server = Server()
+        server.valid_binding = False
+        with open_room_store(tmp_path / "client.sock") as store:
+            with pytest.raises(ClientError) as unknown:
+                await send(server.client(store))
+            assert unknown.value.code == "not_found"
+        assert not server.attempts
+        assert not server.messages
+
+    asyncio.run(scenario())
+
+
+def test_another_agents_command_is_not_found_for_a_rejected_session(tmp_path):
+    """room-sync.md#command-and-session-contract (#874)."""
+
+    async def scenario():
+        from teamup_client._room_commands import _fingerprint
+        from teamup_client._room_store import CommandScope
+
+        server = Server()
+        other = "00000000-0000-4000-8000-000000000009"
+        theirs = CommandScope("profile", "account", other, ROOM)
+        # The very key a send computes, so that only the actor tells the two apart.
+        retry_key = _fingerprint(PARAMS["client_message_id"])
+        with open_room_store(tmp_path / "client.sock") as store:
+            stored = store.stage_command(
+                theirs,
+                server.generation,
+                server.membership,
+                retry_key,
+                "intent",
+                {
+                    "operation_id": str(uuid4()),
+                    "expected_member_id": other,
+                    "server_generation": server.generation,
+                    "kind": "send_message",
+                    "room_id": ROOM,
+                    "parameters": {"client_message_id": PARAMS["client_message_id"]},
+                },
+            )
+            assert stored is not None
+            assert store.find_command(theirs, "send_message", retry_key, "intent") is not None
+            server.valid_binding = False
+            client = server.client(store)
+            # The other agent's command is in the store, and this session learns nothing.
+            with pytest.raises(ClientError) as unknown:
+                await send(client)
+            assert unknown.value.code == "not_found"
+            # The same ask for that agent's own command says the command is known.
+            with pytest.raises(ClientError) as known:
+                await client.execute(Binding(member_id=other), "send_message", PARAMS)
+            assert known.value.code == "command_result_unavailable"
+        assert not server.attempts
+        assert not server.messages
+
+    asyncio.run(scenario())
+
+
+def test_the_console_answers_a_rejected_session_as_mcp_does(tmp_path):
+    """room-sync.md#command-and-session-contract (#874): one answer on both surfaces."""
+
+    async def scenario():
+        from teamup_client._console_data import ConsoleReader, ConsoleSession
+
+        server = Server()
+        server.commands.append("record_task_progress")
+        progress = {"client_progress_id": "progress-1", "note": "Checked"}
+        with open_room_store(tmp_path / "client.sock") as store:
+            client = server.client(store)
+
+            class Lifecycle:
+                async def room_command(self, identity, method, params):
+                    return await client.execute(Binding(), method, params)
+
+            console = ConsoleReader(
+                lambda: (ConsoleSession("session", "codex", "Agents", "token"),),
+                server.request,
+                Lifecycle(),
+            )
+            assert await console.task_action("session", ROOM, TASK, "progress", progress) == {
+                "state": "ready",
+                "task": server.task,
+            }
+            server.valid_binding = False
+            assert await console.task_action("session", ROOM, TASK, "progress", progress) == {
+                "state": "command_result_unavailable"
+            }
+            assert await console.task_action(
+                "session", ROOM, TASK, "progress",
+                {"client_progress_id": "progress-2", "note": "Never sent"},
+            ) == {"state": "not_found"}
         assert len(server.attempts) == 1
 
     asyncio.run(scenario())

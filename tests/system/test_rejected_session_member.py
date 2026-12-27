@@ -505,9 +505,6 @@ def test_a_release_the_server_could_not_take_is_owed_until_it_is_made(stack):
 UNAPPROVED = "not_found: Unknown or unapproved session"
 UNAVAILABLE = "not_found: Local session is unavailable"
 UNREADABLE = "command_result_unavailable: The command committed but its result is unavailable"
-# The message stands and its result is hidden. Today's answer is the first; the second is the
-# one decided in #874, which leaves only that one here.
-STANDS = (UNAVAILABLE, UNREADABLE)
 CHECK, CAPABILITIES = ("GET", "/members/me"), ("GET", "/sync/capabilities")
 MEMBERSHIP, MESSAGE = ("GET", "/rooms/{room}/membership-state"), ("POST", "/room-commands")
 RESULT = ("GET", "/rooms/{room}/messages")
@@ -528,10 +525,10 @@ RESULT = ("GET", "/rooms/{room}/messages")
             MEMBERSHIP, "answer", "released", UNAVAILABLE, False, id="release-then-membership"
         ),
         # Between the release's read of the binding and the release itself.
-        pytest.param(MESSAGE, "request", "rejected", STANDS, True, id="message-then-release"),
+        pytest.param(MESSAGE, "request", "rejected", UNREADABLE, True, id="message-then-release"),
         pytest.param(MESSAGE, "request", "released", UNAPPROVED, False, id="release-then-message"),
         # The Server took the message before the release.
-        pytest.param(MESSAGE, "answer", "released", STANDS, True, id="release-then-posted"),
+        pytest.param(MESSAGE, "answer", "released", UNREADABLE, True, id="release-then-posted"),
         pytest.param(RESULT, "answer", "released", UNREADABLE, True, id="release-then-result"),
     ],
 )
@@ -564,8 +561,7 @@ def test_rejecting_while_the_session_is_sending_leaves_no_bound_member(
                     )
                 except AssertionError as refused:
                     _, content = refused.args[0]
-                    text = content[0].text
-                    return answer if answer is STANDS and text in STANDS else text
+                    return content[0].text
                 return f"a result: {result}"
 
             send = asyncio.create_task(attempt())
@@ -668,7 +664,7 @@ def test_rejecting_while_six_sends_are_queued_posts_none_that_was_still_waiting(
             found = answers, posted, view["bound"], view["wake_connected"]
             assert len(posted) == 1 and found[2:] == (False, False), f"found {found}{door.story()}"
             first = answers.pop(int(posted[0].removeprefix("race-")))
-            assert first in STANDS and answers == [UNAVAILABLE] * 5, f"found {found}{door.story()}"
+            assert first == UNREADABLE and answers == [UNAVAILABLE] * 5, f"found {found}{door.story()}"
 
     client.start()
     asyncio.run(asyncio.wait_for(exercise(), allow(120)))
