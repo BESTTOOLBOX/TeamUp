@@ -17,7 +17,7 @@ function element(tag, text, className) {
     append(...nodes) { this.children.push(...nodes); },
     replaceChildren(...nodes) { this.children = [...nodes]; },
     addEventListener(type, handler) { (this.listeners[type] ??= []).push(handler); },
-    fire(type) { for (const handler of this.listeners[type] ?? []) handler(); },
+    fire(type, event) { for (const handler of this.listeners[type] ?? []) handler(event); },
     add(option) { (this.options ??= []).push(option); },
     querySelector(selector) { return this.children.find(child => child.tag === selector) ?? null; },
     removeAttribute() {},
@@ -312,4 +312,177 @@ test("removing the current connection waits for the original profile to open", a
   } finally {
     await fx.restore();
   }
+});
+
+// Choosing a connection while the window stays usable (#575).
+async function choosing(active = "default") {
+  const LAB = {...NATIVE, id: "lab", name: "Lab"};
+  const fx = documentFixture();
+  const waiting = {};
+  const state = {active, profiles: [ORIGINAL, NATIVE, LAB]};
+  globalThis.fetch = async (_path, options) => {
+    const body = JSON.parse(options.body);
+    fx.requests.push(body);
+    if (["select", "save"].includes(body.op)) {
+      return Response.json(await new Promise(done => { waiting[body.id ?? body.op] = done; }));
+    }
+    return Response.json(body.op === "list" ? {providers: [FORM], actions: ["forget"], ...state} : {state: "cancelled"});
+  };
+  globalThis.FormData = class { *[Symbol.iterator]() { yield ["name", "New"]; yield ["provider", "ssh"]; } };
+  const {startSettings} = await import(
+    "../../../../../../client/shared/src/teamup_client/console/console-settings.mjs");
+  globalThis.document.createElement = tag => {
+    const el = element(tag);
+    if (tag === "select") el.value = "ssh";
+    return el;
+  };
+  startSettings();
+  fx.nodes.get("open-settings").fire("click");
+  await flush();
+  const settle = async () => { for (let i = 0; i < 6; i++) await flush(); };
+  const actions = () => fx.nodes.get("profile-actions").children;
+  return Object.assign(fx, {
+    state, settle, status: fx.nodes.get("profile-status"), title: fx.nodes.get("profile-title"),
+    view: index => fx.nodes.get("profile-list").children[index].fire("click"),
+    press: label => actions().find(child => child.textContent === label).fire("click"),
+    answer: async (id, result) => { waiting[id](result); await settle(); },
+    ops: () => fx.requests.map(body => body.op + (body.id ? " " + body.id : "")),
+  });
+}
+const WAIT = name => "Opening \u201c" + name + "\u201d\u2026 This window stays on \u201cOriginal TeamUp profile\u201d until it is ready.";
+
+test("another connection can be chosen while one is being opened, and only the last choice is reported", async () => {
+  const fx = await choosing();
+  try {
+    fx.view(1);
+    fx.press("Connect");
+    assert.equal(fx.status.textContent, WAIT("Work"));
+    assert.equal(fx.nodes.get("profile-fields").disabled, false);
+    fx.view(2);
+    assert.equal(fx.title.textContent, "Lab");
+    assert.equal(fx.status.textContent, WAIT("Work"), "looking at another one keeps the line");
+    fx.press("Connect");
+    assert.equal(fx.status.textContent, WAIT("Lab"));
+    await fx.answer("native-record", {error: "superseded"});
+    assert.equal(fx.status.textContent, WAIT("Lab"));
+    assert.equal(fx.status.dataset.error, "false");
+    await fx.answer("lab", {error: "runtime_missing"});
+    assert.equal(fx.status.textContent,
+      "\u201cLab\u201d could not be opened. The TeamUp Client runtime is missing or cannot be run. Install the TeamUp Client again.");
+    assert.equal(fx.status.dataset.error, "true");
+    fx.view(1);
+    assert.equal(fx.status.textContent, "");
+  } finally { await fx.restore(); }
+});
+
+test("closing Settings withdraws the connection that is being opened, and only then", async () => {
+  const fx = await choosing();
+  const panel = fx.nodes.get("app-settings");
+  try {
+    panel.fire("close");
+    assert.ok(!fx.ops().includes("cancel"));
+    fx.view(1);
+    fx.press("Connect");
+    fx.nodes.get("settings-close").fire("click");
+    assert.equal(panel.open, false);
+    panel.fire("close");
+    assert.equal(fx.ops().at(-1), "cancel");
+    const words = fx.status.textContent;
+    await fx.answer("native-record", {error: "client_startup_failed"});
+    assert.equal(fx.status.textContent, words, "the late answer says nothing");
+  } finally { await fx.restore(); }
+});
+
+test("a connection that was saved but not opened is selected, so that another try does not save it twice", async () => {
+  const fx = await choosing();
+  try {
+    fx.nodes.get("add-profile").fire("click");
+    fx.form.fire("submit", {preventDefault() {}});
+    await fx.settle();
+    fx.state.profiles = [...fx.state.profiles, {...NATIVE, id: "new", name: "New"}];
+    await fx.answer("save", {error: "client_startup_failed", saved: true, id: "new"});
+    assert.equal(fx.title.textContent, "New");
+    assert.equal(fx.status.textContent,
+      "\u201cNew\u201d is saved, but TeamUp could not open it. TeamUp could not start its local Client.");
+    fx.press("Connect");
+    assert.equal(fx.ops().at(-1), "select new");
+  } finally { await fx.restore(); }
+});
+
+test("saving the shown connection without a change keeps the page and says so", async () => {
+  const fx = await choosing("native-record");
+  try {
+    fx.form.fire("submit", {preventDefault() {}});
+    await fx.settle();
+    await fx.answer("native-record", {state: "current"});
+    assert.equal(fx.status.textContent, "Connection saved.");
+    assert.equal(fx.ops().at(-1), "list");
+  } finally { await fx.restore(); }
+});
+
+test("the offer withdraws its own choice, never a later one from Settings", async () => {
+  const fx = await choosing();
+  const {selectConnection, cancelSelection} = await import(
+    "../../../../../../client/shared/src/teamup_client/console/console-settings.mjs");
+  try {
+    void selectConnection("lab").catch(() => {});
+    await cancelSelection();
+    assert.equal(fx.ops().at(-1), "cancel");
+    void selectConnection("lab").catch(() => {});
+    fx.view(1);
+    fx.press("Connect");
+    await cancelSelection();
+    assert.equal(fx.ops().at(-1), "select native-record");
+  } finally { await fx.restore(); }
+});
+
+test("closing Settings withdraws a connection that is being saved and opened", async () => {
+  for (const close of ["button", "Escape"]) {
+    const fx = await choosing();
+    const panel = fx.nodes.get("app-settings"), fields = fx.nodes.get("profile-fields");
+    const save = () => {
+      fx.nodes.get("add-profile").fire("click");
+      fx.form.fire("submit", {preventDefault() {}});
+    };
+    const escape = () => {
+      let refused = false;
+      panel.fire("cancel", {preventDefault() { refused = true; }});
+      if (!refused) panel.close();
+    };
+    try {
+      save();
+      // The line names what happens, not only the check before it.
+      assert.equal(fx.status.textContent, WAIT("New").replace("Opening", "Checking and opening"));
+      if (close === "button") fx.nodes.get("settings-close").fire("click"); else escape();
+      assert.equal(panel.open, false, close);
+      panel.fire("close");
+      assert.equal(fx.ops().at(-1), "cancel");
+      // Settings works again at once, and the late answer leaves it alone.
+      fx.nodes.get("open-settings").fire("click");
+      await fx.settle();
+      assert.equal(fields.disabled, false);
+      fx.view(2);
+      const count = fx.ops().length;
+      await fx.answer("save", {error: "superseded", saved: true, id: "new"});
+      assert.equal(fx.title.textContent, "Lab");
+      assert.equal(fx.status.textContent, "");
+      assert.equal(fx.ops().length, count);
+      // A check that opens nothing still keeps the dialog.
+      fx.nodes.get("add-profile").fire("click");
+      fx.press("Test connection");
+      assert.equal(fx.status.textContent, "Testing connection\u2026");
+      fx.nodes.get("settings-close").fire("click");
+      assert.equal(panel.open, true);
+    } finally { await fx.restore(); }
+  }
+});
+
+test("a finished save leaves nothing to withdraw", async () => {
+  const fx = await choosing();
+  try {
+    fx.form.fire("submit", {preventDefault() {}});
+    await fx.answer("default", {state: "current"});
+    fx.nodes.get("app-settings").fire("close");
+    assert.ok(!fx.ops().includes("cancel"));
+  } finally { await fx.restore(); }
 });

@@ -8,7 +8,8 @@ const restoreRetryDelay = 2_000;
 // destination allowlist in settings.cjs, which is packaged at another path.
 const directFailures = new Set(["connection_failed", "certificate_untrusted", "server_unavailable"]);
 
-function createDesktopLogin(keychain, profile) {
+// Only the profile that the window shows signs in by itself (#575).
+function createDesktopLogin(keychain, profile, shown = true) {
   const endpoints = new WeakMap();
   let pending = Promise.resolve();
   let lastEndpoint;
@@ -104,7 +105,7 @@ function createDesktopLogin(keychain, profile) {
     if (lastEndpoint && lastEndpoint !== endpoint) entry(lastEndpoint).controller?.abort();
     lastEndpoint = endpoint;
     const current = entry(endpoint);
-    if (current.terminal || automaticSignInBlocked) return;
+    if (!shown || current.terminal || automaticSignInBlocked) return;
     if (current.changingPassword) {
       current.restorePending = true;
       return;
@@ -121,16 +122,28 @@ function createDesktopLogin(keychain, profile) {
     return current.restoring;
   }
 
+  // Ask again once an attempt that was aborted has released its slot.
+  function restoreAfter(previous, endpoint) {
+    if (previous) void previous.then(() => restore(endpoint));
+    else void restore(endpoint);
+  }
+
   return {
     restore,
+    setShown(next) {
+      shown = next;
+      const current = lastEndpoint && entry(lastEndpoint);
+      if (!current) return;
+      if (!shown) current.controller?.abort();
+      else restoreAfter(current.restoring, lastEndpoint);
+    },
     setPaused(endpoint, paused) {
       const current = entry(endpoint);
       if (Boolean(current.paused) === paused) return;
       current.paused = paused;
       const previous = current.restoring;
       current.controller?.abort();
-      if (previous) void previous.then(() => restore(endpoint));
-      else void restore(endpoint);
+      restoreAfter(previous, endpoint);
     },
     grant(endpoint) {
       return entry(endpoint).grant;

@@ -76,7 +76,7 @@ async function start(t, name, platform, replacements, hold = null, earlier = und
       };
       show() {}
       isDestroyed() { return false; }
-      async loadURL() { run.loaded = true; this.emit("ready-to-show"); }
+      async loadURL(url) { run.loaded = true; run.origin = url.slice(0, -1); this.emit("ready-to-show"); }
     },
     Menu: {buildFromTemplate() {}, setApplicationMenu() {}, getApplicationMenu: () => null},
     dialog: {showErrorBox(_title, detail) { run.errors.push(detail); }},
@@ -99,9 +99,10 @@ async function start(t, name, platform, replacements, hold = null, earlier = und
   for (let i = 0; i < 200 && !run.loaded; i++) await new Promise(done => setTimeout(done, 5));
   assert.equal(run.loaded, true);
   assert.deepEqual(run.errors, []);
-  run.send = (path, body) => run.handle(Object.assign(new Request(origin + path, body && {
+  // From the page that the window shows.
+  run.send = (path, body) => run.handle(Object.assign(new Request(run.origin + path, body && {
     method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
-  }), {initiatorOrigin: origin}));
+  }), {initiatorOrigin: run.origin}));
   return run;
 }
 
@@ -163,13 +164,22 @@ async function findsAProfileCreatedElsewhere(t, name, platform, replacements) {
   assert.equal(run.restarts, 0);
 }
 
+// With a deadline: a loop without one would outlive the test's own time limit.
+async function until(condition) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, "never happened: " + condition);
+    await new Promise(done => setImmediate(done));
+  }
+}
+
 // The renderer gives a read up after 6.5 seconds and asks again 5 seconds later:
 // where every launch takes 8 seconds, the first answer must still be there. An
 // answer the read may just have missed is kept too, one it surely got is not.
 async function slowAnswerServesTheNextPoll(t, took, kept, name, platform, replacements) {
   const held = [];
   const run = await start(t, name, platform, replacements, held);
-  while (!held.length) await new Promise(done => setImmediate(done));
+  await until(() => held.length);
   run.now += took;
   held[0]({stdout: setupAnswer});
   run.hold = null;
@@ -196,7 +206,7 @@ async function lateAnswerIsIgnored(t, fails, name, platform, replacements) {
   run.published = true;
   assert.deepEqual(await (await run.send("/api/settings", draft)).json(), {error: "profile_exists"});
   const current = run.send("/api/connection");
-  while (run.hold.length < 2) await new Promise(done => setImmediate(done));
+  await until(() => run.hold.length >= 2);
   assert.equal(run.launches, 3);
   run.hold[0](fails ? Promise.reject(Object.assign(new Error("the launcher failed"), {code: 82})) : {stdout: setupAnswer});
   assert.equal((await (await replaced).json()).state, fails ? "unavailable" : "setup_required");
@@ -307,9 +317,9 @@ const macos = ({load, launch, helper, directory}) => ({
     ...load("../../shared/desktop/settings.cjs"),
     runHelper: (_command, input) => helper(input),
   },
-  "./console-login.cjs": {createDesktopLogin: () => ({restore: async () => {}, setPaused() {}})},
+  "./console-login.cjs": {createDesktopLogin: () => ({restore: async () => {}, setPaused() {}, setShown() {}})},
   "./keychain.cjs": {createKeychain: () => ({})},
-  "./admin-window.cjs": {createAdminWindow: () => ({})},
+  "./admin-window.cjs": {createAdminWindow: () => ({close() {}})},
   "./updates/update-service.cjs": {createUpdateService: () => ({})},
 });
 
@@ -337,6 +347,7 @@ async function removesAMissingConnection(t, name, platform, replacements) {
   const first = await start(t, name, platform, replacements);
   const named = {op: "save", name: "Work", provider: "http", fields: draft.fields};
   await first.send("/api/settings", {op: "list"});
+  first.published = true;
   assert.deepEqual(await (await first.send("/api/settings", named)).json(), {state: "switching"});
   const reopen = async () => {
     const run = await start(t, name, platform, replacements, null, first.directory);
@@ -353,16 +364,17 @@ async function removesAMissingConnection(t, name, platform, replacements) {
   assert.deepEqual(await (await run.send("/api/settings", yes)).json(), {state: "switching"});
   assert.deepEqual(Object.keys(run.asked), ["op", "config"]);
   assert.match(run.asked.config, /profiles.[0-9a-f]{16}.client\.json$/);
-  await new Promise(done => setImmediate(done));
-  // relaunch and quit.
-  assert.equal(run.restarts, 2);
+  // The original profile takes its place in the same window (#575).
+  assert.equal(run.restarts, 0);
+  assert.equal(run.origin, origin);
+  assert.equal((await (await run.send("/api/settings", {op: "list"})).json()).active, "default");
   const after = await reopen();
   assert.equal(after.list.active, "default");
   assert.deepEqual(after.list.profiles.map(row => row.name), ["Original TeamUp profile"]);
 }
 
 for (const [label, ...host] of [["WSL", "windows-wsl", "win32", wsl], ["macOS", "macos", "darwin", macos]]) {
-  test(`the ${label} host removes the selected connection whose profile is gone and relaunches`,
+  test(`the ${label} host removes the selected connection whose profile is gone and shows the original one`,
     t => removesAMissingConnection(t, ...host));
 }
 
