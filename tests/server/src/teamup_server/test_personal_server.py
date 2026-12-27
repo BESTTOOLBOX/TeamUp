@@ -21,8 +21,9 @@ from tests._env import PROCESS_START_TIMEOUT, minimal_env
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Native Windows is refused")
 
 FOREIGN_PEER = """
+import os
 from teamup_server import main, personal
-personal._peer_uid = lambda peer: __import__("os").geteuid() + 1
+personal._peer_uid = lambda peer: {}
 main.main()
 """
 
@@ -269,8 +270,9 @@ def test_a_websocket_upgrade_meets_the_same_rules(data_dir):
     assert "Traceback" not in log
 
 
-def test_a_peer_of_another_user_is_closed_unread(data_dir):
-    process = personal.start(data_dir, program=FOREIGN_PEER)
+@pytest.mark.parametrize("reported", ["os.geteuid() + 1", "None"])
+def test_a_peer_of_another_or_an_unknown_user_is_closed_unread(data_dir, reported):
+    process = personal.start(data_dir, program=FOREIGN_PEER.format(reported))
     try:
         def connected():
             peer = socket.socket(socket.AF_UNIX)
@@ -341,6 +343,22 @@ def test_a_missing_key_is_created_and_the_members_stay(data_dir):
         assert "Worker" in http.get("/v1/account/members", headers=bearer(token)).text
 
 
+def test_a_key_that_a_killed_start_did_not_publish_is_replaced(data_dir):
+    data_dir.mkdir(0o700)
+    (data_dir / "owner.key.new").write_text("half a k")
+    with personal.personal_server(data_dir), personal.client(data_dir) as http:
+        assert personal.session(http, personal.key(data_dir)).status_code == 200
+    assert not (data_dir / "owner.key.new").exists()
+
+
+def test_a_plain_file_in_the_place_of_the_socket_is_refused_and_kept(data_dir):
+    data_dir.mkdir(0o700)
+    (data_dir / "server.sock").write_text("someone's notes")
+    status, message = personal.refused(data_dir)
+    assert status == 2 and "server.sock" in message
+    assert (data_dir / "server.sock").read_text() == "someone's notes"
+
+
 def _open_key(data_dir):
     (data_dir / "owner.key").chmod(0o640)
 
@@ -374,7 +392,8 @@ def test_a_directory_that_others_can_use_is_refused(socket_dir):
     data_dir.chmod(0o700)
     socket_dir.chmod(0o777)
     try:
-        assert personal.refused(data_dir)[0] == 2
+        status, message = personal.refused(data_dir)
+        assert status == 2 and f"chmod go-w {socket_dir.resolve()}" in message
         assert list(data_dir.iterdir()) == []
     finally:
         socket_dir.chmod(0o700)
@@ -398,11 +417,21 @@ def run_server(*args):
     )
 
 
-def test_a_shared_server_refuses_a_personal_database(data_dir):
+def older(database):
+    """Mark the database as an earlier release left it, and return its content."""
+    with closing(sqlite3.connect(database)) as connection:
+        current = connection.execute("PRAGMA user_version").fetchone()[0]
+        connection.execute(f"PRAGMA user_version = {current - 1}")
+    return database.read_bytes()
+
+
+def test_a_shared_server_refuses_a_personal_database_and_leaves_it_unchanged(data_dir):
     with personal.personal_server(data_dir):
         pass
+    before = older(data_dir / "teamup.db")
     done = run_server("--db", data_dir / "teamup.db", "--port", 0)
     assert done.returncode == 2 and "personal" in done.stderr
+    assert (data_dir / "teamup.db").read_bytes() == before
     with personal.personal_server(data_dir):  # The refusal left it usable.
         pass
 
@@ -414,15 +443,11 @@ def test_the_personal_mode_refuses_a_shared_database(data_dir):
     core = Collaboration(data_dir / "teamup.db", {})
     core.create_account("alice", "a long password")
     core.close()
-    with closing(sqlite3.connect(data_dir / "teamup.db")) as database:
-        current = database.execute("PRAGMA user_version").fetchone()[0]
-        database.execute(f"PRAGMA user_version = {current - 1}")  # As an older release left it.
+    before = older(data_dir / "teamup.db")
     status, message = personal.refused(data_dir)
     assert status == 2 and "personal" in message
-    with closing(sqlite3.connect(data_dir / "teamup.db")) as database:
-        assert database.execute("SELECT username FROM accounts").fetchall() == [("alice",)]
-        assert not database.execute("SELECT 1 FROM sqlite_master WHERE name = 'local_owner'").fetchall()
-        assert database.execute("PRAGMA user_version").fetchone()[0] == current - 1
+    assert (data_dir / "teamup.db").read_bytes() == before
+    assert not {"owner.key", "server.lock", "server.sock"} & {path.name for path in data_dir.iterdir()}
 
 
 def test_the_command_line_cannot_disable_the_local_owner(data_dir):

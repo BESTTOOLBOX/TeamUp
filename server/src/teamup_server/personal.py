@@ -10,8 +10,8 @@ import hmac
 import os
 import re
 import secrets
+import shlex
 import socket
-import sqlite3
 import stat
 import struct
 import sys
@@ -85,8 +85,6 @@ def database_refusal(error: Exception) -> str:
         return f"teamup.db cannot be opened ({error.code})."
     if isinstance(error, OSError):
         return f"teamup.db cannot be opened ({error.strerror})."
-    if isinstance(error, sqlite3.Error):
-        return f"teamup.db cannot be used ({getattr(error, 'sqlite_errorname', 'SQLite error')})."
     return str(error)
 
 
@@ -140,7 +138,8 @@ class DataDirectory:
 
 @contextmanager
 def data_directory(
-    options: argparse.Namespace, enrollment_keys: Callable[[], Mapping[str, str]]
+    options: argparse.Namespace, enrollment_keys: Callable[[], Mapping[str, str]],
+    require_personal: Callable[[Path], None],
 ) -> Iterator[DataDirectory]:
     """Prepare and lock the directory, or end the process with the documented status."""
     try:
@@ -156,6 +155,7 @@ def data_directory(
     try:
         try:
             path = _private_directory(options.data_dir)
+            _leave_shared_database(path / "teamup.db", require_personal)
             lock = _take_lock(path / "server.lock")
             data = DataDirectory(path, _owner_key(path))
         except _Refused as error:
@@ -166,6 +166,17 @@ def data_directory(
     finally:
         if lock >= 0:
             os.close(lock)
+
+
+def _leave_shared_database(database: Path, require_personal: Callable[[Path], None]) -> None:
+    """Refuse before this start creates a file. Anything else is reported under the lock."""
+    try:
+        require_personal(database)
+    except CollaborationError as error:
+        if error.code == "personal_database_required":
+            raise _Refused(database_refusal(error)) from None
+    except OSError:
+        pass
 
 
 def _private_directory(path: Path) -> Path:
@@ -193,12 +204,13 @@ def _private_directory(path: Path) -> Path:
 def _check_ancestors(parents) -> None:
     for parent in parents:
         entry = parent.lstat()
-        if (
-            not stat.S_ISDIR(entry.st_mode)
-            or entry.st_uid not in (0, os.geteuid())
-            or (entry.st_mode & 0o022 and not entry.st_mode & stat.S_ISVTX)
-        ):
-            raise _Refused("Other users can change a directory above the data directory.")
+        if not stat.S_ISDIR(entry.st_mode) or entry.st_uid not in (0, os.geteuid()):
+            raise _Refused(f"{parent}, which is above the data directory, must belong to this user or root.")
+        if entry.st_mode & 0o022 and not entry.st_mode & stat.S_ISVTX:
+            raise _Refused(
+                f"Other users can change {parent}, which is above the data directory. "
+                f"To close it, run: chmod go-w {shlex.quote(str(parent))}"
+            )
 
 
 def _private_file(path: Path, flags: int) -> int:

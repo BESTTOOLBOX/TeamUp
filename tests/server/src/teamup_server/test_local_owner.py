@@ -82,6 +82,26 @@ def test_an_expired_token_keeps_its_value_and_gets_a_new_deadline(personal, monk
     personal.account_capabilities(first["access_token"])
 
 
+def test_a_revoked_token_does_not_come_back(personal, tmp_path):
+    personal.ensure_local_owner()
+    token = personal.open_local_owner_session()["access_token"]
+    with closing(sqlite3.connect(tmp_path / "team.sqlite3")) as database:
+        database.execute("UPDATE account_sessions SET expires_at = 0")  # How sessions are revoked.
+        database.commit()
+    issued = personal.open_local_owner_session(token)["access_token"]
+    assert issued != token
+    assert code(personal.account_capabilities, token) == "unauthorized"
+
+
+def test_a_room_alone_keeps_a_database_shared(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "team.sqlite3")) as database:
+        database.row_factory = sqlite3.Row
+        database.execute("CREATE TABLE rooms (room_id TEXT)")
+        assert core._unused_database(database) is True
+        database.execute("INSERT INTO rooms VALUES ('r')")
+        assert core._unused_database(database) is False
+
+
 def test_a_token_that_is_not_a_live_owner_session_is_replaced(personal):
     personal.ensure_local_owner()
     personal.create_account("alice", "a long password")
