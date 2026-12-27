@@ -1,6 +1,7 @@
-"""The shared stall log has one writer at a time, and says so when it skips."""
+"""The shared stall log has one writer at a time, and marks a block it wrote unlocked."""
 
 import importlib.util
+from contextlib import nullcontext
 
 import _live_server
 from _live_server import STALL_WATCH, append_stall_log
@@ -24,7 +25,9 @@ def test_append_writes_the_block(tmp_path):
     assert kept.read_text(encoding="utf-8") == "=== a test\n"
 
 
-def test_append_says_when_it_skips_the_shared_log(tmp_path, capsys, monkeypatch):
+def test_append_marks_the_block_when_it_cannot_take_the_lock(
+    tmp_path, capsys, monkeypatch
+):
     module = _log_turn()
 
     def busy(kept):
@@ -32,9 +35,25 @@ def test_append_says_when_it_skips_the_shared_log(tmp_path, capsys, monkeypatch)
 
     monkeypatch.setattr(module, "turn", busy)
     kept = tmp_path / "stalls.log"
+    module.append(kept, "--- -c, pid 1: a dump\n")
+    # The reader finds the entry, under a header that says it may interleave.
+    assert kept.exists()
+    header, _, block = kept.read_text(encoding="utf-8").partition("\n")
+    assert header.startswith("=== ") and "unlocked" in header
+    assert block == "--- -c, pid 1: a dump\n"
+    assert "stall-watch: shared log written unlocked (" in capsys.readouterr().err
+
+
+def test_append_still_skips_the_shared_log_when_the_locked_write_fails(
+    tmp_path, capsys, monkeypatch
+):
+    module = _log_turn()
+    monkeypatch.setattr(module, "turn", nullcontext)
+    # The lock is held, so a log that cannot be opened is still only reported.
+    kept = tmp_path / "missing" / "stalls.log"
     module.append(kept, "=== a test\n")
     assert not kept.exists()
-    assert "shared log skipped (OSError)" in capsys.readouterr().err
+    assert "shared log skipped (FileNotFoundError)" in capsys.readouterr().err
 
 
 def test_the_parent_appends_through_the_child_lock(tmp_path, monkeypatch):

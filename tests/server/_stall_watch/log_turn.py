@@ -2,10 +2,14 @@
 
 The children append their dumps to ``TEAMUP_TEST_STALL_DUMP_LOG`` and the
 parent appends the ``=== <test>`` header before it asks for them. Both go
-through :func:`append`, so a header cannot land inside a dump. Windows seeks
-to the end and then writes, which is why this is a byte-range lock on a side
-file rather than append mode alone. A writer that cannot take the lock within
-``LOG_TURN_SECONDS`` says so on stderr and leaves the log alone.
+through :func:`append`, so while the lock is taken a header cannot land inside
+a dump. Windows seeks to the end and then writes, which is why this is a
+byte-range lock on a side file rather than append mode alone. A writer that
+cannot take the lock within ``LOG_TURN_SECONDS``, or cannot open the lock file
+at all, still appends its block, under an ``=== unlocked`` header that says the
+block was written without the lock and may interleave with another writer's, and
+says so on stderr. An unlocked block, or a missing or damaged one, is not evidence that
+a process failed to answer.
 """
 
 import sys
@@ -14,6 +18,8 @@ from contextlib import contextmanager
 
 # Well below the 5 seconds a test waits for the dump.
 LOG_TURN_SECONDS = 2
+# The header a block written without the lock carries, in the parent's shape.
+UNLOCKED_HEADER = "=== unlocked: written without the lock, may interleave"
 
 
 @contextmanager
@@ -44,14 +50,30 @@ def turn(kept):
             msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+def _say(note):
+    print(note, file=sys.stderr, flush=True)
+
+
 def append(kept, text):
-    """Append one block to the shared log, or say on stderr why it was skipped."""
+    """Append one block to the shared log, marked when it had no lock."""
+    taken = False
     try:
-        with turn(kept), open(kept, "a", encoding="utf-8") as log:
-            log.write(text)
+        with turn(kept):
+            taken = True
+            with open(kept, "a", encoding="utf-8") as log:
+                log.write(text)
+        return
     except OSError as error:
-        print(
-            f"stall-watch: shared log skipped ({type(error).__name__})",
-            file=sys.stderr,
-            flush=True,
-        )
+        reason = type(error).__name__
+        if taken:
+            # The lock was taken; the log, or the release of the lock, failed.
+            _say(f"stall-watch: shared log skipped ({reason})")
+            return
+        block = f"{UNLOCKED_HEADER} ({reason})\n{text}"
+    try:
+        with open(kept, "a", encoding="utf-8") as log:
+            log.write(block)
+    except OSError as error:
+        _say(f"stall-watch: shared log skipped ({type(error).__name__})")
+    else:
+        _say(f"stall-watch: shared log written unlocked ({reason})")
