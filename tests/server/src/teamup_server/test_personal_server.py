@@ -472,10 +472,17 @@ def _truncated(database):
     database.write_bytes(database.read_bytes()[:5000])
 
 
-@pytest.mark.parametrize("damage", [_garbage, _directory, _truncated])
+def _missing_table(database):
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("PRAGMA foreign_keys = OFF")
+        connection.execute("DROP TABLE accounts")
+        connection.commit()
+
+
+@pytest.mark.parametrize("damage", [_garbage, _directory, _truncated, _missing_table])
 def test_a_damaged_database_is_refused_in_plain_words(data_dir, damage):
     with personal.personal_server(data_dir):
         pass
     damage(data_dir / "teamup.db")
     status, message = personal.refused(data_dir)
-    assert status == 2 and "database_unreadable" in message and "Traceback" not in message
+    assert status == 2 and "teamup.db cannot be" in message and "Traceback" not in message
