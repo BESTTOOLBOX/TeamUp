@@ -522,7 +522,7 @@ teamup-server accounts --db /path/to/teamup.db --ledger /path/to/reconciliation.
 
   把**已有**房间变为隐藏房间还需要另一个选项 `--allow-room-hiding`，并且必须同时使用账本。请在升级到支持该选项的版本并接受更新之后再设置它：从第一个以这种方式隐藏的房间开始，只有这样的版本才能读取账本。
 
-  隐藏房间可以重新开放：它会变成普通的私有房间，隐藏期间写下的内容也不再保密。之后还可以再次隐藏。两者都需要 `--allow-room-hiding`。**从第一个房间被第二次隐藏开始，恢复和回滚都只能使用支持重新开放房间的版本。** 前一个版本虽然能用同一份账本正常启动，但它的恢复可能让后来被移出的账号重新进入，而且不会给出提示。因此，升级到首个支持重新开放房间的版本时，请按以下步骤操作：
+  隐藏房间可以重新开放：它会变成普通的私有房间，隐藏期间写下的内容也不再保密。之后还可以再次隐藏。两者都需要 `--allow-room-hiding`。**从第一个房间被第二次隐藏开始，恢复和回滚都只能使用支持重新开放房间的版本。** **0.5.1 不是这样的版本：** 它可以隐藏已有房间，但不能重新开放房间。它虽然能用同一份账本正常启动，但它的恢复可能让后来被移出的账号重新进入，而且不会给出提示。因此，从 0.5.1 升级到支持重新开放房间的版本时，请按以下步骤操作：
 
   1. 去掉 `--allow-room-hiding`，重新启动正在运行的 Server。隐藏房间照常工作，但任何人都不能隐藏或重新开放房间。
   2. 执行更新，并等待更新被接受。
@@ -579,5 +579,5 @@ teamup-server accounts --db /path/to/teamup.db --ledger /path/to/reconciliation.
 - **替换账本文件会被拒绝。** 数据库按账本条目的摘要记录每个隐藏房间的创建，以及它已经应用的每一次撤销和重新加入限制，只有在所属房间被清除时才会删除对应的记录。如果数据库里有这样的记录而账本文件里没有对应条目，Server 不会启动，`reconcile-restore` 也会拒绝这份账本并且不做任何改动。两者都会报告：`Reconciliation blocked: this database holds hidden-room decisions (visible_to) that the reconciliation ledger does not contain. The ledger file was replaced or cut back. Use this deployment's original ledger file. A Server started without --reconciliation-ledger keeps hidden rooms readable and closed to changes.` 不要用新的、空的或被截短的账本文件启动持有隐藏房间的 Server；请把原来的文件放回去。
 - **先做快照，再复制账本，顺序不能反。** 如果也要备份账本文件，请先生成数据库快照，再复制账本。这样，两者之间做出的决定会保存在账本副本里，恢复时会重放。比快照更早的账本副本可能缺少快照里已经应用的决定，这时它会按上一条被拒绝。恢复时，如果线上的账本文件还在，请使用它；副本只包含复制那一刻之前的内容。
 - **账本彻底丢失。** 如果数据库已经应用过隐藏房间的决定，而原账本和包含该决定的副本都已不存在，目前还没有受支持的办法继续使用这个数据库。让账本选项指向新文件时 Server 不会启动，`reconcile-restore` 也会拒绝。不带该选项启动时，Server 会在上文所述的受限状态下运行。不要手工修改数据库或账本。账本不完整时该如何处理，由 [#816](https://github.com/Jianyu010/TeamUp/issues/816) 跟踪。在此之前，请在另一台机器上保留账本副本。
-- **回滚。** 隐藏房间之前的 Server 无法读取含有 `visible_to_trusted`、`visible_to_revoked` 或 `visible_to_fenced` 条目的账本：它既不能带着该账本启动，也不能对它运行 `reconcile-restore`。创建第一个隐藏房间之后，可以回滚到的最早版本是首个支持隐藏房间的版本；把已有房间变为隐藏房间（`visible_to_enabled`）之后，则是首个支持 `--allow-room-hiding` 的版本；有房间被第二次隐藏之后，则是首个支持重新开放隐藏房间的版本；在此之前，回滚方式与以前的版本相同。
+- **回滚。** 隐藏房间之前的 Server 无法读取含有 `visible_to_trusted`、`visible_to_revoked` 或 `visible_to_fenced` 条目的账本：它既不能带着该账本启动，也不能对它运行 `reconcile-restore`。创建第一个隐藏房间之后，可以回滚到的最早版本是首个支持隐藏房间的版本；把已有房间变为隐藏房间（`visible_to_enabled`）之后，则是 0.5.1，即首个支持 `--allow-room-hiding` 的版本；有房间被第二次隐藏之后，则是 0.5.1 之后首个支持重新开放隐藏房间的版本；在此之前，回滚方式与以前的版本相同。
 
