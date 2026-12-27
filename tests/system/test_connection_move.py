@@ -5,6 +5,7 @@ The contract is docs/modules/client-console.md, "Changing a Workspace's connecti
 
 import asyncio
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -341,6 +342,32 @@ def test_the_stop_request_is_repeated_until_the_client_is_gone(stand):
     assert not request.exists()
 
 
+def test_a_stop_request_left_behind_does_not_stop_the_next_client(stand):
+    request = stand.desk.socket_path.with_name("client.sock.stop")
+    request.touch(mode=0o600)
+    stand.desk.start().sign_in()
+    # A running Client looks for a request every half second.
+    asyncio.run(asyncio.sleep(2))
+    assert stand.desk.running() and not request.exists()
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", int)() == 0, reason="root writes to any folder")
+def test_a_confirmation_that_cannot_be_written_is_finished_by_resume(stand):
+    desk, _ = signed_in(stand)
+    stand.https.hold(IDENTITY, skip=1)
+    helper = desk.helper("move", url=stand.https.url, ca_file=str(stand.ca_file))
+    assert stand.https.held.wait(allow(40)) and committed(desk)
+    desk.directory.chmod(0o500)
+    try:
+        stand.https.let_go()
+        assert answer(helper) == {"error": "unavailable", "stopped": True}
+    finally:
+        desk.directory.chmod(0o700)
+    settled = desk.change("resume")
+    assert (settled["state"], settled["provider"]) == ("changed", "https")
+    assert desk.profile["expected_server"]["confirmed"] is True
+
+
 # The way back ----------------------------------------------------------------------------------
 
 
@@ -366,6 +393,17 @@ def test_a_connection_without_host_verification_needs_a_ticket_to_go_back(ws):
         assert desk.config_path.read_bytes() == moved
     finally:
         stand.close()
+
+
+def test_going_back_without_a_ticket_still_refuses_another_server(stand, elsewhere):
+    desk, _ = signed_in(stand)
+    assert stand.move()["state"] == "changed"
+    desk.reopen()
+    moved = desk.config_path.read_bytes()
+    stand.https.cut()  # No ticket, so the identity is the only protection.
+    desk.forward_to(same_username(stand, elsewhere).port)
+    assert desk.change("return") == {"error": "server_identity_mismatch"}
+    assert desk.config_path.read_bytes() == moved and desk.running()
 
 
 def test_going_back_refuses_another_server_and_another_account(stand, elsewhere):

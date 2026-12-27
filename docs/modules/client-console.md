@@ -1829,7 +1829,7 @@ One change runs at a time. From its first step to its end the helper holds the p
 4. **Commit.** Replace the profile once.
 5. **Check.** Over HTTPS, read the identity, then the owner of the account token, and set `confirmed`. A saved login that has expired since step 2 is accepted, because the ticket named the account. If the check still fails after 15 seconds, put the former profile back and report `migration_rolled_back`. Undoing an unconfirmed change, here or in `resume`, is not *Going back* below: it restores the former fields for every kind of source, needs no ticket and keeps `account_token`.
 
-The desktop then relaunches. If step 3 or a later one fails, it starts the Client again without a relaunch. While a change is under way the desktop starts no Client: a launch waits until the change is settled. If the bridge gets no answer from the helper, it runs `resume` before it allows a Client to start.
+The desktop then relaunches. If step 3 or a later one fails, it starts the Client again without a relaunch. While a change is under way the desktop starts no Client: a launch waits until the change is settled. If the bridge gets no answer from the helper, or an error after the Client was asked to stop, it runs `resume` before it allows a Client to start. The state that `resume` reports decides the answer: a change that turns out complete, for example because only the write of `confirmed` had failed, is reported as done and the desktop relaunches. If `resume` cannot tell either, the answer is `change_unconfirmed` and the record of the open change stays, so the next start asks again before it starts a Client.
 
 **Stopping the Client.** The helper creates the private file `<socket>.stop` beside the Client socket. A running Client looks for it every half second, removes it and stops as it does on `SIGTERM`. A Client that starts removes a leftover one. While the helper waits, it creates the file again whenever it is missing, so a Client that something else started meanwhile stops too. If the lock is not free after 30 seconds, for example because a Client that predates this rule is running, the helper withdraws the request and answers `client_not_stopped`; the profile was not changed.
 
@@ -1871,6 +1871,8 @@ An account other than `owner_id` that signs in later is treated as on any other 
 | `change_in_progress` | Another change of this profile is still running. |
 | `connection_edited` | The profile was edited by hand after a change. See rule 6. |
 | `proof_unavailable` | The way back has no host verification of its own and HTTPS cannot provide a ticket. |
+| `change_failed` | The change ended with an error of this computer after the Client was asked to stop, and the former connection is still in place. |
+| `change_unconfirmed` | It is not known yet which connection the profile has. The next start of the desktop finds out. |
 | `migration_rolled_back` | The new connection stopped working after the commit. The former one is in place again. |
 | `connection_failed`, `certificate_untrusted`, `server_unavailable`, the SSH codes | The new address could not be used, as in **Test connection**. Nothing was changed. |
 
@@ -1884,7 +1886,7 @@ An account other than `owner_id` that signs in later is treated as on any other 
 | `{"op":"move","fields":{"url","ca_file"}}` | `{"state":"switching"}` or `{"error": code}`. |
 | `{"op":"return"}` | The same. |
 
-When the running connection can go back to SSH, the answer of `alternatives` (#572) has a separate key, `"previous": {"id", "name"}`. The running connection never joins the `alternatives` list, so an older renderer, which ignores the key, cannot offer to select it. The problem notice then offers **Return "{name}" to SSH** and says that the Workspace and its agents go back together, unlike a switch to another saved connection. `list` carries `"notice": "migration_rolled_back"` when the change was undone at start.
+When the running connection can go back to SSH, the answer of `alternatives` (#572) has a separate key, `"previous": {"id", "name"}`. The running connection never joins the `alternatives` list, so an older renderer, which ignores the key, cannot offer to select it. The problem notice then offers **Return "{name}" to SSH** and says that the Workspace and its agents go back together, unlike a switch to another saved connection. `list` carries `"notice"` when a change was open at start: `migration_rolled_back` if it was undone, `change_unconfirmed` if its outcome is still not known.
 
 ### Compatibility
 

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from contextlib import asynccontextmanager
 
 import pytest
 from teamup_client import _config, _connection_move
@@ -130,3 +131,34 @@ def test_a_helper_whose_desktop_has_gone_does_not_go_on():
     _connection_move._require_parent(os.getppid())
     with pytest.raises(ProviderError, match="unavailable"):
         _connection_move._require_parent(os.getppid() + 1)
+
+
+@pytest.mark.parametrize(("server", "owner", "accepted"), [
+    (SERVER, "owner", True), (SERVER, "grace", False), ("b" * 64, "owner", False),
+])
+def test_the_check_compares_the_server_and_the_account(folder, monkeypatch, server, owner, accepted):
+    path, _, _, _ = moved(folder)
+
+    @asynccontextmanager
+    async def opened(_config, _ssh_program):
+        yield None
+
+    async def identity(_request):
+        return server
+
+    async def account(_request, token):
+        assert token == TOKEN
+        return owner
+
+    monkeypatch.setattr(_connection_move, "_open", opened)
+    monkeypatch.setattr(_connection_move, "server_identity", identity)
+    monkeypatch.setattr(_connection_move, "console_account_owner", account)
+    config = read_config(path, load_trust=False)
+    assert asyncio.run(_connection_move._still_there(config)) is accepted
+
+
+def test_the_limits_of_a_change_fit_into_each_other():
+    """`resume` outlasts what another change still needs and ends before the desktop gives up."""
+    later_steps = _connection_move.STOP_SECONDS + _connection_move.CHECK_SECONDS
+    assert _connection_move.PROOF_SECONDS + later_steps < _connection_move.RESUME_WAIT_SECONDS
+    assert _connection_move.RESUME_WAIT_SECONDS + later_steps < 150  # settings.cjs

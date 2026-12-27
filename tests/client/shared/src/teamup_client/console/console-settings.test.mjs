@@ -359,7 +359,7 @@ test("the running SSH connection offers a change that asks only for the HTTPS ad
   await flush();
   assert.deepEqual(fx.asked("move"), [{op: "move", fields: {url: "https://team.example.com", ca_file: ""}}]);
   assert.deepEqual(fx.asked("save"), []);
-  assert.match(fx.status(), /does not lead to the Server that this Workspace uses/);
+  assert.match(fx.status(), /did not prove that it leads to the Server this Workspace uses/);
   fx.click("Cancel");
   assert.deepEqual(fx.labels(), ["Change connection…", "Add connection"]);
 });

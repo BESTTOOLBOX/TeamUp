@@ -240,7 +240,13 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     return result;
   }
 
-  async function settle({provider, fields}) {
+  // The profile is final, whatever happens here: a catalog that cannot be
+  // written keeps the mark, and the next start writes it.
+  async function settle(result) {
+    try { await project(result); } catch { /* The next start tries again. */ }
+  }
+
+  async function project({provider, fields}) {
     const {changing, ...rest} = catalog;
     if (current !== original && typeof provider === "string" && fields) {
       const entry = {...current, provider, fields};
@@ -273,11 +279,13 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
       catch { result = {error: "unavailable", lost: true}; }
       if (result?.state === "changed") await settle(result);
       else if (result?.stopped || result?.lost) {
+        // The helper stopped the Client or gave no answer. What the profile is now
+        // decides what the person is told, not the error on the way there.
         const now = await resume();
-        // The change was complete, and only its answer was lost.
-        if (result.lost && now && now.state !== "rolled_back" && (now.provider === "https") === (op === "move")) {
-          result = {state: "changed"};
-        } else if (now?.state === "rolled_back") result = {error: "migration_rolled_back"};
+        if (!now) result = {error: "change_unconfirmed"};
+        else if (now.state === "rolled_back") result = {error: "migration_rolled_back"};
+        else if ((now.provider === "https") === (op === "move")) result = {state: "changed"};
+        else if (result.error === "unavailable") result = {error: "change_failed"};
       } else {
         const {changing, ...rest} = catalog;
         await persist(rest);
@@ -491,8 +499,9 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
   if (catalog.changing === current.id) {
     // The app or its helper ended during a change (#577).
     const finished = resume().then(result => {
-      if (result?.state === "rolled_back") notice = "migration_rolled_back";
-    }).catch(() => {});
+      if (!result) notice = "change_unconfirmed";
+      else if (result.state === "rolled_back") notice = "migration_rolled_back";
+    });
     pending = settled = finished;
   }
 

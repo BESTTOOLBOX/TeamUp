@@ -25,7 +25,7 @@ const messages = {
   update_required: "Update the TeamUp Client runtime, then try again.",
   switching: "TeamUp is already opening a connection.",
   migration_unsupported: "The team's Server is too old for this. Ask your team operator to update it. Until then you can add the address as a separate connection.",
-  server_identity_mismatch: "This address does not lead to the Server that this Workspace uses, so TeamUp sent no sign-in data and changed nothing. Check the address with your team operator.",
+  server_identity_mismatch: "This address did not prove that it leads to the Server this Workspace uses, so TeamUp sent it no sign-in data and changed nothing. If the Server has just restarted, try again. Otherwise check the address with your team operator.",
   account_mismatch: "This Workspace was changed with another account. Sign in with that account, then try again.",
   sign_in_required: "Sign in to this Workspace first, then try again.",
   source_unavailable: "TeamUp could not use the current connection, which it needs to check the new address. Restore it, then try again.",
@@ -35,6 +35,8 @@ const messages = {
   client_not_stopped: "The TeamUp Client did not stop in time, so the connection is unchanged. Restart this computer, then try again.",
   change_in_progress: "This connection is already being changed. Wait a moment, then open Settings again.",
   connection_edited: "This profile was edited by hand after its connection was changed, so TeamUp cannot change it here.",
+  change_failed: "TeamUp could not finish the change. This Workspace still uses the same connection as before. Try again.",
+  change_unconfirmed: "TeamUp does not know yet whether the connection changed. Close TeamUp and open it again: it checks the connection first and then shows the one in use.",
   migration_rolled_back: "The new connection stopped working before the change was complete. This Workspace uses its earlier connection again.",
 };
 

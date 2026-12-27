@@ -1241,7 +1241,7 @@ async function moving(t, answers = {}, overrides = {}) {
   // A named SSH connection that runs.
   await fixed.send({op: "save", name: "Work", provider: "ssh", fields: {host: "team-server"}});
   const running = await fixed.open();
-  asked.length = 0;
+  asked.length = fixed.calls.length = 0;
   const saved = async () => JSON.parse(await readFile(catalogFile(fixed.directory), "utf8"));
   return {...fixed, ...running, asked, saved, forms};
 }
@@ -1287,21 +1287,55 @@ test("no Client starts during a change, and a refused one changes nothing", asyn
   assert.deepEqual(asked.at(-1), "reopen");
 });
 
-test("a change whose answer is lost is settled before a Client starts", async t => {
-  for (const [state, provider, fields, expected] of [
+test("what the profile is after a late failure decides what the person is told", async t => {
+  const failures = {
+    lost: () => { throw new Error("killed"); },
+    stopped: {error: "unavailable", stopped: true},
+  };
+  const ssh = {host: "team-server"};
+  for (const [name, move] of Object.entries(failures)) for (const [resume, provider, fields, expected] of [
     ["changed", "https", HTTPS_FIELDS, {state: "switching"}],
     ["unchanged", "https", HTTPS_FIELDS, {state: "switching"}],
-    ["unchanged", "ssh", {host: "team-server"}, {error: "unavailable"}],
-    ["rolled_back", "ssh", {host: "team-server"}, {error: "migration_rolled_back"}],
-  ]) await t.test(state + " " + provider, async t => {
-    const {send, saved} = await moving(t, {
-      move: () => { throw new Error("killed"); }, resume: {state, provider, fields},
+    ["unchanged", "ssh", ssh, {error: "change_failed"}],
+    ["rolled_back", "ssh", ssh, {error: "migration_rolled_back"}],
+    [null, "ssh", ssh, {error: "change_unconfirmed"}],
+  ]) await t.test(`${name}, then ${resume} ${provider}`, async t => {
+    const {send, saved, asked, calls} = await moving(t, {
+      move, resume: resume ? {state: resume, provider, fields} : {error: "unavailable"},
     });
     assert.deepEqual(await send({op: "move", fields: {url: HTTPS_FIELDS.url}}), expected);
-    const [entry] = (await saved()).profiles;
+    await new Promise(setImmediate);
+    const done = expected.state === "switching", {profiles: [entry], active, changing} = await saved();
     assert.deepEqual([entry.provider, entry.fields], [provider, fields]);
-    assert.equal((await saved()).changing, undefined);
+    assert.equal(calls.includes("restart"), done);
+    assert.equal(asked.includes("reopen"), !done);
+    // Only an unknown outcome is asked for again at the next start.
+    assert.equal(changing, resume ? undefined : active);
   });
+  await t.test("a known reason is kept", async t => {
+    const {send} = await moving(t, {
+      move: {error: "client_not_stopped", stopped: true}, resume: {state: "unchanged", provider: "ssh", fields: ssh},
+    });
+    assert.deepEqual(await send({op: "move", fields: {url: HTTPS_FIELDS.url}}), {error: "client_not_stopped"});
+  });
+});
+
+test("a completed change is reported although the catalog cannot be written", async t => {
+  const fixed = await moving(t, {move: async () => {
+    // From now on the folder's place is taken by a file.
+    await rm(fixed.directory, {recursive: true});
+    await writeFile(fixed.directory, "");
+    return {state: "changed", provider: "https", fields: HTTPS_FIELDS};
+  }});
+  assert.deepEqual(await fixed.send({op: "move", fields: {url: HTTPS_FIELDS.url}}), {state: "switching"});
+});
+
+test("selecting another connection keeps the record of an open change", async t => {
+  const {directory, saved, open} = await moving(t, {resume: {error: "unavailable"}});
+  const catalog = await saved(), work = catalog.active;
+  await writeFile(catalogFile(directory), JSON.stringify({...catalog, changing: work}));
+  assert.deepEqual(await (await open()).send({op: "select", id: "default"}), {state: "switching"});
+  assert.deepEqual([(await saved()).active, (await saved()).changing], ["default", work]);
 });
 
 test("the next start settles an interrupted change first and says when it was undone", async t => {
@@ -1310,7 +1344,9 @@ test("the next start settles an interrupted change first and says when it was un
   const catalog = await saved();
   await writeFile(catalogFile(directory), JSON.stringify({...catalog, changing: catalog.active}));
   // A helper that cannot tell: the mark stays for the next start.
-  await (await open()).settings.changeSettled();
+  const unknown = await open();
+  await unknown.settings.changeSettled();
+  assert.equal(unknown.list.notice, "change_unconfirmed");
   assert.equal((await saved()).changing, catalog.active);
   answer = {state: "rolled_back", provider: "ssh", fields: {host: "team-server"}};
   const {settings, list} = await open();

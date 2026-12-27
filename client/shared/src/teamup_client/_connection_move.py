@@ -31,7 +31,9 @@ from .ipc import ClientError
 PROOF_SECONDS = 45
 STOP_SECONDS = 30
 CHECK_SECONDS = 15
-RESUME_WAIT_SECONDS = 110
+# Longer than what another change can still need, and with a stop and a check of its own
+# still within the desktop's limit.
+RESUME_WAIT_SECONDS = 95
 _POLL = 0.1
 
 
