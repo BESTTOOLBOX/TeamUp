@@ -3020,7 +3020,9 @@ class Collaboration:
             if reconciliation_ledger_path is not None
             else None
         )
-        self._reconciliation_ledger: ReconciliationLedger | None = None
+        self._live_ledger: ReconciliationLedger | None = None
+        # Set while this context replays a ledger, see _without_ledger.
+        self._replaying: ContextVar[bool] = ContextVar("ledger_replaying", default=False)
         self._witness_failed = False
         self._deployment_id: str = ""
         self._write_lock = Lock()
@@ -3448,7 +3450,7 @@ class Collaboration:
                 self._initialize_journal(connection, self._journal)
         self._room_changes_ready = True
         if self._reconciliation_ledger_path is not None:
-            self._reconciliation_ledger = ReconciliationLedger(
+            self._live_ledger = ReconciliationLedger(
                 self._reconciliation_ledger_path, self._deployment_id
             )
             self._adopt_ledger(self._reconciliation_ledger_path)
@@ -3552,6 +3554,23 @@ class Collaboration:
                 witness_path(ledger), failure,
             )
         self._witness_failed = failure is not None
+
+    @property
+    def _reconciliation_ledger(self) -> ReconciliationLedger | None:
+        """The ledger that decisions are written to; none during a replay."""
+        return None if self._replaying.get() else self._live_ledger
+
+    @contextmanager
+    def _without_ledger(self) -> Iterator[None]:
+        """A replay applies decisions that the ledger already holds, so it writes none.
+
+        Other threads go on recording theirs.
+        """
+        before = self._replaying.set(True)
+        try:
+            yield
+        finally:
+            self._replaying.reset(before)
 
     def _hidden_rooms_supported(self) -> bool:
         """Hidden rooms need the reconciliation ledger: revokes and fences made after a
@@ -13014,6 +13033,8 @@ class Collaboration:
             "UPDATE rooms SET policy_revision = MAX(policy_revision, ?) WHERE room_id = ?",
             (revision, room_id),
         )
+        # Without a usable account in the entry the snapshot's trust stays: closing the room would
+        # delete its content for good, and trust_from_backup tells the operator to check it.
         pools = {room_id: trusted or set(self._trusted_owners(connection, room_id))}
         for child in changed:
             if child != room_id:
@@ -13299,7 +13320,7 @@ class Collaboration:
                 "private rooms needs. The log names the cause. No decision was applied; correct "
                 "it and run the command again"
             )
-        with self._transaction(write=True) as connection:
+        with self._without_ledger(), self._transaction(write=True) as connection:
             now_dt = self._now_datetime()
             now_us = _utc_micros(now_dt)
             now_text = _rfc3339(now_dt)

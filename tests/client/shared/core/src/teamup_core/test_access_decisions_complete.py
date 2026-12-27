@@ -149,6 +149,12 @@ EXCEPTIONS = {
 REPLAY = "reconcile_restored_database"
 
 
+def _called(node):
+    """The name that a call uses, as a method or bare; "" for anything else."""
+    func = getattr(node, "func", None)
+    return getattr(func, "attr", getattr(func, "id", ""))
+
+
 def _statements(sql):
     """The (table, change) pairs of one SQL text; a table or column named at run time is "?"."""
     sql = re.sub(r"""["`\[](\w+)["`\]]""", r"\1", sql)
@@ -236,7 +242,7 @@ class Code:
 
     def _kinds(self, call, name):
         """The ledger kinds of one ``_record…`` call, with the access if a kind has one."""
-        called = getattr(call.func, "attr", getattr(call.func, "id", ""))
+        called = _called(call)
         if called == "_end_grant":
             self.ended.setdefault(name, set()).add(ast.dump(call.args[2]))
         if called == "_record_account_access":
@@ -350,7 +356,7 @@ class _WithoutRecords(ast.NodeTransformer):
     def visit_FunctionDef(self, node):
         if node.name == self.function:
             for child in ast.walk(node):
-                if isinstance(child, ast.Call) and getattr(child.func, "attr", "") in RECORDS:
+                if _called(child) in RECORDS:
                     child.func, child.args, child.keywords = ast.Name("print"), [], []
                     self.taken += 1
         return node
@@ -366,10 +372,17 @@ def test_every_function_that_records_is_tried(sources):
     recording = {
         node.name for text in sources for node in ast.walk(ast.parse(text))
         if isinstance(node, ast.FunctionDef) and node.name not in RECORDS and any(
-            isinstance(child, ast.Call) and getattr(child.func, "attr", "") in RECORDS for child in ast.walk(node)
+            _called(child) in RECORDS for child in ast.walk(node)
         )
     }
     assert recording == set(RECORDING)
+
+
+@pytest.mark.parametrize("call", ["self._record_binding_ended(1)", "_record_binding_ended(1)"])
+def test_a_record_is_taken_out_however_it_is_called(call):
+    without = _WithoutRecords("end")
+    text = ast.unparse(without.visit(ast.parse(f"def end(self):\n    {call}")))
+    assert without.taken == 1 and "_record" not in text
 
 
 @pytest.mark.parametrize("function", RECORDING)
