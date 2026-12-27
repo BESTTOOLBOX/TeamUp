@@ -116,9 +116,8 @@ def test_a_restored_copy_states_the_same_identity_and_cannot_redeem(server, tmp_
 
 
 def test_another_server_has_another_identity(server, tmp_path):
-    folder = tmp_path / "other"
-    folder.mkdir(mode=0o700)
-    with TestClient(create_app(folder / "server.db", {})) as other:
+    other_database = private_data_dir(tmp_path, "other") / "other.db"
+    with TestClient(create_app(other_database, {})) as other:
         assert other.get(IDENTITY).json() != server[0].get(IDENTITY).json()
 
 
