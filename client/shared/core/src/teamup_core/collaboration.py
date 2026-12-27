@@ -12613,6 +12613,31 @@ class Collaboration:
         assert result is not None
         return result
 
+    @staticmethod
+    def _restart_open_room_deadlines(connection: sqlite3.Connection, now_us: int) -> None:
+        """Give every open room of a restored database the full time to go on (#936).
+
+        Its deadlines count from before the backup, so the first sweeps of the Server would
+        close it before anybody could return, and delete a private room's content a day
+        later. Only for a restore, after all replays. It leaves closed rooms, their
+        deadlines, trust and memberships alone (room-archive.md#after-a-restore).
+        """
+        connection.execute(
+            """
+            UPDATE rooms SET last_chat_at = MAX(last_chat_at, ?), leadership_grace_deadline_us = NULL
+            WHERE archived_at IS NULL
+            """,
+            (now_us,),
+        )
+        # Without the old offer the leader is told of the new deadline.
+        connection.execute(
+            """
+            UPDATE child_rooms SET expires_us = ?1, offered_epoch = NULL, offered_member_id = NULL
+            WHERE expires_us < ?1 AND room_id IN (SELECT room_id FROM rooms WHERE archived_at IS NULL)
+            """,
+            (now_us + _CHILD_LEASE // timedelta(microseconds=1),),
+        )
+
     def _replay_access_decision(
         self, connection: sqlite3.Connection, entry: LedgerEntry, now_us: int, now_text: str,
         notified: set[str], disabled: set[str],
@@ -13142,11 +13167,7 @@ class Collaboration:
                 found = self._private_room_to_check(connection, row["room_id"])
                 if found["needs_leader"] or row["room_id"] in made_private and not row["visible_to_enabled"]:
                     private_rooms_to_check.append(found)
-                    # A deadline from before the backup would leave no time to act on this.
-                    connection.execute(
-                        "UPDATE rooms SET leadership_grace_deadline_us = NULL "
-                        "WHERE room_id = ? AND archived_at IS NULL", (row["room_id"],),
-                    )
+            self._restart_open_room_deadlines(connection, now_us)
             rotate_generation(connection, self._new_id)
             connection.execute("DELETE FROM room_command_receipts")
             reconciled_seq = entries[-1].seq if entries else 0

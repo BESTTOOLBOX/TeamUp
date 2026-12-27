@@ -427,9 +427,8 @@ def state(core, room):
 
 
 def post(world, token, room):
-    world.core.read_board(token, room)
-    world.core.confirm_board(token, room, 1)
-    world.core.send_message(token, room, "1", "keep this")
+    world.core.confirm_board(token, room, world.core.read_board(token, room)["version"])
+    world.core.send_message(token, room, f"keep-{room}", "keep this")
 
 
 def kept(core, room):
@@ -439,12 +438,16 @@ def kept(core, room):
         ).fetchone()
 
 
-def let_time_pass(world, core, *awake):
-    """What the restored Server does in the first days after its start."""
-    for _ in range(60):
-        for token in awake:
+def let_time_pass(world, core, room=None, token=None):
+    """What the restored Server does in its first days, if ``token`` returns and posts, or nobody does."""
+    for hours in range(60):
+        if token is not None:
             core.record_leadership_heartbeat(token)
-        while core.sweep_private_rooms():
+            if hours % 12 == 0:
+                core.read_board(token, room)
+                core.confirm_board(token, room, 1)
+                core.send_message(token, room, f"after-{hours}", "back again")
+        while core.maintain_rooms():
             pass
         world.now += timedelta(hours=1)
 
@@ -469,7 +472,7 @@ def test_a_room_stays_open_for_those_who_were_trusted_when_it_became_private(wor
     assert checks["private_rooms_to_check"] == [
         {"room_id": room, "accounts": ["bobby"], "needs_leader": False}
     ]
-    let_time_pass(world, core, world.agent)
+    let_time_pass(world, core, room, world.agent)
     assert state(core, room) == ("private", None, world.agent_id, {world.owner["bobby"]})
     assert kept(core, room)
 
@@ -487,7 +490,7 @@ def test_an_unavailable_leader_can_be_replaced_within_a_day(world):
     followed = world.backup(backup)
     core, checks = world.reconcile(followed)
     assert checks["private_rooms_to_check"] == found
-    while core.sweep_private_rooms():
+    while core.maintain_rooms():
         pass
     world.now += timedelta(hours=23)
     app = server_main.create_app(followed, clock=lambda: world.now, reconciliation_ledger_path=world.ledger)
@@ -500,7 +503,7 @@ def test_an_unavailable_leader_can_be_replaced_within_a_day(world):
             json={"member_id": agent["member_id"]},
         )
     assert answer.status_code == 200 and answer.json()["joined"], answer.text
-    let_time_pass(world, core, world.agent)
+    let_time_pass(world, core, room, world.agent)
     assert state(core, room)[:3] == ("private", None, world.agent_id)
     assert kept(core, room)
 
@@ -629,7 +632,7 @@ def test_a_private_room_that_loses_its_last_member_is_named(world, access):
     second_id = core.get_member(second)["member_id"]
     refused(core.join_room, second, room, code="forbidden")
     core.recover_room_leadership(world.session["bobby"], room, second_id)
-    let_time_pass(world, core, second)
+    let_time_pass(world, core, room, second)
     assert state(core, room)[:3] == ("private", None, second_id) and kept(core, room)
 
 
