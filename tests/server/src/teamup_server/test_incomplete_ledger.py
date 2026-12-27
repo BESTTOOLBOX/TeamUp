@@ -683,10 +683,28 @@ class Everything(History):
         change(Named(), room)
 
     def private_for_a_while(self):
-        room = self.led()
+        room = self.one([room for (room,) in self.rows(
+            "SELECT room_id FROM rooms JOIN room_leadership USING (room_id) WHERE visibility = 'public' "
+            "AND archived_at IS NULL AND leader_member_id IS NOT NULL "
+            "AND room_id NOT IN (SELECT room_id FROM child_rooms) ORDER BY name"
+        )])
         account = self.leading(room)[0]
         self.world.set_visibility(room, "private", who=account)
         self.world.set_visibility(room, "public", who=account)
+
+    def unhide(self):
+        room = self.hidden()
+        self.core.disable_room_visible_to(self.world.session[self.leading(room)[0]], room, self.revision(room))
+
+    def hide_twice(self):
+        """With one more trusted account the second time."""
+        room = self.led()
+        account = self.world.session[self.leading(room)[0]]
+        self.core.enable_room_visible_to(account, room, self.revision(room))
+        self.core.disable_room_visible_to(account, room, self.revision(room))
+        other = self.one(sorted(set(self.agents) - self.trusted(room)))
+        self.core.update_trusted_pool_directly(account, room, self.revision(room), [self.world.owner[other]], [])
+        self.core.enable_room_visible_to(account, room, self.revision(room))
 
     def rebind(self):
         name = self.one(self.agents)
@@ -791,7 +809,8 @@ class Everything(History):
 
 ALL_WEIGHTS = WEIGHTS | {
     "visibility": 14, "change_password": 6, "grant": 10, "revoke": 10, "rebind": 8, "invite": 4,
-    "hidden_room": 2, "list_change": 5, "fence": 4, "private_for_a_while": 8, "retire": 3,
+    "hidden_room": 2, "list_change": 5, "fence": 4, "private_for_a_while": 12, "retire": 3,
+    "hide_twice": 5, "unhide": 3, "room": 3,
 }
 
 
@@ -818,6 +837,37 @@ def assert_a_newer_entry_counts(history, room, accepted, older):
     return True
 
 
+def assert_a_later_hiding_counts(history, room, accepted, older):
+    """The same for a hidden room: it is opened, and hidden again without one of its trusted accounts."""
+    world = history.world
+    core = world.open(accepted)
+    pool = "SELECT owner_id FROM room_trusted_pool WHERE room_id = ? ORDER BY owner_id"
+    try:
+        account = history.leading(room)[0]
+        others = [owner for (owner,) in rows(core, pool, room) if owner != world.owner[account]]
+        session = world.session[account]
+
+        def step(change, *rest):
+            change(session, room, rows(core, "SELECT policy_revision FROM rooms WHERE room_id = ?", room)[0][0], *rest)
+
+        step(core.disable_room_visible_to)
+        step(core.update_trusted_pool_directly, [], others[:1])
+        step(core.enable_room_visible_to)
+        trusted = rows(core, pool, room)
+    except CollaborationError:
+        return False  # it has no leader, or trusts nobody else
+    finally:
+        core.close()
+    core, result, _ = accept(world, older)
+    assert not result["incomplete_ledger"]["applied_here"]
+    assert (hidden_rooms(core) >= {room}, rows(core, pool, room)) == (True, trusted)
+    return True
+
+
+def hidden_rooms(core):
+    return {room for (room,) in rows(core, "SELECT room_id FROM rooms WHERE visible_to_enabled = 1")}
+
+
 def assert_held_rooms_stay_public(world, database):
     """The strict way, without the witness. A lost note proves that the older entries were applied.
 
@@ -831,11 +881,12 @@ def assert_held_rooms_stay_public(world, database):
         core, "SELECT room_id, digest FROM access_decisions WHERE room_id IN (SELECT room_id FROM rooms) "
         "AND access = 'room'",
     ) if digest not in left}
+    hidden = hidden_rooms(core)
     core.close()
     core, result, _ = accept(world, database)
     assert not result["incomplete_ledger"]["applied_here"]
     after = {room for (room,) in rows(core, "SELECT room_id FROM rooms WHERE visibility = 'public'")}
-    assert public & held <= after
+    assert public & held <= after and hidden <= hidden_rooms(core)
     return public & held & {
         entry["payload"]["room_id"] for entry in world.entries() if entry["kind"] == "room_made_private"
     }
@@ -855,9 +906,21 @@ def public_again(history, entries):
     return min(((len(entries) - places[-1], room) for room, places in made.items() if len(places) > 1), default=(0, None))
 
 
+def hidden_again(history, entries):
+    """How many entries to lose so that a hidden room keeps only an older hiding, and the room."""
+    hidden = {room for (room,) in history.rows(
+        "SELECT room_id FROM rooms WHERE visible_to_enabled = 1 AND archived_at IS NULL"
+    )}
+    hidings = {}
+    for at, entry in enumerate(entries):
+        if entry["kind"] in ("visible_to_trusted", "visible_to_enabled") and entry["payload"]["room_id"] in hidden:
+            hidings.setdefault(entry["payload"]["room_id"], []).append(at)
+    return min(((len(entries) - places[-1], room) for room, places in hidings.items() if len(places) > 1), default=(0, None))
+
+
 def test_a_proven_loss_changes_nothing_whatever_was_decided(first_world, tmp_path):
     """And an ordinary run afterwards undoes nothing: this database lacks no decision."""
-    lost_kinds, proven, after_a_restore, stayed_public, went_on = set(), 0, 0, 0, 0
+    lost_kinds, proven, after_a_restore, stayed_public, went_on, hid_again = set(), 0, 0, 0, 0, 0
     for seed in range(7):
         path = tmp_path / str(seed)
         path.mkdir()
@@ -875,7 +938,8 @@ def test_a_proven_loss_changes_nothing_whatever_was_decided(first_world, tmp_pat
             whole, seen, entries = world.ledger.read_bytes(), witness(world).read_bytes(), world.entries()
             first, last = heads(world.db)[0], heads(world.db)[-1]
             again, room = public_again(history, entries)
-            for count in {1, again, random.choice([last - first, random.randint(1, max(1, last - first))])} - {0}:
+            twice, hidden = hidden_again(history, entries)
+            for count in {1, again, twice, random.choice([last - first, random.randint(1, max(1, last - first))])} - {0}:
                 if first > last - count:
                     continue
                 copy, strict, older = (world.backup() for _ in range(3))
@@ -883,7 +947,7 @@ def test_a_proven_loss_changes_nothing_whatever_was_decided(first_world, tmp_pat
                     with closing(sqlite3.connect(each)) as connection, connection:
                         connection.execute("DELETE FROM room_log")  # as in a busy room
                 lose(world, count)
-                if count == again or random.random() < 0.1:
+                if count in (again, twice) or random.random() < 0.1:
                     stayed_public += len(assert_held_rooms_stay_public(world, strict))
                     witness(world).write_bytes(seen)
                 assert accept_unchanged(world, copy), (seed, step, count)
@@ -892,6 +956,8 @@ def test_a_proven_loss_changes_nothing_whatever_was_decided(first_world, tmp_pat
                 assert access(copy) == before, (seed, step, count)
                 if count == again:
                     went_on += assert_a_newer_entry_counts(history, room, copy, older)
+                elif count == twice:
+                    hid_again += assert_a_later_hiding_counts(history, hidden, copy, older)
                 proven += 1
                 after_a_restore += first > 0
                 lost_kinds |= {decided(entry) for entry in entries[-count:]}
@@ -899,7 +965,7 @@ def test_a_proven_loss_changes_nothing_whatever_was_decided(first_world, tmp_pat
                 witness(world).write_bytes(seen)
         history.stop_reading()
     assert proven > 100 and after_a_restore > 50, (proven, after_a_restore)
-    assert stayed_public > 5 and went_on > 5, (stayed_public, went_on)
+    assert min(stayed_public, went_on, hid_again) > 5, (stayed_public, went_on, hid_again)
     assert lost_kinds == set(DECISIONS), set(DECISIONS) - lost_kinds
 
 
@@ -1203,6 +1269,119 @@ def test_without_a_common_head_the_older_entries_are_applied(world):
     core, result, _ = accept(world, world.db)
     assert not result["incomplete_ledger"]["applied_here"]
     assert rows(core, "SELECT visibility FROM rooms WHERE room_id = ?", room) == [("private",)]
+
+
+def step(world, change, room, *rest, who="alice"):
+    """A change of the visibility or of the trusted accounts, by the account of the leader."""
+    ((revision,),) = rows(world.core, "SELECT policy_revision FROM rooms WHERE room_id = ?", room)
+    change(world.session[who], room, revision, *rest)
+
+
+def hidden_twice(world):
+    """Hidden, opened, and hidden again when bobby is trusted too."""
+    room = private_room(world, "Twice")
+    hide(world, room)
+    step(world, world.core.disable_room_visible_to, room)
+    trust(world, room, add=["bobby"])
+    hide(world, room)
+    return room
+
+
+@pytest.mark.parametrize("proven", [True, False])
+def test_a_room_that_was_hidden_twice_stays_hidden_when_the_second_time_is_lost(world, proven):
+    """Its earlier entry is no later hiding, neither in this run nor in an ordinary one afterwards."""
+    room = hidden_twice(world)
+    lose(world)
+    before = access(world.db)
+    if proven:
+        assert accept_unchanged(world, world.db)
+        world.reconcile(world.db)
+        assert access(world.db) == before
+        return
+    witness(world).unlink()
+    core, result, _ = accept(world, world.db)
+    assert not result["incomplete_ledger"]["applied_here"]
+    assert hidden_rooms(core) == {room} and room in {item["room_id"] for item in result["rooms_to_check"]}
+    accounts = {world.owner["alice"], world.owner["bobby"]}
+    assert {row[0] for row in rows(core, "SELECT owner_id FROM room_visible_to WHERE room_id = ?", room)} == accounts
+    core, _ = world.reconcile(world.db)
+    assert {row[0] for row in rows(core, "SELECT owner_id FROM room_trusted_pool WHERE room_id = ?", room)} == accounts
+
+
+def test_a_hiding_after_an_accepted_loss_replaces_the_lost_one(world):
+    """It cannot name the lost one, because the deployment has forgotten it."""
+    room = hidden_twice(world)
+    backup = world.backup()
+    lose(world)
+    accept(world, world.db)
+    world.core = world.open()
+    step(world, world.core.disable_room_visible_to, room)
+    trust(world, room, remove=["bobby"])
+    hide(world, room)
+    core, result, _ = accept(world, backup)
+    assert not result["incomplete_ledger"]["applied_here"]
+    assert hidden_rooms(core) == {room}
+    for table in ("room_visible_to", "room_trusted_pool"):
+        assert rows(core, f"SELECT owner_id FROM {table} WHERE room_id = ?", room) == [(world.owner["alice"],)]
+
+
+def test_a_room_that_was_open_again_stays_open_when_a_later_hiding_is_lost(world):
+    """Nothing shows it, so the answer names the room."""
+    room = private_room(world, "Open again")
+    hide(world, room)
+    step(world, world.core.disable_room_visible_to, room)
+    backup = world.backup()
+    hide(world, room)
+    lose(world)
+    core, result, _ = accept(world, backup)
+    assert not result["incomplete_ledger"]["applied_here"]
+    assert hidden_rooms(core) == set() and [item["room_id"] for item in result["rooms_to_check"]] == [room]
+
+
+@pytest.mark.parametrize("proven", [True, False])
+def test_a_hiding_that_failed_never_counts_for_the_lost_one(world, monkeypatch, proven):
+    """It is older than the lost one, and names a trusted account less."""
+    room = private_room(world, "Failed")
+    hide(world, room)
+    step(world, world.core.disable_room_visible_to, room)
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError):
+        def stop(*_):
+            raise RuntimeError
+        patch.setattr(Collaboration, "_note_visibility_decision", stop)
+        hide(world, room)
+    trust(world, room, add=["bobby"])
+    hide(world, room)
+    assert [entry["kind"] for entry in world.entries()] == ["visible_to_enabled"] * 3
+    lose(world)
+    if not proven:
+        witness(world).unlink()
+    _, result, _ = accept(world, world.db)
+    assert result["incomplete_ledger"]["applied_here"] is proven
+    core, _ = world.reconcile(world.db)
+    pool = rows(core, "SELECT owner_id FROM room_trusted_pool WHERE room_id = ?", room)
+    assert {owner for (owner,) in pool} == {world.owner["alice"], world.owner["bobby"]}
+
+
+def test_a_removal_after_an_accepted_loss_holds_in_a_room_whose_hiding_is_lost(world):
+    """The note that the room was hidden is gone. A backup from the hidden time lists the account."""
+    room = private_room(world, "Hidden once")
+    world.core.invite_to_room(world.lead, room, world.agent_id, str(uuid4()))
+    world.core.join_room(world.agent, room)
+    hide(world, room)
+    lose(world)
+    accept(world, world.db)
+    world.core = world.open()
+    assert rows(world.core, "SELECT COUNT(*) FROM room_visible_to WHERE room_id = ?", room) == [(2,)]
+    backup = world.backup()
+    step(world, world.core.disable_room_visible_to, room)
+    ((membership,),) = rows(
+        world.core, "SELECT membership_id FROM room_members WHERE room_id = ? AND member_id = ?", room, world.agent_id
+    )
+    world.core.remove_room_member(world.lead, room, world.agent_id, membership)
+    core, _ = world.reconcile(backup)
+    assert hidden_rooms(core) == {room}
+    with pytest.raises(CollaborationError):
+        core.join_room(world.agent, room)
 
 
 def test_a_backup_from_before_an_accepted_loss_is_told_of_it(world):

@@ -135,6 +135,9 @@ EXCEPTIONS = {
         "Known gap: an account removed from the trusted accounts is trusted again.",
     ("update_trusted_pool_directly", "room_trusted_pool", "-"):
         "Known gap: an account removed from the trusted accounts is trusted again.",
+    ("disable_room_visible_to", "?", "-"):
+        "A hidden room opened again: the restored room is hidden, with the list of the backup.",
+    ("disable_room_visible_to", "rooms", "visible_to_enabled"): "As above.",
     ("renew_account_session", "account_sessions", "expires_at"): "It only prolongs a live session.",
     ("open_local_owner_session", "account_sessions", "expires_at"):
         "It only prolongs the local owner's session, and leaves a revoked one alone.",

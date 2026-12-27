@@ -11,10 +11,12 @@ import tempfile
 import threading
 import weakref
 from contextlib import closing
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import httpx
@@ -24,6 +26,11 @@ from teamup_server.main import create_app
 from teamup_server.presence import Presence
 
 from tests._private import private_data_dir
+
+if TYPE_CHECKING:
+    from tests.server.src.teamup_server.test_room_visibility_conversion_restore import (
+        Deployment,
+    )
 
 PASSWORD = "a sufficiently long test password"
 #: Accounts every prepared database holds, each with an enrollment session.
@@ -135,6 +142,41 @@ def prepared_database() -> tuple[bytes, dict[str, Account]]:
         return path.read_bytes(), accounts
 
 
+@dataclass(frozen=True)
+class Kept:
+    """The files of a finished setup, so that many tests start from it and only one builds it.
+
+    Its Server must be closed. Each test gets its own copy of the files and of ``people``.
+    """
+
+    files: dict[str, bytes]
+    now: datetime
+    builder: object  # the World or deployment that ``people`` may refer to
+    people: object
+
+    @classmethod
+    def of(cls, builder: World | Deployment, people: object) -> Kept:
+        root = builder.root
+        for database in root.glob("*.db"), root.glob("*.sqlite3"):
+            for path in database:
+                with closing(sqlite3.connect(path)) as connection:
+                    connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        files = {path.name: path.read_bytes() for path in root.iterdir() if path.is_file()}
+        return cls({
+            name: content for name, content in files.items() if not name.endswith(("-wal", "-shm"))
+        }, builder.clock.now, builder, people)
+
+    def put(self, target: World | Deployment) -> object:
+        root = target.root
+        for name, content in self.files.items():
+            for stale in (f"{name}-wal", f"{name}-shm"):
+                (root / stale).unlink(missing_ok=True)
+            (root / name).touch(mode=0o600)
+            (root / name).write_bytes(content)
+        target.clock.now = self.now
+        return deepcopy(self.people, {id(self.builder): target})
+
+
 @dataclass
 class World:
     """One Server on one database, driven only through its public HTTP API."""
@@ -174,6 +216,18 @@ class World:
             allow_room_hiding=self.hiding,
             reconciliation_ledger_path=ledger_path,
         )) if self.composed else None
+
+    def keep(self, people: object) -> Kept:
+        self.core.close()
+        return Kept.of(self, people)
+
+    def begin_from(self, kept: Kept) -> object:
+        """Go on from a kept setup instead of the empty Server; return who and what is in it."""
+        self.core.close()
+        self.core, self._watch, self._version = None, None, None
+        people = kept.put(self)
+        self.start()
+        return people
 
     def send(self, method: str, path: str, **options):
         """One raw HTTP request to this World's Server."""
@@ -354,6 +408,9 @@ def room_requests(ids: dict[str, str]) -> dict[str, list[tuple[str, dict | None]
         "POST /v1/account/rooms/{room_id}/visible-to/enable": [
             ("", {"policy_revision": 1}), ("", {"policy_revision": 99}),
         ],
+        "POST /v1/account/rooms/{room_id}/visible-to/disable": [
+            ("", {"policy_revision": 1}), ("", {"policy_revision": 99}),
+        ],
         "POST /v1/account/rooms/{room_id}/visible-to/revoke": [("", {"username": "alice"})],
         "POST /v1/rooms/{room_id}/archive": [("", None)],
         "POST /v1/rooms/{room_id}/board": [("", {"version": 1, "rules": "r", "protocol": "p"})],
@@ -464,6 +521,9 @@ class HiddenRoomModel:
         self.listed = {"alice"}
         self.trusted = {"alice"}
         self.fenced: set[str] = set()
+        # Every forced removal, lifted or not: hiding the room again makes each a fence.
+        self.removed: set[str] = set()
+        self.child_removed: set[str] = set()
         self.inside: set[str] = {self.lead.member_id, self.side.member_id}
         world.join(self.side, self.room_id)
         # At most one live child. Its list is the root's; its fences and pool are its own.
@@ -565,6 +625,7 @@ class HiddenRoomModel:
         self.world.remove(self.lead, self.room_id, member)
         self.inside.discard(member.member_id)
         self.fenced.add(member.account.username)
+        self.removed.add(member.account.username)
         return f"remove {member.name}"
 
     def readmit(self, rng: random.Random) -> str:
@@ -677,6 +738,7 @@ class HiddenRoomModel:
         self.world.remove(self.side, self.child_id, member)
         self.child_inside.discard(member.member_id)
         self.child_fenced.add(member.account.username)
+        self.child_removed.add(member.account.username)
         return f"remove {member.name} from child"
 
     def archive(self, rng: random.Random) -> str:
@@ -690,6 +752,25 @@ class HiddenRoomModel:
     def _no_child(self) -> None:
         self.child_id, self.child_inside = None, set()
         self.child_fenced, self.child_trusted = set(), set()
+        self.child_removed = set()
+
+    def open_and_hide(self, rng: random.Random) -> str:
+        """The lead's human opens the room and hides it again; whoever is there then is listed."""
+        assert self.lost is None and not self.archived, "closed rooms would stay open"
+        world, human, url = self.world, self.lead.account, f"/v1/account/rooms/{self.room_id}/visible-to"
+        ((revision,),) = world.rows("SELECT policy_revision FROM rooms WHERE room_id = ?", self.room_id)
+        world.ok(human, "POST", f"{url}/disable", {"policy_revision": revision})
+        for member in self.members:
+            assert self.room_id in world.directory_ids(member), (member.name, self.history)
+            if member.member_id not in self.inside:
+                assert world.post(member, f"/v1/rooms/{self.room_id}/join").status_code == 403, self.history
+        world.ok(human, "POST", f"{url}/enable", {"policy_revision": revision + 1})
+        inside = self.inside | self.child_inside
+        self.listed = {"alice"} | self.trusted | self.child_trusted | {
+            member.account.username for member in self.members if member.member_id in inside
+        }
+        self.fenced, self.child_fenced = set(self.removed), set(self.child_removed)
+        return "open and hide again"
 
     def revive(self, rng: random.Random) -> str:
         """Every trusted agent goes away, the rooms close, and the lead's human revives the root.
@@ -974,7 +1055,7 @@ _ROOT_DECIDES = (
 _REVOKED_AND_LISTED_AGAIN = (
     ("leave", "carol"), ("revoke", "carol"), ("grant_by_agent", "carol"), ("claim_lost_child", "carol"),
 )
-REVIVAL_HISTORIES = {
+FIXED_HISTORIES = {
     "child as a root": (
         *_CHILD_WITH_EVERYBODY, ("remove_from_child", "erin"), ("lose_child", ""), *_ROOT_DECIDES,
         ("revive_lost_child_as_root", ""), ("grant_by_agent", "carol"),
@@ -1037,6 +1118,16 @@ REVIVAL_HISTORIES = {
     "listed again in the revived root": (
         *_CHILD_WITH_EVERYBODY, ("revive", ""), ("join", "carol"), *_REVOKED_AND_LISTED_AGAIN,
         ("revive_lost_child_as_root", ""),
+    ),
+    # Opened and hidden again: the old list is gone, and every removal counts again.
+    "opened and hidden again": (
+        *_CHILD_WITH_EVERYBODY, ("remove", "dave"), ("grant_by_human", "dave"), ("join", "dave"),
+        ("remove_from_child", "erin"), ("grant_by_agent", "bobby"), ("open_and_hide", ""),
+        ("join", "bobby"),  # was listed, was never inside, and is not listed any more
+        ("restart", ""), ("leave", "dave"), ("join", "dave"),  # held out again
+        ("grant_by_human", "dave"), ("join", "dave"), ("join_child", "erin"),  # held out of the child
+        ("leave", "carol"), ("remove_from_child", "carol"), ("open_and_hide", ""),
+        ("revoke", "carol"), ("join", "carol"),
     ),
 }
 

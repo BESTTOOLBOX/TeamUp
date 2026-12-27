@@ -1,7 +1,7 @@
 import sys
 
 import pytest
-from argon2 import PasswordHasher
+from argon2 import PasswordHasher, Type
 from teamup_core import collaboration
 from teamup_server.private_paths import create_private_directory
 
@@ -29,3 +29,15 @@ def first_world(tmp_path_factory):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(collaboration, "_PASSWORD_HASHER", PasswordHasher(1, 8, 1))
         return World(private_root(tmp_path_factory, "first-world"))
+
+
+@pytest.fixture
+def quick_password_hash(monkeypatch):
+    """The product's Argon2 with the lowest cost, for tests that are not about passwords.
+
+    A Server hashes a password that nobody has whenever it starts, and a restore test starts
+    several. A digest names its own cost, so one made with either cost is checked as usual.
+    """
+    monkeypatch.setattr(collaboration, "_PASSWORD_HASHER", PasswordHasher(
+        time_cost=1, memory_cost=8, parallelism=1, type=Type.ID,
+    ))
