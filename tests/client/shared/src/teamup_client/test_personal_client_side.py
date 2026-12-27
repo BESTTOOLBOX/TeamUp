@@ -97,6 +97,21 @@ def test_a_personal_profile_refuses_fields_of_a_shared_one(socket_dir, data_dir,
 
 
 @needs_personal_server
+def test_the_clients_socket_is_never_the_servers(socket_dir, data_dir):
+    link = socket_dir / "link"
+    link.symlink_to(data_dir)
+    for directory in (data_dir, link):
+        path = write_profile(
+            socket_dir, personal_server=str(data_dir), socket_path=str(directory / "server.sock"),
+        )
+        with pytest.raises(ConfigError, match="socket of the personal Server"):
+            read_config(path)
+    read_config(write_profile(
+        socket_dir, personal_server=str(data_dir), socket_path=str(data_dir / "client.sock"),
+    ))
+
+
+@needs_personal_server
 def test_a_personal_profile_offers_no_connection_change(socket_dir, data_dir):
     """Its Server has no HTTPS address that the Workspace could move to."""
     path = write_profile(socket_dir, personal_server=str(data_dir), account_token=TOKEN)
