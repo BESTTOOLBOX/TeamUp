@@ -44,12 +44,12 @@ def test_a_first_start_signs_in_and_a_restart_keeps_everything(ws):
         assert heard(desk, 0, room) == heard(desk, 1, room) == BOTH
         assert [stat.S_IMODE(path.stat().st_mode) for path in (
             desk.data_dir, desk.data_dir / "owner.key", desk.data_dir / "server.sock",
-            desk.profile, desk.home / "personal-server.log",
+            desk.profile, desk.home / "client.sock.personal-server.log",
         )] == [0o700, 0o600, 0o600, 0o600, 0o600]
         # Nothing of it listens on the network, and no secret is in a log.
         [pid] = server_pids(desk.data_dir)
         secrets_ = [token, server.key(desk.data_dir)]
-        logs = http.process.text() + (desk.home / "personal-server.log").read_text()
+        logs = http.process.text() + (desk.home / "client.sock.personal-server.log").read_text()
         assert not any(secret in logs for secret in secrets_)
     # The Server ends with its Client.
     wait_for(lambda: not server_pids(desk.data_dir), timeout=20, what="the Server's end")
@@ -167,6 +167,7 @@ def test_a_shared_profile_shows_the_password_form_and_leaves_the_personal_folder
     personal = Desk(ws)
     with personal.console() as http:
         assert works(http)
+    assert server_pids(personal.data_dir) == []  # A Client ends after its Server.
     key = personal.data_dir / "owner.key"
     # A file that cannot be opened: a read of it would fail the start.
     key.chmod(0)

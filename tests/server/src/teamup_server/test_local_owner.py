@@ -125,6 +125,15 @@ def test_another_server_has_no_proof_routes(tmp_path):
             assert http.post(f"/v1/personal/{route}", json={}).status_code == 404
 
 
+def test_a_system_without_a_peer_check_is_refused(monkeypatch, capsys, tmp_path):
+    from teamup_server import personal as mode_module
+
+    monkeypatch.setattr(sys, "platform", "freebsd14")
+    with pytest.raises(SystemExit) as stop:
+        mode_module.arguments(["--data-dir", os.fspath(tmp_path / "data")])
+    assert stop.value.code == 2 and "which user" in capsys.readouterr().err
+
+
 def test_native_windows_is_refused(monkeypatch, capsys, tmp_path):
     from teamup_server import personal as mode_module
 

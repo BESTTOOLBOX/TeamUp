@@ -352,6 +352,17 @@ def test_a_key_that_a_killed_start_did_not_publish_is_replaced(data_dir):
     assert not (data_dir / "owner.key.new").exists()
 
 
+def test_a_socket_that_cannot_be_created_is_refused_in_plain_words(data_dir):
+    process = personal.start(data_dir, program=(
+        "from teamup_server import main, personal\n"
+        "def bind(self, path): raise PermissionError(13, 'Permission denied')\n"
+        "personal._OwnerListener.bind = bind\nmain.main()"
+    ))
+    message = process.communicate(timeout=PROCESS_START_TIMEOUT)[1]
+    assert process.returncode == 2 and "server.sock cannot be created (Permission denied)" in message
+    assert "Traceback" not in message
+
+
 def test_a_plain_file_in_the_place_of_the_socket_is_refused_and_kept(data_dir):
     data_dir.mkdir(0o700)
     (data_dir / "server.sock").write_text("someone's notes")

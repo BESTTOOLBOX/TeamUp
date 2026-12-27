@@ -57,16 +57,18 @@ class Desk:
     @contextmanager
     def console(self, flag="--desktop-console"):
         process = self.spawn(flag)
-        launch = wait_for(lambda: LAUNCH.search(process.text()), process, PROCESS_START_TIMEOUT, "the Console")
-        origin, bearer, private = launch.groups()
-        transport = httpx.HTTPTransport(uds=private) if private else None
-        with httpx.Client(
-            base_url=origin, headers={"Authorization": f"Bearer {bearer}", "Origin": origin},
-            timeout=21, trust_env=False, transport=transport,
-        ) as http:
-            http.process = process
-            yield http
-        process.stop()
+        try:
+            launch = wait_for(lambda: LAUNCH.search(process.text()), process, PROCESS_START_TIMEOUT, "the Console")
+            origin, bearer, private = launch.groups()
+            transport = httpx.HTTPTransport(uds=private) if private else None
+            with httpx.Client(
+                base_url=origin, headers={"Authorization": f"Bearer {bearer}", "Origin": origin},
+                timeout=21, trust_env=False, transport=transport,
+            ) as http:
+                http.process = process
+                yield http
+        finally:
+            process.stop()
 
     def ask(self, who, method, **params):
         return asyncio.run(call(self.socket, self.bindings[who]["binding_key"], method, params))
