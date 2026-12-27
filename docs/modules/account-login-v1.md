@@ -40,6 +40,10 @@ On headless activation the Client checks immediately and then every minute while
 
 Verification on macOS arm64 with Python 3.13 used `python -m pytest -q tests/system/test_headless_renewal.py`. Forty-four tests passed. The system test uses a disposable Server, an in-process ASGI transport and a controlled clock. It verifies 16 simulated hours across a Client restart, then password revocation, without Console traffic. It does not exercise a live TLS or SSH deployment.
 
+### Transport tickets (#577)
+
+An enrollment-purpose account token can obtain a one-time [transport ticket](client-server-v1.md#server-identity-and-transport-tickets-577), which the Client uses to check that another address leads to the same Server and account. A ticket is not a login: it authorizes no account, member or console route. The account token itself is unchanged by a [connection change](client-console.md#changing-a-workspaces-connection-577) and stays in the profile. A renewable headless login is bound to its transport, so after a change its renewal secret is no longer used and the session ends at its existing deadline; run `teamup-client login --renewable` again.
+
 ### Session status for the macOS Workspace
 
 Gateway exposes `GET /v1/auth/capabilities?include_session_status=true` to the Client through its configured verified transport. The macOS Workspace and the [browser and Windows Consoles](client-console.md#revoked-sessions-on-browser-and-windows-consoles) use it. Collaboration classifies the presented enrollment-purpose bearer in the same transaction that reads account capabilities. A current credential returns the usual capabilities and honors `include_owner=true`.
