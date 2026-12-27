@@ -10144,8 +10144,10 @@ class Collaboration:
     def _replay_conversion(
         self, connection: sqlite3.Connection, entries: list[LedgerEntry], now_us: int, now_text: str,
         notified: set[str],
-    ) -> bool:
-        """Hide a room that is still open in a restored snapshot.
+    ) -> list[dict] | None:
+        """Hide a room that is still open in a restored snapshot; None if there is none.
+
+        Returns the rooms of the family whose trust no entry confirms, with those accounts.
 
         ``entries`` are its conversions, more than one if the first did not commit. All of
         them have to list an account. An entry may come from a conversion that never
@@ -10159,7 +10161,7 @@ class Collaboration:
             "SELECT 1 FROM rooms WHERE room_id = ? AND archived_at IS NULL AND visible_to_enabled = 0",
             (room_id,),
         ).fetchone() is None:
-            return False
+            return None
         family = self._visible_family(connection, room_id)
         marks = ",".join("?" for _ in family)
         recorded = [
@@ -10173,6 +10175,7 @@ class Collaboration:
             (*family, *family),
         )}.intersection(*(entry.payload["owner_ids"] for entry in entries))
         pools: dict[str, set[str]] = {}
+        unconfirmed: list[dict] = []
         for family_room in sorted(family, key=lambda each: each != room_id):  # the root first
             before = set(self._trusted_owners(connection, family_room))
             chosen = set.intersection(*(
@@ -10181,7 +10184,19 @@ class Collaboration:
             # If the pool changed completely, it goes to whom the snapshot has inside. Without
             # anybody of them a child goes to whom the root trusts. Only the root keeps the
             # snapshot's own trust, so that somebody can act.
-            pools[family_room] = before & chosen or chosen & listed or pools.get(room_id, before)
+            pools[family_room] = before & chosen or chosen & listed
+            if not pools[family_room]:
+                fallback = pools.get(room_id, before) if family_room != room_id else before
+                removed = {owner for rooms in recorded for owner in rooms.get(family_room, {}).get("fenced", ())}
+                # Whoever was removed comes back only if nobody else is left: a fence does not
+                # bind a trusted account, and a room that trusts nobody closes and is purged.
+                pools[family_room] = fallback - removed or fallback
+                unconfirmed.append({"room_id": family_room, "accounts": [
+                    row["username"] for row in connection.execute(
+                        "SELECT username FROM accounts WHERE owner_id IN (SELECT value FROM json_each(?)) ORDER BY username",
+                        (json.dumps(sorted(pools[family_room])),),
+                    )
+                ]})
         for family_room, trusted in pools.items():
             listed |= trusted
             connection.execute(
@@ -10227,7 +10242,7 @@ class Collaboration:
             notified.update(self._reconcile_room_roles(
                 connection, family_room, now_us, cause="restore_reconcile"
             ))
-        return True
+        return unconfirmed
 
     def revoke_room_visibility(self, account_token: str, room_id: str, username: str) -> dict:
         """A signed-in human of the room's trusted pool removes one account from the list."""
@@ -12464,6 +12479,7 @@ class Collaboration:
         applied_visibility_revocations = 0
         applied_visibility_fences = 0
         hidden_rooms_to_check: list[str] = []
+        trust_to_check: list[dict] = []
         applied_closures = 0
         applied_account_disables = 0
         applied_membership_revocations = 0
@@ -12599,10 +12615,13 @@ class Collaboration:
                 elif entry.kind == "visible_to_enabled":
                     rid = str(payload["room_id"])
                     self._note_visibility_decision(connection, rid, entry)
-                    if (undecided := conversions.pop(rid, None)) and self._replay_conversion(
+                    undecided = conversions.pop(rid, None)
+                    unconfirmed = self._replay_conversion(
                         connection, undecided, now_us, now_text, notified_reconcile
-                    ):
+                    ) if undecided else None
+                    if unconfirmed is not None:
                         hidden_rooms_to_check.append(rid)
+                        trust_to_check += unconfirmed
                 elif entry.kind == "visible_to_fenced":
                     rid = str(payload["room_id"])
                     oid = str(payload["owner_id"])
@@ -12758,6 +12777,7 @@ class Collaboration:
             "applied_visibility_revocations": applied_visibility_revocations,
             "applied_visibility_fences": applied_visibility_fences,
             "hidden_rooms_to_check": hidden_rooms_to_check,
+            "trust_to_check": trust_to_check,
             "purged_private_rooms": purged_rooms,
             "expired_invitations": revoked_invitations,
             "cleaned_disabled_accounts": cleaned_accounts,

@@ -609,8 +609,11 @@ A [hidden room](room-visibility.md) is a room that only the accounts on its `vis
 - **Look at `hidden_rooms_to_check`.** A room that was made hidden after the snapshot is an open room in it. The restore hides it again, lets in only accounts that the snapshot and the ledger entry both have in it, and names it. If they have no trusted account in common that could manage the room, the snapshot's trusted accounts keep it:
 
   ```json
-  "hidden_rooms_to_check": ["<room ID>"]
+  "hidden_rooms_to_check": ["<room ID>"],
+  "trust_to_check": [{"room_id": "<room ID>", "accounts": ["alice"]}]
   ```
+
+  **Look at `trust_to_check` first, before anyone uses the Server.** It names the rooms whose trusted accounts changed completely after the snapshot, and the accounts that are trusted there now only because of the backup. **One of them can be somebody who was removed from the room before it was hidden.** That account can read and manage the hidden room again. Ask the people of that room who should manage it. If the accounts are right, nothing is to be done. If not, a named account can add the right one under **Trusted accounts**, and that one then removes it there, removes its members, and takes it off the list. If the named account must not see the room again at all, do not put this restored database into use: restore a newer backup, one from after the change of trust.
 
   A person who is trusted in the room opens its settings, looks at the trusted accounts and the accounts that can see it, and adds who is missing. If the Server stopped at the moment when somebody hid the room, the room can be named here although it was still open before the restore; it is hidden now. [The rules](room-visibility.md#a-room-that-was-hidden-after-the-backup) are in the contract.
 - **Check who is trusted after a restore.** Changes of a hidden room's trusted pool are not in the ledger yet; a later release will record them. A restored room has the trusted pool of the snapshot. Somebody whose trust was removed after the backup is trusted again, unless a replayed revoke or a disabled account removed it, and somebody who was trusted after the backup is not. Go through the pool of every hidden room before people work in it again.
