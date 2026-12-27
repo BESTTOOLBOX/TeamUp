@@ -121,6 +121,131 @@ class Story:
 both_origins = pytest.mark.parametrize("origin", ["converted", "created"])
 
 
+# --- A forced removal while the room is open -------------------------------------------
+
+
+def _join_code(svc: Collaboration, member: dict[str, str], room_id: str) -> str:
+    return code(lambda: svc.join_room(member["token"], room_id))
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["open", "hidden-again"])
+@pytest.mark.parametrize(
+    ("origin", "backup"), [("converted", "before H1"), ("converted", "before U"), ("created", "before U")]
+)
+def test_somebody_removed_while_the_room_was_open_stays_out(
+    live: Deployment, origin: str, backup: str, again: bool
+) -> None:
+    story = Story(live, origin)
+    dave = story.people["dave"]
+    story.open()
+    story.remove_dave()
+    assert _join_code(live.svc, dave, story.room) == "forbidden"
+    if again:
+        story.hide_again()
+
+    svc, database, _ = story.restore(backup)
+    assert flags(database, story.room) == [HIDDEN]
+    assert dave["member_id"] not in inside(database, story.room)
+    assert fences(database) == {(story.room, "dave")}
+    # Still listed, he needs an invitation; not listed by the second hiding, he finds nothing.
+    assert _join_code(svc, dave, story.room) == ("not_found" if again else "forbidden")
+    if not again:
+        svc.grant_room_visibility_as_account(live.sessions["alice"], story.room, "dave")  # a person lets him back in
+        svc.join_room(dave["token"], story.room)
+
+
+def test_a_removed_member_that_the_backup_does_not_know_binds_its_account(live: Deployment) -> None:
+    story = Story(live, "created")
+    live.svc.grant_room_visibility_as_account(live.sessions["alice"], story.room, "erin")
+    backup = live.backup()  # erin is listed and has nobody inside
+    story.open()
+    newcomer = live.enroll("erin", "Second")
+    _enter(live, story.room, newcomer)
+    live.remove(story.room, newcomer)
+
+    svc, database, _ = live.restore(backup)
+    assert fences(database) == {(story.room, "erin")}
+    assert _join_code(svc, story.people["erin"], story.room) == "forbidden"
+
+
+def test_a_removal_from_an_open_child_binds_only_there(live: Deployment) -> None:
+    story = Story(live, "created")
+    child = live.child(story.room, "private")
+    _enter(live, child, story.people["dave"])
+    backup = live.backup()
+    story.open()
+    live.remove(child, story.people["dave"])
+
+    svc, database, _ = live.restore(backup)
+    assert fences(database) == {(child, "dave")}
+    assert story.people["dave"]["member_id"] in inside(database, story.room)
+    assert _join_code(svc, story.people["dave"], child) == "forbidden"
+
+
+def test_a_removed_account_that_the_backup_trusts_is_told(live: Deployment) -> None:
+    """The stated limit: a fence does not bind a trusted account, and trust is not in the ledger."""
+    story = Story(live, "created")
+    live.trust(story.room, add=("dave",))
+    backup = live.backup()
+    story.open()
+    live.trust(story.room, remove=("dave",))
+    story.remove_dave()
+
+    svc, database, summary = live.restore(backup)
+    assert summary["hidden_rooms_to_check"] == [story.room]
+    svc.join_room(story.people["dave"]["token"], story.room)
+    # Taken out of the trusted accounts, he is held out like everybody else.
+    ((revision,),) = rows(database, "SELECT policy_revision FROM rooms WHERE room_id = ?", story.room)
+    svc.leave_room(story.people["dave"]["token"], story.room)
+    svc.update_trusted_pool_directly(
+        live.sessions["alice"], story.room, revision, [], [live.owners["dave"]]
+    )
+    assert _join_code(svc, story.people["dave"], story.room) == "forbidden"
+
+
+def test_only_a_forced_removal_from_a_room_that_is_not_hidden_names_the_account(live: Deployment) -> None:
+    story = Story(live, "converted")
+    story.remove_dave()  # hidden: this has a fence entry
+    story.open()
+    live.svc.leave_room(story.people["carol"]["token"], story.room)
+    live.remove(story.room, story.people["bobby"])
+    named = {
+        entry["payload"]["member_id"]: entry["payload"].get("removed_owner_id")
+        for entry in live.entries() if entry["kind"] == "membership_revoked"
+    }
+    assert named == {
+        story.people["dave"]["member_id"]: None, story.people["carol"]["member_id"]: None,
+        story.people["bobby"]["member_id"]: live.owners["bobby"],
+    }
+    _, database, _ = live.restore(story.backups["before U"])
+    assert fences(database) == {(story.room, name) for name in ("bobby", "dave")}
+
+
+def test_a_removal_that_the_backup_holds_does_not_undo_what_came_after(live: Deployment) -> None:
+    story = Story(live, "created")
+    story.open()
+    story.remove_dave()
+    _enter(live, story.room, story.people["dave"])  # invited again
+    assert live.convert(story.room) == ["alice", "bobby", "carol", "dave"]
+    live.svc.grant_room_visibility_as_account(live.sessions["alice"], story.room, "dave")  # and let back in
+    assert fences(live.db) == set()
+    _, database, _ = live.restore(live.backup())
+    assert fences(database) == set()
+    assert story.people["dave"]["member_id"] in inside(database, story.room)
+
+
+def test_a_removal_from_an_ordinary_room_counts_when_the_restored_room_is_hidden(live: Deployment) -> None:
+    root, bob = live.room("private"), live.enroll("bobby", "Bob")
+    _enter(live, root, bob)
+    backup = live.backup()
+    live.remove(root, bob)
+    svc, database, _ = live.restore(backup)
+    assert flags(database, root) == [OPEN] and fences(database) == set()
+    ((revision,),) = rows(database, "SELECT policy_revision FROM rooms WHERE room_id = ?", root)
+    svc.enable_room_visible_to(live.sessions["alice"], root, revision)
+    assert fences(database) == {(root, "bobby")}
+
+
 # --- The rows of the table ------------------------------------------------------------
 
 
