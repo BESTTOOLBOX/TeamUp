@@ -241,12 +241,12 @@ def page_until(page, check, what, seconds=30):
     return answer
 
 
-def choose(page, name):
-    """Settings, the connection's row, Connect."""
+def choose(page, name, action="Connect"):
+    """Settings, the connection's row, and its button."""
     if not page.locator("#app-settings").evaluate("dialog => dialog.open"):
         page.locator("#open-settings").click()
     page.locator("#profile-list button", has_text=name).click()
-    page.locator("#profile-actions button", has_text="Connect").first.click()
+    page.locator("#profile-actions").get_by_role("button", name=action, exact=True).click()
 
 
 def sign_in(page, profile):

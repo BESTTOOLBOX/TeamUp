@@ -87,6 +87,11 @@ def test_the_window_moves_between_profiles_and_agents_stay(ws, workspace_venv, p
                 expect(status).to_contain_text("Opening \u201cWork\u201d")
                 expect(status).to_contain_text("This window stays on")
                 page.locator("#settings-close").click()
+                # The same for a connection that is saved first, whose form waits meanwhile.
+                choose(page, "Work", "Save & connect")
+                expect(status).to_contain_text("Checking and opening \u201cWork\u201d")
+                page.locator("#settings-close").click()
+                expect(page.locator("#app-settings")).to_be_hidden()
                 # An answer for this profile is on its way when the window leaves it.
                 app.tell("hold", path="/api/room", origin=app.origin(home))
                 app.tell("hold", path="/api/workspace", origin=app.origin(home))
@@ -99,8 +104,9 @@ def test_the_window_moves_between_profiles_and_agents_stay(ws, workspace_venv, p
             # Now for real: the window asks for this profile's own sign-in.
             choose(page, "Work")
             expect(sign_in_form).to_be_visible(timeout=30_000)
-            assert app.selected() == work.id
-            app.tell("state")
+            # Saving gave the record a new ID. The profile, and so its page, is the same.
+            assert app.selected() != "default"
+            assert app.tell("state")["page"] == app.origin(work) + "/"
             app.tell("release")
             page.wait_for_timeout(500)
             expect(body).not_to_contain_text(HOME_NEWS)

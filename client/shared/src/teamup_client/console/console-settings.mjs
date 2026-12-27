@@ -391,6 +391,7 @@ export function startSettings() {
   }
   function idle() {
     busy = undefined;
+    delete panel.dataset.opening;
     get("profile-fields").disabled = false;
     panel.removeAttribute("aria-busy");
   }
@@ -551,10 +552,17 @@ export function startSettings() {
     const working = op === "save" ? stays("Checking and opening", name) : "Testing connection…";
     void run(async current => {
       // A save opens the connection too, so closing Settings withdraws it (#575).
-      if (op === "save") opening = {text: working};
+      if (op === "save") {
+        opening = {text: working};
+        panel.dataset.opening = "";
+      }
       try {
         const result = await request(op, {id: selected?.id, name, provider, fields})
-          .finally(() => { if (current()) opening = undefined; });
+          .finally(() => {
+            if (!current()) return;
+            opening = undefined;
+            delete panel.dataset.opening;
+          });
         if (!current()) return;
         if (result.state === "current") {
           await reload();
