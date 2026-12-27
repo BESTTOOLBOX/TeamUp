@@ -494,9 +494,25 @@ def test_a_ledger_that_was_emptied_does_not_let_a_removed_account_in(every_case,
     )
 
 
-def test_a_ledger_that_is_lost_for_good_can_be_accepted_by_hand(tmp_path, monkeypatch):
-    """The steps of server-update-worker.md#when-the-ledger-is-lost-for-good, with real commands."""
+def test_a_ledger_that_is_lost_for_good_can_be_accepted_by_hand(every_case, monkeypatch):
+    """The steps of server-update-worker.md#when-the-ledger-is-lost-for-good, with real commands.
+
+    The failed release accepts the loss if the previous one does not know the option.
+    """
+    every_case(
+        lambda folder, case: _accept_by_hand(folder, monkeypatch, *case),
+        count=2, case=((0, "prior"), (1, "next")),
+    )
+
+
+def _accept_by_hand(tmp_path, monkeypatch, left, release):
     site = Installation(tmp_path, ledger=True)
+    site._administer("extra", "another password 1")
+    disable = [
+        site.current / ".venv/bin/teamup-server",
+        "accounts", "--db", site.live, "--ledger", site.ledger, "disable", "extra",
+    ]
+    subprocess.run(disable, check=True, env=minimal_env(), timeout=PROCESS_START_TIMEOUT)
     site.start()
     try:
         worker = site.worker(monkeypatch)
@@ -504,8 +520,9 @@ def test_a_ledger_that_is_lost_for_good_can_be_accepted_by_hand(tmp_path, monkey
 
         def stopped():
             stop()
-            if site.ledger.stat().st_size:
-                site.ledger.write_bytes(b"")
+            lines = site.ledger.read_bytes().splitlines(keepends=True)
+            if len(lines) == 2:  # the candidate disabled an account too
+                site.ledger.write_bytes(b"".join(lines[:left]))
 
         monkeypatch.setattr(worker.host, "stop", stopped)
         worker.run_pending()
@@ -519,7 +536,7 @@ def test_a_ledger_that_is_lost_for_good_can_be_accepted_by_hand(tmp_path, monkey
         copy = tmp_path / "teamup.db"
         copy.write_bytes((directory / "quiesced.sqlite3").read_bytes())
         command = [
-            site.current.parent / "releases/prior/.venv/bin/teamup-server",
+            site.current.parent / "releases" / release / ".venv/bin/teamup-server",
             "reconcile-restore", "--db", copy, "--ledger", moved,
         ]
         for options, code in (([], 2), (["--accept-incomplete-ledger"], 0)):
@@ -537,6 +554,11 @@ def test_a_ledger_that_is_lost_for_good_can_be_accepted_by_hand(tmp_path, monkey
         site.use_ledger(moved)
         site.start()
         assert site.login("operator") == site.login("removed") == 401  # nobody keeps a password
+        named = []
+        with pytest.raises(ValueError):  # expected here: no record says whose the live WAL is
+            worker.acknowledge_recovery(report=named.append)
+        assert f"{site.live}-wal" in "\n".join(named)
+        worker.acknowledge_recovery(files_checked=True, report=named.append)
     finally:
         site.stop()
 

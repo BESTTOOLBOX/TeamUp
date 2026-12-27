@@ -415,7 +415,7 @@ If both give an answer, they must agree. If neither does, for example because th
 
 - With `teamup_server` set, the capture runs `reconcile-restore` on the snapshot with an empty ledger. That command refuses a database that has recorded a ledger with entries. The problem is then `needed`, and the job fails.
 - If that test cannot run, the problem is `untested`, and the job fails too.
-- Otherwise the job warns and succeeds. The manifest keeps `unknown`. Without `teamup_server` this is also the answer for a database with such decisions, because only the Server's release can tell. The test looks for hidden-room decisions only. A disabled account leaves no mark in the database. A [recorded access decision](#record-access-decisions) does leave one, but the test does not look at it.
+- Otherwise the job warns and succeeds. The manifest keeps `unknown`. Without `teamup_server` this is also the answer for a database with such decisions, because only the Server's release can tell. The test notices a [recorded head](#a-ledger-that-lost-entries-816), a hidden-room decision and a [recorded access decision](#record-access-decisions). A database that was only used with releases before the head shows the last two at most: there, a disabled account alone leaves no mark.
 - If the generation before it had a ledger, the receiver reports `not_sent` instead, and the job fails. It goes on doing so until the source sends a ledger or says `"none"`.
 
 So set `ledger` for every source. `"none"` also ends the warning. The [sample](#install-the-source-command) shows both.
@@ -529,7 +529,8 @@ A ledger is complete if it begins with every recorded head. More entries after a
 Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl is not complete. Expected: it begins with 12 entries, head 3f9a0c61d2be. Found: 7 entries, head 81c4e07754aa. Nothing was changed. If this is not the ledger that this database was last used or reconciled with, correct the path: --reconciliation-ledger in the start command of the Server, --ledger in a command. If it is, put the original file back, or the newest complete copy. If no complete copy exists, read "A ledger that is lost for good" in the Server backup guide.
 ```
 
-- **The first start with this release** records the ledger as it is. Entries that were lost before that cannot be noticed, except by the [decisions that the database has applied](#hidden-rooms-need-the-ledger-795). If the file does not exist, the Server warns: check the path, because a mistyped one is accepted at this start only.
+- **Before you update to this release, copy the ledger to another place.** Until the first start, nothing but a copy can replace lost entries.
+- **The first start with this release** records the ledger as it is, and logs `Recorded the reconciliation ledger` with the path and the number of entries. Compare it with your copy. Entries that were lost before that cannot be noticed, except by the [decisions that the database has applied](#hidden-rooms-need-the-ledger-795). If the file does not exist, the Server warns: check the path, because a mistyped one is accepted at this start only.
 - **An earlier release** ignores the head and the witness. You can go back to one and forward again; the entries that it wrote are recorded at the next start with this release.
 - **Copy the ledger as a binary file.** An editor or a transfer that changes line ends makes it incomplete.
 - **The witness belongs to the original ledger at its place.** If you move or rename the ledger, move both files together, while the Server is stopped. Do not copy the witness along with a copy of the ledger: the copy can be older. To use a copy, put it at the place of the original, where the witness still is.
@@ -543,7 +544,7 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 **First look for a complete copy,** for example in the [scheduled backups](#backing-up-the-reconciliation-ledger-897). Put it at the place of the original and start the Server. If it is refused, or if there is no copy, go on here. If a Server update has just ended as `rollback_failed`, follow [these steps](server-update-worker.md#when-the-ledger-is-lost-for-good) instead.
 
 1. Stop the Server, and keep a copy of the database, the ledger and the witness.
-2. Put the newest copy of the ledger at the place of the original. Leave the witness there. If you have no copy, create an empty file as the Server's user with mode `0600`.
+2. Put the newest copy of the ledger at the place of the original. Leave the witness there. If you have no copy, create an empty file. Either way the file must belong to the Server's user and have mode `0600`: a Server that cannot write it starts, and then refuses every decision.
 3. Run this once, on the database that you want to use. It may be the live database of the stopped Server or a restored one:
 
    ```sh
@@ -555,9 +556,9 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 
 The option exists only in this command and counts for this run only. A complete ledger is refused with it. Damage inside the ledger is still refused; use a copy instead. If the last line is cut off, the command saves the part beside the ledger, as `repair-ledger --remove` does, and cuts it.
 
-**What happens depends on the database:**
+**What happens depends on the database.** So try it first: copy the database with its sidecars, the ledger and the witness into a new private folder, with their names, and run the command on these copies. `applied_here` in the result says which of the two cases it is.
 
-- **The database has applied every lost entry itself.** This is the usual case if only the ledger was damaged and the live database is healthy. The command replays nothing and ends nothing: accounts, access, rooms and deadlines stay exactly as they are. It only accepts the loss, and says so. Two things remain for you:
+- **The database has applied every lost entry itself.** This needs the live database, the witness, and a copy or rest of the ledger that is not too old. It is **not** this case if nothing is left of a ledger that had entries before the first start with this release, or if the copy is older than that start. The same holds for a copy from before the last restore of this database, or from before the last start after an earlier release. The command replays nothing and ends nothing: accounts, access, rooms and deadlines stay exactly as they are. It only accepts the loss, and says so. Two things remain for you:
   - Take a new backup at once: a restore from a backup that is older than the lost decisions is refused from now on.
   - If this database came from a backup and `reconcile-restore` never ran on it, run `reconcile-restore` now without the option. It applies the decisions that the ledger still holds and the database lacks.
 
@@ -588,7 +589,7 @@ The option exists only in this command and counts for this run only. A complete 
 
 A room whose `accounts` is empty was closed by the command, because nobody is trusted there any more.
 
-The database remembers the accepted loss, and so does the witness. A backup from before the acceptance does not, so restoring it is refused again. The first start of the Server accepts the ledger as it is now.
+The database remembers the accepted loss, and so does the witness. A backup from before the acceptance does not, so restoring it is refused again. The first start of the Server accepts the ledger as it is now. If the ledger was empty, a later `reconcile-restore` says that this was accepted, and its result holds `"empty_ledger_accepted": true`.
 
 #### Rooms after a restore (#936)
 

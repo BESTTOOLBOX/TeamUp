@@ -343,7 +343,7 @@ python3 "$HOME/.local/lib/teamup-backup/restore_backup.py" \
 
 - 如果设置了 `teamup_server`，采集命令会用一个空账本对快照运行 `reconcile-restore`。该命令会拒绝已记录过非空账本的数据库。此时问题为 `needed`，任务失败。
 - 如果这个测试无法运行，问题为 `untested`，任务同样失败。
-- 否则任务给出警告并成功，清单中保留 `unknown`。没有设置 `teamup_server` 时，含有这类决策的数据库也只会得到这个结果，因为只有 Server 自己的版本才能判断。这个测试只检查隐藏房间决策。停用账号不会在数据库中留下标记。[已记录的访问权限决定](#记录访问权限决定)会留下标记，但这个测试不检查它。
+- 否则任务给出警告并成功，清单中保留 `unknown`。没有设置 `teamup_server` 时，含有这类决策的数据库也只会得到这个结果，因为只有 Server 自己的版本才能判断。这个测试能发现[已记录的头部](#丢失了条目的账本816)、隐藏房间决策和[已记录的访问权限决定](#记录访问权限决定)。如果数据库只用过尚不记录头部的版本，最多只有后两种标记：仅仅停用账号不会留下标记。
 - 如果上一组备份有账本，接收端会改为报告 `not_sent`，任务失败，直到备份源发送账本或设为 `"none"`。
 
 因此，请为每个来源设置 `ledger`。设为 `"none"` 也会消除警告。[示例](#安装备份源命令)中两种写法都有。
@@ -457,7 +457,8 @@ teamup-server reconcile-restore \
 Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl is not complete. Expected: it begins with 12 entries, head 3f9a0c61d2be. Found: 7 entries, head 81c4e07754aa. Nothing was changed. If this is not the ledger that this database was last used or reconciled with, correct the path: --reconciliation-ledger in the start command of the Server, --ledger in a command. If it is, put the original file back, or the newest complete copy. If no complete copy exists, read "A ledger that is lost for good" in the Server backup guide.
 ```
 
-- **首次用此版本启动时，** Server 按现状记录账本。在此之前丢失的条目无法发现，除非涉及[数据库已经应用的决定](#隐藏房间需要对账账本795)。如果文件不存在，Server 会发出警告：请检查路径，因为只有这一次启动会接受写错的路径。
+- **更新到此版本之前，请把账本复制到另一个位置。** 在首次启动之前，只有副本才能替代丢失的条目。
+- **首次用此版本启动时，** Server 按现状记录账本，并在日志中写入 `Recorded the reconciliation ledger`，附上路径和条目数。请与您的副本核对。在此之前丢失的条目无法发现，除非涉及[数据库已经应用的决定](#隐藏房间需要对账账本795)。如果文件不存在，Server 会发出警告：请检查路径，因为只有这一次启动会接受写错的路径。
 - **较早的版本**会忽略头部和见证文件。您可以退回较早的版本，再升级回来；它写入的条目会在下次用此版本启动时记录。
 - **请以二进制方式复制账本。** 如果编辑器或传输工具改变了换行符，账本就不完整了。
 - **见证文件属于原位置上的原始账本。** 移动或重命名账本时，请先停止 Server，并把两个文件一起移动。复制账本时不要连同见证文件一起复制，因为副本可能更旧。要使用副本，请把它放到原始账本的位置，见证文件仍在那里。
@@ -471,7 +472,7 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 **请先寻找完整的副本，** 例如[定时备份](#备份对账账本897)中的副本。把它放到原始账本的位置，然后启动 Server。如果它被拒绝，或者没有副本，请按以下步骤操作。如果 Server 更新刚刚以 `rollback_failed` 结束，请改为按照[这些步骤](server-update-worker.md#when-the-ledger-is-lost-for-good)操作。
 
 1. 停止 Server，并保留数据库、账本和见证文件的副本。
-2. 把最新的账本副本放到原始账本的位置，见证文件留在原处。如果没有副本，请以 Server 的运行用户创建一个权限为 `0600` 的空文件。
+2. 把最新的账本副本放到原始账本的位置，见证文件留在原处。如果没有副本，请创建一个空文件。无论哪种情况，该文件都必须属于 Server 的运行用户，权限为 `0600`：如果 Server 无法写入它，仍能启动，但之后会拒绝每一个决定。
 3. 对您要使用的数据库运行一次以下命令。它可以是已停止的 Server 的线上数据库，也可以是恢复出的数据库：
 
    ```sh
@@ -483,9 +484,9 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 
 该选项只存在于这条命令中，并且只对这一次运行有效。账本完整时使用该选项会被拒绝。账本内部的损坏仍会被拒绝，请改用副本。如果最后一行被截断，命令会像 `repair-ledger --remove` 那样把残缺部分保存在账本旁边，然后截去它。
 
-**结果取决于数据库：**
+**结果取决于数据库。** 因此请先试运行：把数据库及其附属文件、账本和见证文件按原名复制到一个新的私有文件夹，并对这些副本运行命令。结果中的 `applied_here` 会说明属于哪种情况。
 
-- **数据库自己已经应用了所有丢失的条目。** 如果只是账本损坏而线上数据库完好，通常就是这种情况。命令不会重放任何条目，也不会终止任何权限：账号、访问权限、房间和期限都保持原样。它只接受这次丢失，并说明这一点。您还需要注意两件事：
+- **数据库自己已经应用了所有丢失的条目。** 这需要线上数据库、见证文件，以及不太旧的账本副本或残余部分。如果账本在首次用此版本启动之前已有条目，而现在什么都没有留下，或者副本早于那次启动，就**不**属于这种情况。副本早于该数据库最近一次恢复，或早于退回较早版本后最近一次用此版本启动时，也是如此。命令不会重放任何条目，也不会终止任何权限：账号、访问权限、房间和期限都保持原样。它只接受这次丢失，并说明这一点。您还需要注意两件事：
   - 请立即生成新的备份：从现在起，用早于丢失决定的备份进行恢复会被拒绝。
   - 如果这个数据库来自备份，并且从未对它运行过 `reconcile-restore`，请现在运行不带该选项的 `reconcile-restore`。它会应用账本中仍有、而数据库缺少的决定。
 
@@ -516,7 +517,7 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 
 如果某个房间的 `accounts` 为空，说明那里已没有任何受信任的人，命令已将它关闭。
 
-数据库会记住已接受的丢失，见证文件也一样。接受之前的备份并不知道这一点，因此恢复它会再次被拒绝。Server 第一次启动时会按现状接受账本。
+数据库会记住已接受的丢失，见证文件也一样。接受之前的备份并不知道这一点，因此恢复它会再次被拒绝。Server 第一次启动时会按现状接受账本。如果当时账本为空，之后的 `reconcile-restore` 会说明这已被接受，其结果包含 `"empty_ledger_accepted": true`。
 
 #### 恢复之后的房间（#936）
 

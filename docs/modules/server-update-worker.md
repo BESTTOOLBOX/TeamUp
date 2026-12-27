@@ -26,6 +26,8 @@ The gzip tar archive contains `manifest.json` and a `wheelhouse/` of wheels, inc
 
 ## Host lifecycle and recovery
 
+**Before the first update to a release that records the [head of the ledger](server-backup.md#a-ledger-that-lost-entries-816), copy the ledger to another place.** Until that release has started once, nothing but such a copy can replace lost entries, and with a hidden room there is [no way back](#when-the-ledger-is-lost-for-good) to the release before it if the ledger is lost completely.
+
 `install_root/current` is an existing symlink to a release directory under `install_root/releases`. Each release contains `.venv/bin/teamup-server`. An operator configures the live database, exact service stop and start arguments, and the local version URL. The worker installs in a fresh job-specific release directory, starts the candidate on loopback against an isolated online snapshot and verifies its reported version. It writes the notice using the [maintenance notice contract](server-maintenance-notices.md) and waits until the announced start before stopping the service. The stop command must wait for the service to exit. After verifying the listener is down, the worker takes a verified quiesced snapshot, records the prior target and recovery point, atomically switches `current`, and starts and probes the service. An exact version response is required for success. The installation's `REVISION` and `previous-release` filenames follow metadata in the active release through the same `current` symlink. The worker converts any bootstrap metadata to this layout before stopping the service.
 
 If the candidate fails after a switch, the worker stops it and restores the verified quiesced snapshot. It retains the displaced database and its sidecars in the private job recovery directory. The worker holds a durable application startup guard while restoring the database and switching back to the previous release. It records the prepared recovery before releasing the guard, then restarts the previous release and verifies its exact version. Candidate writes made after it opened the live listener are preserved in the displaced database for recovery. An interrupted cutover reconciles the durable phase and live link/version before serving another deployment. A guard, database or sidecar that the worker cannot look at is not taken for absent; the recovery fails instead. The restore looks at every file before it changes the first one, so a refusal or a failed look changes nothing in that attempt. After an earlier crash it can still find the files split between the live location and the job directory. The live main file gets its second name in the job directory before any sidecar moves, so at every step either the live or the displaced set is complete. A restarted worker finishes an interrupted restore, also when a backup has read the live database in between: an empty `-wal` or `-journal` file and any `-shm` file hold no writes and do not stop it. A displaced file is never overwritten. The restore refuses when a live `-wal` or `-journal` file has content although one with content was already displaced, although the live main file is gone and a displaced one exists, or although the restored database is already in place, when the live and the displaced main file are different files before that, and when a `-wal` or `-journal` with content was displaced without a main file and there is a live one. The log then names `restore-by-hand` as the way to go on.
@@ -146,14 +148,16 @@ Set `TEAMUP_SERVER_UPDATE_SOCKET` in the application unit to the worker's config
 
 #### When the ledger is lost for good
 
-`restore-by-hand` never accepts a ledger that lost entries. Accept the loss on a copy of the job's snapshot, then let the command go on with that database. First read [what this ends](server-backup.md#a-ledger-that-is-lost-for-good-816): usually every password, session and grant, because the snapshot is older than the lost entries. The previous release must know `--accept-incomplete-ledger`.
+`restore-by-hand` never accepts a ledger that lost entries. Accept the loss on a copy of the job's snapshot, then let the command go on with that database. First read [what this ends](server-backup.md#a-ledger-that-is-lost-for-good-816): usually every password, session and grant, because the snapshot is older than the lost entries.
+
+**If the previous release does not know `--accept-incomplete-ledger`,** which is so for the first update to a release that does, use the failed release in step 3. This works if the ledger still holds entries, or if the database holds no hidden room. With an empty ledger and a hidden room, the previous release refuses the database in step 5, and no command goes back to it. Then only a complete copy of the ledger helps, or a later release that starts.
 
 1. Do steps 1 and 2 above. Leave `recovery.pending` in place.
-2. Put the newest copy of the ledger at the place of the original, or keep what is left of it. Then rename the ledger **and its witness** together, for example `reconciliation.jsonl` to `reconciliation-2.jsonl` and `reconciliation.jsonl.head` to `reconciliation-2.jsonl.head`. The job remembers what the ledger at the old path held, and refuses that path.
-3. Copy `quiesced.sqlite3` from the job directory into a new private directory, as `teamup.db` with mode `0600`. Accept the loss there with the previous release:
+2. Put the newest copy of the ledger at the place of the original, or keep what is left of it. If nothing is left, create an empty file. The file must belong to the Server's user and have mode `0600`. Then rename the ledger **and its witness** together, for example `reconciliation.jsonl` to `reconciliation-2.jsonl` and `reconciliation.jsonl.head` to `reconciliation-2.jsonl.head`. The job remembers what the ledger at the old path held, and refuses that path.
+3. Copy `quiesced.sqlite3` from the job directory into a new private directory, as `teamup.db` with mode `0600`. Accept the loss there with the previous release, or with the failed one as said above:
 
    ```sh
-   /absolute/previous-release/.venv/bin/teamup-server reconcile-restore \
+   /absolute/release/.venv/bin/teamup-server reconcile-restore \
      --db /absolute/private/teamup.db \
      --ledger /absolute/reconciliation-2.jsonl \
      --accept-incomplete-ledger
@@ -168,7 +172,10 @@ Set `TEAMUP_SERVER_UPDATE_SOCKET` in the application unit to the worker's config
      --apply --keep-live-database --ledger /absolute/reconciliation-2.jsonl
    ```
 
-6. Put the new path into the start command of the service, and into the `ledger` setting of the scheduled backup. Start the service, act on the result of step 3, and acknowledge the recovery.
+   An earlier release can warn here that the ledger is empty and ask you to restore the backup again. Do not: you have just accepted that.
+
+6. Put the new path into the start command of the service, and into the `ledger` setting of the scheduled backup. Start the service and act on the result of step 3.
+7. Acknowledge the recovery. `acknowledge-recovery` first refuses with exit code 1 and names the `-wal` of the live database. That is expected: you put this database in place yourself, so no record says that the two belong together. Check that every file it names is either the `-wal` beside the live database of the running Server, or one that you moved in step 4 together with its main file. Then run it again with `--files-checked`.
 
 Run the commands as the worker's OS user. `restore-by-hand` exits with 0 when it did its work or has nothing left to do, and with 1 when it refuses or fails. It prints the state first, also before most refusals. Its output names files for the operator. It never prints database content, and its log entries name no path.
 
