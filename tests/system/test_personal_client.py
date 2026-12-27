@@ -99,14 +99,17 @@ def test_two_clients_at_once_share_one_server_and_the_last_one_keeps_it(ws):
     room = talk(first)
     register(second, 0, "Third")
     second.ask(0, "join_room", room_id=room)
+    # Either Client may lose its Server below, so both agents must be allowed to read.
+    second.ask(0, "ack_board", room_id=room, version=second.ask(0, "get_board", room_id=room)["version"])
+    second.ask(0, "send_message", room_id=room, text="Hello from three", client_message_id="m3")
     # The Server ends with the Client that started it, and the other one starts the next.
     [pid] = server_pids(first.data_dir)
     parent = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], env=minimal_env(), capture_output=True, text=True, check=True)
     starter, other = processes if int(parent.stdout) == processes[0].child.pid else processes[::-1]
     starter.stop()
-    desk, who = (first, 0) if other is processes[0] else (second, 0)
-    messages = eventually(other, lambda: desk.ask(who, "read_messages", room_id=room)["messages"], "the messages")
-    assert [message["text"] for message in messages if message["text"].startswith("Hello")] == BOTH
+    # History starts when a member joins, so the third agent reads its own message only.
+    desk, expected = (first, [*BOTH, "Hello from three"]) if other is processes[0] else (second, ["Hello from three"])
+    assert eventually(other, lambda: heard(desk, 0, room), "the messages") == expected
     assert len(server_pids(first.data_dir)) == 1
 
 
