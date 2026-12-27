@@ -346,6 +346,47 @@ def test_a_second_hiding_does_not_leave_a_removed_leader_named(live: Deployment,
         assert leader is None or leader in inside(database, room_id)
 
 
+@pytest.mark.parametrize("visited", ["first", "last"])
+def test_the_successor_is_never_somebody_whom_the_same_replay_removes(live: Deployment, visited: str) -> None:
+    """The leader and the deputy both miss from the second list, in either order of the replay."""
+    root = live.room("private")
+    people = {name: live.enroll(name, name.title()) for name in ("bobby", "carol")}
+    # The replay visits the members of a room in the order of their IDs.
+    leader, deputy = sorted(people, key=lambda name: people[name]["member_id"], reverse=visited == "last")
+    live.tokens = {"alice": live.lead["token"]}
+    for person in people.values():
+        _enter(live, root, person)
+    live.trust(root, add=(deputy,))
+    _hand_over(live, root, "alice", leader, people[leader])
+    live.svc.update_trusted_pool_directly(
+        live.sessions[leader], root, live.revision(root), [live.owners["alice"]], []
+    )
+    ((epoch,),) = rows(live.db, "SELECT leadership_epoch FROM room_leadership WHERE room_id = ?", root)
+    live.svc.appoint_room_deputy(
+        people[leader]["token"], root, epoch, people[deputy]["member_id"], live.membership(root, people[deputy])
+    )
+    live.svc.enable_room_visible_to(live.sessions[leader], root, live.revision(root))
+    for person in people.values():
+        live.svc.record_leadership_heartbeat(person["token"])
+    backup = live.backup()
+
+    _open(live, root, by=leader)
+    silent = Collaboration(live.db, {}, clock=live.clock, allow_room_hiding=True)
+    live.svc.record_leadership_heartbeat(live.lead["token"])
+    for name in (deputy, leader):
+        silent.leave_room(people[name]["token"], root)
+    live.trust(root, remove=(leader, deputy))
+    assert live.convert(root) == ["alice"]
+
+    _, database, _ = live.restore(backup)
+    here = inside(database, root)
+    assert not here & {person["member_id"] for person in people.values()}
+    ((named, second),) = rows(
+        database, "SELECT leader_member_id, deputy_member_id FROM room_leadership WHERE room_id = ?", root
+    )
+    assert (named is None or named in here) and (second is None or second in here)
+
+
 def test_before_a_hidden_room_was_created(live: Deployment) -> None:
     story = Story(live, "created")
     story.revoke_carol()
