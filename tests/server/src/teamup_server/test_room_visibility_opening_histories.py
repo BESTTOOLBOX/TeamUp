@@ -15,7 +15,7 @@ from tests.server.src.teamup_server.visibility_histories import run_history
 
 #: Between them these reach a closed child whose trusted account is revoked and an owner who
 #: was replaced and revoked, each before a second hiding, and a room hidden from its creation.
-SEEDS = (1003, 1008, 1009)
+SEEDS = (1008, 1009, 1011)
 
 
 @pytest.mark.parametrize("seed", SEEDS)
