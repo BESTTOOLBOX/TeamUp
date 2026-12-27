@@ -1,7 +1,6 @@
 """Real Clients on a personal Server, for the system tests and the scenarios (#574)."""
 
 import asyncio
-import fcntl
 import json
 import os
 import re
@@ -147,6 +146,8 @@ def eventually(process, ask, what):
 @contextmanager
 def foreign_service(data_dir, answer=None):
     """Another program holds the directory's lock and listens at the Server's path."""
+    import fcntl  # Windows collects this file, and it has no such module.
+
     with open(data_dir / "server.lock", "a+b") as lock:
         (data_dir / "server.lock").chmod(0o600)
 
