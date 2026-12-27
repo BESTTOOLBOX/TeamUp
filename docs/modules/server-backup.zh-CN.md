@@ -444,7 +444,7 @@ teamup-server reconcile-restore \
 
 #### 恢复时会重放哪些移除
 
-一条 `membership_revoked` 只终止其 `membership_id` 所指的那一次成员关系。成员重新加入后会得到新的成员关系和新的 ID，旧条目与它无关（#825）。对每条记录，恢复会查看快照中该房间、该成员当前的成员关系：
+一条 `membership_revoked` 只终止其 `membership_id` 所指的那一次成员关系。成员重新加入后会得到新的成员关系和新的 ID，旧条目与它无关（#825）。如果条目带有 `removed_owner_id`，恢复还会把这个被强制移出的账号挡在恢复后仍隐藏的房间之外（见[隐藏房间](room-visibility.md#backup-restore)）。对每条记录，恢复会查看快照中该房间、该成员当前的成员关系：
 
 | 快照中的情况 | 恢复的处理 |
 |---|---|

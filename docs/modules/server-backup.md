@@ -516,7 +516,7 @@ A private closure in the verified ledger takes precedence over a public room in 
 
 #### Which removals a restore replays
 
-A `membership_revoked` entry ends the one membership that its `membership_id` names. A member who joins again gets a new membership with a new ID, so an old entry says nothing about it (#825). For each entry the restore looks at the membership that the snapshot holds for that room and member:
+A `membership_revoked` entry ends the one membership that its `membership_id` names. A member who joins again gets a new membership with a new ID, so an old entry says nothing about it (#825). An entry with `removed_owner_id` also keeps that forcibly removed account out of a room that the restore leaves hidden ([Hidden rooms](room-visibility.md#backup-restore)). For each entry the restore looks at the membership that the snapshot holds for that room and member:
 
 | The snapshot holds | What the restore does |
 |---|---|
@@ -525,8 +525,6 @@ A `membership_revoked` entry ends the one membership that its `membership_id` na
 | another membership, and the entry is proven older | Keeps it. The member had joined again before the backup. |
 | another membership that has an entry of its own | Lets that entry decide. |
 | another membership, without such proof | Ends it and reports the member. The removal may be newer than the backup. |
-
-If the entry names a forcibly removed account in `removed_owner_id`, the restore also keeps that account out of a hidden room, whatever the snapshot holds ([Hidden rooms](room-visibility.md#backup-restore)).
 
 An entry is proven older only by a value that the ledger and the snapshot both wrote for one and the same act:
 
