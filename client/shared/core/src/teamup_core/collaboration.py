@@ -10359,6 +10359,23 @@ class Collaboration:
         for fenced in (*fences, _forcibly_removed_accounts(connection, family)):
             self._set_conversion_fences(connection, fenced, _utc_micros(_parse_rfc3339(recorded_at)))
         self._end_unlisted_invitations(connection, room_id, family, now_text, None)
+        for stale in connection.execute(
+            f"""
+            SELECT rm.room_id, rm.member_id FROM room_members AS rm
+            WHERE rm.room_id IN ({marks}) AND rm.member_id NOT IN (
+                SELECT member_id FROM members JOIN room_visible_to USING (owner_id) WHERE room_id = ?
+            )
+            """,
+            (*family, room_id),
+        ).fetchall():
+            state = _room_leader(connection, stale["room_id"])
+            if state is not None and state["leader_member_id"] == stale["member_id"]:
+                # The membership is still there, as on the live departure of a leader: the
+                # room never goes on naming somebody who is not a member. A live conversion
+                # ends no membership, so this replay ends one the way a departure does.
+                self._departing_room_leader(
+                    connection, state, notified, reason="left", actor=stale["member_id"]
+                )
         connection.execute(
             f"""
             DELETE FROM room_members WHERE room_id IN ({marks}) AND member_id NOT IN (

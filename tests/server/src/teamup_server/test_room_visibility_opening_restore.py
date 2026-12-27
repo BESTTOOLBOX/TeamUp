@@ -189,6 +189,38 @@ def test_the_first_list_does_not_limit_the_second(live: Deployment) -> None:
     assert names(database, "room_visible_to", root) == {"alice", "erin"}
 
 
+@pytest.mark.parametrize("child_too", [False, True])
+def test_a_second_hiding_does_not_leave_a_removed_leader_named(live: Deployment, child_too: bool) -> None:
+    """bobby leads the hidden room in the backup, and the second hiding does not list him (#836)."""
+    root = live.room("private")
+    rooms = [root, live.child(root, "private")] if child_too else [root]
+    bob = live.enroll("bobby", "Bob")
+    live.tokens = {"alice": live.lead["token"]}
+    for room_id in rooms:
+        _enter(live, room_id, bob)
+        _hand_over(live, room_id, "alice", "bobby", bob)
+        live.svc.update_trusted_pool_directly(
+            live.sessions["bobby"], room_id, live.revision(room_id), [live.owners["alice"]], []
+        )
+    live.svc.enable_room_visible_to(live.sessions["bobby"], root, live.revision(root))
+    backup = live.backup()
+
+    _open(live, root, by="bobby")
+    # No ledger entry tells of his departure: the second hiding alone ends his membership.
+    silent = Collaboration(live.db, {}, clock=live.clock, allow_room_hiding=True)
+    live.svc.record_leadership_heartbeat(live.lead["token"])
+    for room_id in reversed(rooms):
+        silent.leave_room(bob["token"], room_id)
+        live.trust(room_id, remove=("bobby",))
+    assert live.convert(root) == ["alice"]
+
+    _, database, _ = live.restore(backup)
+    for room_id in rooms:
+        assert bob["member_id"] not in inside(database, room_id)
+        ((leader,),) = rows(database, "SELECT leader_member_id FROM room_leadership WHERE room_id = ?", room_id)
+        assert leader is None or leader in inside(database, room_id)
+
+
 def test_before_a_hidden_room_was_created(live: Deployment) -> None:
     story = Story(live, "created")
     story.revoke_carol()
