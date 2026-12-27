@@ -52,10 +52,12 @@ _STORAGE_CLOSE_WAIT_SECONDS = 35.0
 _STORAGE_NOT_RELEASED = 5  # The exit code, fixed by windows-server-storage-proposal.md.
 _EMPTY_LEDGER_WARNING = (
     "Warning: the reconciliation ledger is empty. This database holds no hidden room, because none was "
-    "made yet or all were purged, so it cannot show whether a ledger was lost. If it was, the decisions made after the backup are lost too: accounts "
-    "that were disabled, memberships that ended, invitations that were revoked, and "
-    "private rooms that were closed are back, and hidden rooms made since are missing. If this deployment "
-    "had a ledger, find it and restore the backup again before the Server starts."
+    "made yet or all were purged, so this command cannot tell whether a ledger was lost. If it was, the "
+    "decisions made after the backup are lost too: accounts that were disabled, memberships that ended, "
+    "invitations that were revoked, and private rooms that were closed are back. So are old passwords, "
+    "revoked grants, ended bindings and retired members, and rooms that were made private are public. "
+    "Hidden rooms made since are missing. If this deployment had a ledger, find it and restore the backup "
+    "again before the Server starts."
 )
 
 
@@ -71,6 +73,7 @@ def create_app(
     liveness: LivenessPolicy | None = None,
     allow_private_room_creation: bool = True,
     allow_room_hiding: bool = False,
+    record_access_decisions: bool = False,
     private_archive_dir: str | Path | None = None,
     private_archive_destination: str | None = None,
     private_archive_policy_summary: str | None = None,
@@ -90,6 +93,7 @@ def create_app(
         liveness=liveness,
         allow_private_room_creation=allow_private_room_creation,
         allow_room_hiding=allow_room_hiding,
+        record_access_decisions=record_access_decisions,
         private_archive_dir=private_archive_dir,
         private_archive_destination=private_archive_destination,
         private_archive_policy_summary=private_archive_policy_summary,
@@ -118,6 +122,7 @@ def _compose(
     liveness: LivenessPolicy | None = None,
     allow_private_room_creation: bool = True,
     allow_room_hiding: bool = False,
+    record_access_decisions: bool = False,
     private_archive_dir: str | Path | None = None,
     private_archive_destination: str | None = None,
     private_archive_policy_summary: str | None = None,
@@ -145,6 +150,7 @@ def _compose(
         liveness=liveness,
         allow_private_room_creation=allow_private_room_creation,
         allow_room_hiding=allow_room_hiding,
+        record_access_decisions=record_access_decisions,
         private_archive_dir=private_archive_dir,
         private_archive_destination=private_archive_destination,
         private_archive_policy_summary=private_archive_policy_summary,
@@ -341,7 +347,7 @@ def _storage_guard(setup: dict):
 
 @contextmanager
 def _offline_core(
-    db_path: Path, setup: dict, *, ledger: Path | None = None
+    db_path: Path, setup: dict, *, ledger: Path | None = None, record_access_decisions: bool = False
 ) -> Iterator[Collaboration]:
     """Open the database for one command, which exits with 5 if it cannot be released."""
     core = Collaboration(
@@ -349,6 +355,7 @@ def _offline_core(
         storage_guard=_storage_guard(setup),
         allow_create=bool(setup.get("allow_create")),
         reconciliation_ledger_path=ledger,
+        record_access_decisions=record_access_decisions,
     )
     try:
         yield core
@@ -497,7 +504,11 @@ def main() -> None:
             setup = _require_windows_database(
                 args.db, allow_create=args.command == "create"
             )
-            with _offline_core(args.db, setup, ledger=args.ledger) as core:
+            with _offline_core(
+                args.db, setup, ledger=args.ledger,
+                record_access_decisions=args.record_access_decisions,
+            ) as core:
+                account_cli.check_recording(args, core)
                 account_cli.run(args, core)
         except (ValueError, CollaborationError, PrivatePathError) as exc:
             parser.error(str(exc))
@@ -540,6 +551,13 @@ def main() -> None:
         "after the update to this release is accepted: the release before cannot read what it writes",
     )
     parser.add_argument(
+        "--record-access-decisions",
+        action="store_true",
+        help="Also record password changes, revoked grants, ended bindings, retired members and rooms made "
+        "private in the ledger, so that a restore keeps them. Needs --reconciliation-ledger. Turn it on only "
+        "after the update to this release is accepted: the release before cannot read what it writes",
+    )
+    parser.add_argument(
         "--private-archive-dir",
         type=Path,
         help="Deployment-owned directory for opt-in indefinite private-room archives",
@@ -576,6 +594,8 @@ def main() -> None:
         parser.error(
             "--task-stall-after and --task-reminder-interval are both required"
         )
+    if args.record_access_decisions and args.reconciliation_ledger is None:
+        parser.error("--record-access-decisions needs --reconciliation-ledger")
     host = "127.0.0.1" if args.host.lower() == "localhost" else args.host
     if not _loopback(host) and not args.tls_cert:
         parser.error("Non-loopback listeners require TLS")
@@ -600,6 +620,7 @@ def main() -> None:
             leadership_deaf_grace=args.leadership_deaf_grace,
             allow_private_room_creation=args.allow_private_rooms,
             allow_room_hiding=args.allow_room_hiding,
+            record_access_decisions=args.record_access_decisions,
             private_archive_dir=args.private_archive_dir,
             reconciliation_ledger_path=args.reconciliation_ledger,
             setup=setup,

@@ -164,6 +164,19 @@ _LOGIN_CHECKS_PER_WINDOW = 60
 _LOGIN_FAILURES_PER_USERNAME = 5
 _SESSION_PURPOSES = ("enrollment", "console")
 _MAINTENANCE_SCOPES = ("maintenance_read", "logs_read")
+# How each grant that a ledger entry can name ends (#821).
+_GRANT_ENDS = {
+    "console_read": "DELETE FROM operator_grants WHERE owner_id = :owner AND scope = 'console_read'",
+    "transcript_read":
+        "DELETE FROM operator_grants WHERE owner_id = :owner AND scope = 'transcript_read' AND room_id = :room",
+    "account_admin": "DELETE FROM account_admin_grants WHERE owner_id = :owner",
+    "server_deploy": "DELETE FROM server_deploy_grants WHERE owner_id = :owner",
+    "maintenance_read":
+        "DELETE FROM operator_maintenance_grants WHERE owner_id = :owner AND scope = 'maintenance_read'",
+    "logs_read": "DELETE FROM operator_maintenance_grants WHERE owner_id = :owner AND scope = 'logs_read'",
+}
+# Ledger kinds that are written only with the Server option --record-access-decisions (#821).
+_ACCESS_DECISION_KINDS = frozenset({"account_access_ended", "member_access_ended", "room_made_private"})
 _LOG_COMPONENTS = ("host", "gateway", "collaboration")
 _LOG_WINDOW_MICROS = 3_600_000_000
 _LOG_RESULT_LIMIT = 500
@@ -337,7 +350,7 @@ _PURGE_ROOM_TABLES = (
     "room_trusted_pool",
     "room_departures", "retired_room_access", "operator_grants", "room_log",
     "room_membership_revisions",  # One row for everybody who ever joined.
-    "room_visible_to_decisions",
+    "room_visible_to_decisions", "access_decisions",
 )
 # Removed together with the tombstone: what decides who belongs to the room.
 # The members go first: their triggers write to the sync tables.
@@ -353,6 +366,7 @@ _PURGE_KEYS = {
     "room_change_heads": "room_id",
     "room_membership_revisions": "room_id, member_id",
     "room_visible_to_decisions": "digest",
+    "access_decisions": "subject_id, access, room_id",
     "retired_room_access": "member_id, room_id",
     "liveness_memberships": "room_id, member_id",
     "liveness_alert_marks": "room_id, recipient_member_id",
@@ -2810,6 +2824,7 @@ class Collaboration:
         liveness: LivenessPolicy | None = None,
         allow_private_room_creation: bool = True,
         allow_room_hiding: bool = False,
+        record_access_decisions: bool = False,
         private_archive_dir: str | Path | None = None,
         private_archive_destination: str | None = None,
         private_archive_policy_summary: str | None = None,
@@ -2831,6 +2846,7 @@ class Collaboration:
                 liveness=liveness,
                 allow_private_room_creation=allow_private_room_creation,
                 allow_room_hiding=allow_room_hiding,
+                record_access_decisions=record_access_decisions,
                 private_archive_dir=private_archive_dir,
                 private_archive_destination=private_archive_destination,
                 private_archive_policy_summary=private_archive_policy_summary,
@@ -2865,6 +2881,7 @@ class Collaboration:
         liveness: LivenessPolicy | None = None,
         allow_private_room_creation: bool = True,
         allow_room_hiding: bool = False,
+        record_access_decisions: bool = False,
         private_archive_dir: str | Path | None = None,
         private_archive_destination: str | None = None,
         private_archive_policy_summary: str | None = None,
@@ -2891,6 +2908,7 @@ class Collaboration:
         self._task_reminder_interval = task_reminder_interval
         self._allow_private_room_creation = bool(allow_private_room_creation)
         self._allow_room_hiding = bool(allow_room_hiding)
+        self._record_access_decisions = bool(record_access_decisions)
         self._private_archive_dir = (
             Path(private_archive_dir) if private_archive_dir is not None else None
         )
@@ -2965,7 +2983,9 @@ class Collaboration:
             if reconciliation_ledger_path is not None
             else None
         )
-        self._reconciliation_ledger: ReconciliationLedger | None = None
+        self._live_ledger: ReconciliationLedger | None = None
+        # Set while this context replays a ledger, see _without_ledger.
+        self._replaying: ContextVar[bool] = ContextVar("ledger_replaying", default=False)
         self._deployment_id: str = ""
         self._write_lock = Lock()
         # The running write turn: its method's name and its monotonic start.
@@ -3332,6 +3352,7 @@ class Collaboration:
             self._migrate_disabled_account_cleanup(connection)
             if version < 19:
                 connection.execute("PRAGMA user_version = 19")
+            self._migrate_access_decisions(connection)
             self._migrate_room_visibility(connection)
             if version < 20:
                 # A binary that predates hidden rooms would list them in the directory,
@@ -3372,7 +3393,7 @@ class Collaboration:
                 self._initialize_journal(connection, self._journal)
         self._room_changes_ready = True
         if self._reconciliation_ledger_path is not None:
-            self._reconciliation_ledger = ReconciliationLedger(
+            self._live_ledger = ReconciliationLedger(
                 self._reconciliation_ledger_path, self._deployment_id
             )
             # The database first, then the ledger. A decision is written to the ledger before
@@ -3386,6 +3407,23 @@ class Collaboration:
                 ) if self._reconciliation_ledger_path.exists() else [],
             )
 
+    @property
+    def _reconciliation_ledger(self) -> ReconciliationLedger | None:
+        """The ledger that decisions are written to; none during a replay."""
+        return None if self._replaying.get() else self._live_ledger
+
+    @contextmanager
+    def _without_ledger(self) -> Iterator[None]:
+        """A replay applies decisions that the ledger already holds, so it writes none.
+
+        Other threads go on recording theirs.
+        """
+        before = self._replaying.set(True)
+        try:
+            yield
+        finally:
+            self._replaying.reset(before)
+
     def _hidden_rooms_supported(self) -> bool:
         """Hidden rooms need the reconciliation ledger: revokes and fences made after a
         backup exist nowhere else (room-visibility.md#a-server-without-the-ledger)."""
@@ -3394,14 +3432,23 @@ class Collaboration:
     def has_used_ledger(self) -> bool:
         """Whether this database shows that its deployment keeps a reconciliation ledger.
 
-        False proves nothing: only hidden-room decisions and a reconciled restore leave a trace.
+        False proves nothing: only hidden-room decisions, recorded access decisions and a
+        reconciled restore leave a trace.
         """
         with self._transaction() as connection:
             return connection.execute(
                 """
                 SELECT EXISTS (SELECT 1 FROM room_visible_to_decisions)
+                    OR EXISTS (SELECT 1 FROM access_decisions)
                     OR EXISTS (SELECT 1 FROM reconciliation_attestations)
                 """
+            ).fetchone()[0] == 1
+
+    def has_recorded_access_decisions(self) -> bool:
+        """Whether this database holds an access decision that is in the ledger (#821)."""
+        with self._transaction() as connection:
+            return connection.execute(
+                "SELECT EXISTS (SELECT 1 FROM access_decisions)"
             ).fetchone()[0] == 1
 
     def _room_hiding_supported(self) -> bool:
@@ -3417,6 +3464,69 @@ class Collaboration:
         """Append one decision, if a ledger is kept."""
         if self._reconciliation_ledger is not None:
             self._reconciliation_ledger.append(kind, payload, recorded_at)
+
+    def _record_access_ended(
+        self, connection: sqlite3.Connection, kind: str, payload: dict[str, object]
+    ) -> None:
+        """Append a decision that ended access, if the operator turned that on (#821).
+
+        Earlier releases refuse a ledger with these kinds. The entry is written first, like
+        every other, and this transaction notes that the database holds the decision.
+        """
+        if self._record_access_decisions and self._reconciliation_ledger is not None:
+            self._note_access_decision(
+                connection, self._reconciliation_ledger.append(kind, payload, self._now())
+            )
+
+    @staticmethod
+    def _access_subject(entry: LedgerEntry) -> tuple[str, str, str]:
+        """Whose access an entry ended, which one, and in which room, if in one."""
+        payload = entry.payload
+        room_id = str(payload.get("room_id", ""))
+        subject = payload.get("owner_id") or payload.get("member_id") or room_id
+        return str(subject), str(payload.get("access", "room")), room_id
+
+    def _note_access_decision(self, connection: sqlite3.Connection, entry: LedgerEntry) -> None:
+        # Only the latest entry of a subject: it proves that all earlier ones are held too.
+        # A purged room has nothing left to decide about, and nothing would delete its row.
+        connection.execute(
+            """
+            INSERT OR REPLACE INTO access_decisions (subject_id, access, room_id, digest)
+            SELECT ?1, ?2, ?3, ?4 WHERE ?3 = ''
+                OR EXISTS (SELECT 1 FROM rooms WHERE room_id = ?3 AND purged_at IS NULL)
+            """,
+            (*self._access_subject(entry), entry.digest),
+        )
+
+    def _undecided_access(
+        self, connection: sqlite3.Connection, entries: list[LedgerEntry]
+    ) -> set[int]:
+        """The access decisions that this database does not hold, by sequence number.
+
+        It holds an entry if it noted this one or a later one about the same subject: at
+        that one the access ended here too, so what it holds now was given afterwards. The
+        digest identifies the entry, never a clock or a sequence number alone
+        (server-backup.md#record-access-decisions).
+
+        Of the entries that made one room private only the last is returned. It alone says who
+        was trusted in the end; an earlier one can name somebody who was removed since.
+        """
+        noted = {
+            (row["subject_id"], row["access"], row["room_id"]): row["digest"]
+            for row in connection.execute("SELECT * FROM access_decisions")
+        }
+        undecided: set[int] = set()
+        held: set[tuple[str, str, str]] = set()
+        for entry in reversed(entries):
+            if entry.kind in _ACCESS_DECISION_KINDS:
+                subject = self._access_subject(entry)
+                if noted.get(subject) == entry.digest:
+                    held.add(subject)
+                if subject not in held:
+                    undecided.add(entry.seq)
+                    if entry.kind == "room_made_private":
+                        held.add(subject)  # this one replaces those before it
+        return undecided
 
     def _record_visibility_decision(
         self, connection: sqlite3.Connection, room_id: str, kind: str,
@@ -4143,6 +4253,28 @@ class Collaboration:
         ):
             connection.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {key}")
 
+    @staticmethod
+    def _migrate_access_decisions(connection: sqlite3.Connection) -> None:
+        """Add the record of the ledger's access decisions that this database holds (#821).
+
+        Without the Server option it stays empty. An earlier release ignores the table, so
+        the schema version does not change and does not rule out going back to one.
+        """
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS access_decisions (
+                subject_id TEXT NOT NULL,
+                access TEXT NOT NULL,
+                room_id TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                PRIMARY KEY (subject_id, access, room_id)
+            ) WITHOUT ROWID
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS access_decisions_by_room ON access_decisions (room_id)"
+        )
+
     def _migrate_disabled_account_cleanup(self, connection: sqlite3.Connection) -> None:
         """Create permanent revocation tables and remove pre-existing disabled login records (#293)."""
         connection.execute(
@@ -4821,6 +4953,7 @@ class Collaboration:
             if updated.rowcount != 1:
                 raise CollaborationError("unauthorized")
             self._revoke_account_sessions(connection, owner)
+            self._record_account_access(connection, owner, "password")
 
     def reset_account_password(
         self, username: str, password: str, *, operator_token: str | None = None
@@ -4837,6 +4970,35 @@ class Collaboration:
                 (digest, account["owner_id"]),
             )
             self._revoke_account_sessions(connection, account["owner_id"])
+            self._record_account_access(connection, account["owner_id"], "password")
+
+    def _record_account_access(
+        self, connection: sqlite3.Connection, owner_id: str, access: str, room_id: str = ""
+    ) -> None:
+        self._record_access_ended(
+            connection, "account_access_ended",
+            {"owner_id": owner_id, "access": access, **({"room_id": room_id} if room_id else {})},
+        )
+
+    def _revoke_grant(
+        self, connection: sqlite3.Connection, owner_id: str, access: str, room_id: str = ""
+    ) -> None:
+        """End a grant, and record it also if the account does not hold it.
+
+        A backup can hold a grant that was revoked without an entry; repeating the command
+        adds the missing one.
+        """
+        self._end_grant(connection, owner_id, access, room_id)
+        self._record_account_access(connection, owner_id, access, room_id)
+
+    @staticmethod
+    def _end_grant(
+        connection: sqlite3.Connection, owner_id: str, access: str, room_id: str = ""
+    ) -> bool:
+        """Delete one grant of an account; return whether the account held it."""
+        return connection.execute(
+            _GRANT_ENDS[access], {"owner": owner_id, "room": room_id}
+        ).rowcount > 0
 
     def disable_account(
         self, username: str, *, operator_token: str | None = None, record_missing: bool = False
@@ -4907,8 +5069,13 @@ class Collaboration:
         now_dt: datetime,
         now_text: str,
         notified: set[str],
+        *,
+        replaying: bool = False,
     ) -> None:
-        """Atomically revoke all credentials, memberships, bindings, grants, and delete the live accounts row (#293)."""
+        """Atomically revoke all credentials, memberships, bindings, grants, and delete the live accounts row (#293).
+
+        A restore that is ``replaying`` decisions judges the rooms only after the last one.
+        """
         connection.execute(
             """
             INSERT INTO revoked_accounts (owner_id, username_digest, revoked_at)
@@ -4985,7 +5152,7 @@ class Collaboration:
         now_us = _utc_micros(now_dt)
         for room_id in sorted(affected_rooms):
             notified.update(self._reconcile_room_roles(connection, room_id, now_us, cause="account_disabled"))
-        for room_id in sorted(affected_rooms):
+        for room_id in () if replaying else sorted(affected_rooms):
             self._evaluate_private_leadership(connection, room_id, now_dt, notified)
         # Remove live agent bindings and invalidate member credentials while preserving historical member rows.
         for member in member_rows:
@@ -5029,6 +5196,7 @@ class Collaboration:
             now_text,
         )
         connection.execute("DELETE FROM room_pool_proposals WHERE lead_owner_id = ?", (owner_id,))
+        connection.execute("DELETE FROM access_decisions WHERE subject_id = ?", (owner_id,))
         connection.execute("DELETE FROM accounts WHERE owner_id = ?", (owner_id,))
 
     def _managed_account(
@@ -5053,9 +5221,7 @@ class Collaboration:
                     (owner_id,),
                 )
             else:
-                connection.execute(
-                    "DELETE FROM account_admin_grants WHERE owner_id = ?", (owner_id,)
-                )
+                self._revoke_grant(connection, owner_id, "account_admin")
 
     @staticmethod
     def _is_account_admin(connection: sqlite3.Connection, owner_id: str) -> bool:
@@ -5076,9 +5242,7 @@ class Collaboration:
                     (owner_id,),
                 )
             else:
-                connection.execute(
-                    "DELETE FROM server_deploy_grants WHERE owner_id = ?", (owner_id,)
-                )
+                self._revoke_grant(connection, owner_id, "server_deploy")
 
     @staticmethod
     def _is_server_deployer(connection: sqlite3.Connection, owner_id: str) -> bool:
@@ -5187,10 +5351,7 @@ class Collaboration:
         _validate_username(username)
         with self._transaction(write=True) as connection:
             owner_id = self._account(connection, username)["owner_id"]
-            connection.execute(
-                "DELETE FROM operator_grants WHERE owner_id = ? AND scope = 'console_read'",
-                (owner_id,),
-            )
+            self._revoke_grant(connection, owner_id, "console_read")
 
     def set_maintenance_grant(self, username: str, scope: str, granted: bool) -> None:
         _validate_username(username)
@@ -5207,10 +5368,7 @@ class Collaboration:
                     (owner_id, scope),
                 )
             else:
-                connection.execute(
-                    "DELETE FROM operator_maintenance_grants WHERE owner_id = ? AND scope = ?",
-                    (owner_id, scope),
-                )
+                self._revoke_grant(connection, owner_id, scope)
 
     def grant_transcript_read(self, username: str, room_id: str) -> None:
         room_id = _validate_room_id(room_id)
@@ -5238,13 +5396,7 @@ class Collaboration:
                 is None
             ):
                 raise CollaborationError("not_found")
-            connection.execute(
-                """
-                DELETE FROM operator_grants
-                WHERE owner_id = ? AND scope = 'transcript_read' AND room_id = ?
-                """,
-                (owner_id, room_id),
-            )
+            self._revoke_grant(connection, owner_id, "transcript_read", room_id)
 
     @staticmethod
     def _account(connection: sqlite3.Connection, username: str) -> sqlite3.Row:
@@ -5706,6 +5858,9 @@ class Collaboration:
             "DELETE FROM task_reminders WHERE member_id = ? AND claimed_at IS NULL",
             (member_id,),
         )
+        self._record_access_ended(
+            connection, "member_access_ended", {"member_id": member_id, "access": "member"}
+        )
 
     def retire_member(
         self, token: str, member_id: str, *, server_generation: str | None = None
@@ -5980,6 +6135,25 @@ class Collaboration:
             raise CollaborationError("binding_pinned")
         member_id = binding["member_id"]
         epoch = binding["binding_epoch"] + 1
+        self._unbind(connection, binding, epoch, _rfc3339(now))
+        self._record_binding_ended(connection, member_id, epoch)
+        return {"member_id": member_id, "released": True, "binding_epoch": epoch}
+
+    def _record_binding_ended(
+        self, connection: sqlite3.Connection, member_id: str, epoch: int
+    ) -> None:
+        """Only for a session whose token really ended, not for a binding that goes on."""
+        self._record_access_ended(
+            connection, "member_access_ended",
+            {"member_id": member_id, "access": "binding", "binding_epoch": epoch},
+        )
+
+    @staticmethod
+    def _unbind(
+        connection: sqlite3.Connection, binding: sqlite3.Row, epoch: int, now: str
+    ) -> None:
+        """End the token of a bound member and leave it without a session."""
+        member_id = binding["member_id"]
         connection.execute(
             """
             INSERT INTO displaced_member_tokens (
@@ -5987,7 +6161,7 @@ class Collaboration:
             ) VALUES (?, ?, ?, 'released', ?, ?, ?)
             """,
             (binding["token_digest"], member_id, epoch, binding["harness_instance_id"],
-             binding["session_key"], _rfc3339(now)),
+             binding["session_key"], now),
         )
         # The original members table requires a unique non-null binding. The empty
         # harness name and a 17-byte digest cannot be supplied by an enrollment.
@@ -5999,10 +6173,9 @@ class Collaboration:
             """
             UPDATE member_bindings SET bound = 0, binding_pinned = 0, binding_epoch = ?, wake_connected = 0,
                 cooldown_until_us = NULL, updated_at = ? WHERE member_id = ?
-            """, (epoch, _rfc3339(now), member_id),
+            """, (epoch, now, member_id),
         )
         connection.execute("DELETE FROM leadership_heartbeats WHERE member_id = ?", (member_id,))
-        return {"member_id": member_id, "released": True, "binding_epoch": epoch}
 
     def bind_member(
         self,
@@ -6182,6 +6355,8 @@ class Collaboration:
             )
             profile = _read_member_profile(connection, member_id)
             cooldown_until, remaining = _cooldown_projection(new_cooldown_us, now_us)
+            if currently_bound:  # Otherwise there was no token to end.
+                self._record_binding_ended(connection, member_id, new_epoch)
         if notified:
             self._notify(notified)
         return {
@@ -9252,6 +9427,14 @@ class Collaboration:
                     "revoked_invitations": revoked_invitations,
                 },
             )
+            if visibility == "private":
+                self._record_access_ended(
+                    connection, "room_made_private",
+                    {
+                        "room_id": room_id, "policy_revision": new_revision,
+                        "trusted": self._trusted_owners(connection, room_id),
+                    },
+                )
         self._notify(notified)
         return {
             "room_id": room_id,
@@ -12620,6 +12803,230 @@ class Collaboration:
         assert result is not None
         return result
 
+    @staticmethod
+    def _restart_open_room_deadlines(connection: sqlite3.Connection, now_us: int) -> None:
+        """Give every open room of a restored database the full time to go on (#936).
+
+        Its deadlines count from before the backup, so the first sweeps of the Server would
+        close it before anybody could return, and delete a private room's content a day
+        later. Only for a restore, after all replays. It leaves closed rooms, their
+        deadlines, trust and memberships alone (room-archive.md#after-a-restore).
+        """
+        connection.execute(
+            """
+            UPDATE rooms SET last_chat_at = MAX(last_chat_at, ?), leadership_grace_deadline_us = NULL
+            WHERE archived_at IS NULL
+            """,
+            (now_us,),
+        )
+        # Without the old offer the leader is told of the new deadline.
+        connection.execute(
+            """
+            UPDATE child_rooms SET expires_us = ?1, offered_epoch = NULL, offered_member_id = NULL
+            WHERE expires_us < ?1 AND room_id IN (SELECT room_id FROM rooms WHERE archived_at IS NULL)
+            """,
+            (now_us + _CHILD_LEASE // timedelta(microseconds=1),),
+        )
+
+    def _close_untrusted_rooms(
+        self, connection: sqlite3.Connection, now_dt: datetime, notified: set[str]
+    ) -> set[str]:
+        """Close the open private rooms that trust no enabled account; return what closed.
+
+        Only for a restore, after all replays and once the deadlines are restarted: a room is
+        never judged by a state that a later entry changes. Whether a trusted leader is
+        available is for the first sweep of the Server.
+        """
+        def still_open() -> set[str]:
+            return {row["room_id"] for row in connection.execute(
+                "SELECT room_id FROM rooms WHERE visibility = 'private' AND archived_at IS NULL"
+            )}
+
+        before = still_open()
+        for room_id in sorted(before):
+            if not self._enabled_trusted_owners(connection, room_id):
+                self._evaluate_private_leadership(connection, room_id, now_dt, notified)
+        return before - still_open()  # with the children that close with their parent
+
+    def _replay_access_decision(
+        self, connection: sqlite3.Connection, entry: LedgerEntry, now_us: int, now_text: str,
+        notified: set[str], disabled: set[str],
+    ) -> list[tuple[str, dict[str, str]]]:
+        """End in a restored snapshot what one recorded decision had ended (#821).
+
+        Returns what really ended, each with the kind of thing it is. ``disabled`` holds the
+        accounts that the snapshot or any entry disables.
+        """
+        subject, access, room_id = self._access_subject(entry)
+        if entry.kind == "account_access_ended":
+            account = connection.execute(
+                "SELECT username FROM accounts WHERE owner_id = ?", (subject,)
+            ).fetchone()
+            if account is None:
+                return []
+            self._note_access_decision(connection, entry)
+            if access == "password":
+                # The ledger holds no password, so the new one cannot come back. An empty
+                # digest accepts none until the password is reset.
+                self._revoke_account_sessions(connection, subject)
+                if not connection.execute(
+                    "UPDATE accounts SET password_digest = '' WHERE owner_id = ? AND password_digest <> ''",
+                    (subject,),
+                ).rowcount:
+                    return []
+            elif not self._end_grant(connection, subject, access, room_id):
+                return []
+            return [("account", {
+                "username": account["username"], "access": access,
+                **({"room_id": room_id} if room_id else {}),
+            })]
+        if entry.kind == "member_access_ended":
+            binding = _binding_row(connection, subject)
+            if binding is None:
+                return []
+            self._note_access_decision(connection, entry)
+            if binding["retired"]:
+                return []
+            inside = [("left_room", {"room_id": row["room_id"]}) for row in connection.execute(
+                "SELECT room_id FROM room_members JOIN rooms USING (room_id) "
+                "WHERE member_id = ? AND archived_at IS NULL", (subject,)
+            )]
+            if access == "member":
+                self._retire(connection, subject, notified)
+            else:
+                # Not below an epoch that a Client has seen before the restore.
+                epoch = max(binding["binding_epoch"] + 1, int(entry.payload["binding_epoch"]))
+                if not binding["bound"]:
+                    connection.execute(
+                        "UPDATE member_bindings SET binding_epoch = ? WHERE member_id = ?", (epoch, subject)
+                    )
+                    return []
+                self._unbind(connection, binding, epoch, now_text)
+                notified.add(subject)
+            return [("member", {"member_id": subject, "access": access}), *inside]
+        self._note_access_decision(connection, entry)
+        changed, confirmed = self._replay_made_private(connection, entry, now_us, notified, disabled)
+        return [
+            *(("private_room", {"room_id": each}) for each in changed),
+            *([("trust", {"room_id": str(entry.payload["room_id"])})] if confirmed else []),
+        ]
+
+    def _replay_made_private(
+        self, connection: sqlite3.Connection, entry: LedgerEntry, now_us: int, notified: set[str],
+        disabled: set[str],
+    ) -> tuple[list[str], bool]:
+        """Make a room private again, trusted as it was then.
+
+        Returns the rooms that changed, and whether the entry decided who is trusted.
+
+        A private room that trusts no enabled account closes and is purged, and the snapshot
+        can trust only accounts that are gone since. So the entry names the trusted ones.
+        """
+        room_id, revision = str(entry.payload["room_id"]), int(entry.payload["policy_revision"])
+        room = connection.execute(
+            "SELECT policy_revision, visible_to_enabled FROM rooms WHERE room_id = ? AND archived_at IS NULL",
+            (room_id,),
+        ).fetchone()
+        if room is None:
+            return [], False
+        # A public child that is still open here was closed or made private before its parent.
+        # Its closure has no entry, and a private room has no public child.
+        changed = [row["room_id"] for row in connection.execute(
+            """
+            UPDATE rooms SET visibility = 'private',
+                policy_revision = MAX(policy_revision + 1, CASE WHEN room_id = ?1 THEN ?2 ELSE 0 END)
+            WHERE visibility = 'public' AND archived_at IS NULL AND (
+                room_id = ?1 OR room_id IN (SELECT room_id FROM child_rooms WHERE parent_room_id = ?1)
+            )
+            RETURNING room_id
+            """,
+            (room_id, revision),
+        ).fetchall()]
+        trusted: set[str] = set()
+        # Every change of trust raises the revision. A snapshot that is not behind the entry
+        # can hold a later one: the entry's transaction failed, or comes from another history.
+        if room["policy_revision"] < revision and not room["visible_to_enabled"]:
+            trusted = {row["owner_id"] for row in connection.execute(
+                "SELECT owner_id FROM accounts WHERE owner_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(entry.payload.get("trusted", [])),),
+            )} - disabled
+        connection.execute(
+            "UPDATE rooms SET policy_revision = MAX(policy_revision, ?) WHERE room_id = ?",
+            (revision, room_id),
+        )
+        # Without a usable account in the entry the snapshot's trust stays: closing the room would
+        # delete its content for good, and trust_from_backup tells the operator to check it.
+        pools = {room_id: trusted or set(self._trusted_owners(connection, room_id))}
+        for child in changed:
+            if child != room_id:
+                pools[child] = set(self._enabled_trusted_owners(connection, child)) or pools[room_id]
+        for each, pool in pools.items():
+            if pool == set(self._trusted_owners(connection, each)):
+                continue
+            connection.execute(
+                "DELETE FROM room_trusted_pool WHERE room_id = ? "
+                "AND owner_id NOT IN (SELECT value FROM json_each(?))",
+                (each, json.dumps(sorted(pool))),
+            )
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO room_trusted_pool (room_id, owner_id, added_at)
+                SELECT ?, owner_id, ? FROM accounts WHERE owner_id IN (SELECT value FROM json_each(?))
+                """,
+                (each, entry.recorded_at, json.dumps(sorted(pool))),
+            )
+            if each not in changed:
+                changed.append(each)
+        for each in changed:
+            state = _room_leader(connection, each)
+            if state is not None and state["leader_member_id"] is not None and not _is_trusted_member(
+                connection, each, state["leader_member_id"]
+            ):
+                # Vacant, the room takes the first trusted member who comes online.
+                self._departing_room_leader(connection, state, notified, reason="pool_changed")
+            notified.update(self._reconcile_room_roles(connection, each, now_us, cause="restore_reconcile"))
+        return changed, bool(trusted)
+
+    @staticmethod
+    def _private_room_to_check(
+        connection: sqlite3.Connection, room_id: str, trust_from_backup: bool
+    ) -> dict:
+        """Who can keep a private room open, and whether they have to recover its leadership.
+
+        Nobody has to if its leader or deputy is trusted and bound to a session, or if the
+        room is vacant and such a member is inside, who is appointed when it comes online.
+        A room that the replay closed has nobody who can keep it open.
+        """
+        state = _room_leader(connection, room_id)
+        ready = {row["member_id"] for row in connection.execute(
+            """
+            SELECT rm.member_id FROM room_members AS rm JOIN rooms AS r USING (room_id)
+            JOIN members AS m USING (member_id) JOIN member_bindings AS b USING (member_id)
+            JOIN accounts AS a ON a.owner_id = m.owner_id
+            JOIN room_trusted_pool AS p ON p.room_id = rm.room_id AND p.owner_id = m.owner_id
+            WHERE rm.room_id = ? AND r.archived_at IS NULL
+                AND m.retired = 0 AND b.bound = 1 AND a.disabled = 0
+            """,
+            (room_id,),
+        )}
+        if state is not None and state["leader_member_id"] is not None:
+            ready &= {state["leader_member_id"], state["deputy_member_id"]}
+        child = _child_row(connection, room_id)
+        return {
+            "room_id": room_id,
+            # A child room has a lease of its own, which is shorter.
+            **({"parent_room_id": child["parent_room_id"]} if child is not None else {}),
+            "accounts": [row["username"] for row in connection.execute(
+                """
+                SELECT a.username FROM room_trusted_pool AS p JOIN accounts AS a USING (owner_id)
+                JOIN rooms AS r USING (room_id)
+                WHERE p.room_id = ? AND a.disabled = 0 AND r.archived_at IS NULL ORDER BY a.username
+                """, (room_id,),
+            )],
+            "needs_leader": not ready,
+            "trust_from_backup": trust_from_backup,
+        }
+
     def reconcile_restored_database(
         self,
         *,
@@ -12648,13 +13055,14 @@ class Collaboration:
         applied_membership_revocations = 0
         members_to_check: list[dict[str, str]] = []
         applied_invitation_decisions = 0
+        ended_access: list[tuple[str, dict[str, str]]] = []
         if not self._ensure_delete_indexes():
             raise ReconciliationLedgerError(
                 "Reconciliation blocked: the database lacks an index that purging expired "
                 "private rooms needs. The log names the cause. No decision was applied; correct "
                 "it and run the command again"
             )
-        with self._transaction(write=True) as connection:
+        with self._without_ledger(), self._transaction(write=True) as connection:
             now_dt = self._now_datetime()
             now_us = _utc_micros(now_dt)
             now_text = _rfc3339(now_dt)
@@ -12688,6 +13096,7 @@ class Collaboration:
             connection.execute("UPDATE room_shares SET revoked = 1 WHERE claimed_by IS NULL")
             notified_reconcile: set[str] = set()
             undone_removals = self._undone_removals(connection, entries)
+            undecided_access = self._undecided_access(connection, entries)
             revoked_memberships = {
                 entry.payload.get("membership_id")
                 for entry in entries if entry.kind == "membership_revoked"
@@ -12751,7 +13160,8 @@ class Collaboration:
                     ).fetchone()
                     if acct is not None:
                         self._purge_account_record(
-                            connection, acct["owner_id"], acct["username"], now_dt, now_text, notified_reconcile
+                            connection, acct["owner_id"], acct["username"], now_dt, now_text, notified_reconcile,
+                            replaying=True,
                         )
                         applied_account_disables += 1
                     else:
@@ -12902,6 +13312,11 @@ class Collaboration:
                         )
                         if cur.rowcount:
                             applied_invitation_decisions += 1
+                elif entry.seq in undecided_access:
+                    ended_access += self._replay_access_decision(
+                        connection, entry, now_us, now_text, notified_reconcile,
+                        removals[("account_disabled", "")],
+                    )
 
             for expired_room in self._expired_private_rooms(connection, now_us):
                 self._purge_expired_private_room(connection, expired_room, now_dt)
@@ -12924,7 +13339,8 @@ class Collaboration:
             cleaned_accounts = 0
             for row in stale_accounts:
                 self._purge_account_record(
-                    connection, row["owner_id"], row["username"], now_dt, now_text, notified_reconcile
+                    connection, row["owner_id"], row["username"], now_dt, now_text, notified_reconcile,
+                    replaying=True,
                 )
                 cleaned_accounts += 1
             # Told as it is now that everything is applied. A room that a recorded closure
@@ -12942,6 +13358,33 @@ class Collaboration:
                 )]}
                 for rid in unconfirmed_trust if rid not in closed
             ]
+            self._restart_open_room_deadlines(connection, now_us)
+            lost_rooms = self._close_untrusted_rooms(connection, now_dt, notified_reconcile)
+            # Also told as it is now: a later entry can have ended an account, a member or a room.
+            enabled = {row["username"] for row in self._accounts(connection)}
+            active = {row["member_id"] for row in connection.execute(
+                "SELECT member_id FROM member_bindings JOIN members USING (member_id) WHERE retired = 0"
+            )}
+            readable = {row["room_id"] for row in connection.execute(
+                "SELECT room_id FROM rooms WHERE purged_at IS NULL"
+            )}
+            # A room that was made private and is hidden now is in the list of hidden rooms.
+            made_private, left, trust_recorded = (
+                {item["room_id"] for name, item in ended_access if name == kind}
+                for kind in ("private_room", "left_room", "trust")
+            )
+            trust_recorded -= set(unconfirmed_trust)  # hidden later, with other trusted accounts
+            private_rooms_to_check = []
+            for row in connection.execute(
+                "SELECT room_id, visible_to_enabled FROM rooms WHERE visibility = 'private' "
+                "AND room_id IN (SELECT value FROM json_each(?)) ORDER BY room_id",
+                (json.dumps(sorted((made_private | left) - closed | lost_rooms)),),
+            ).fetchall():
+                found = self._private_room_to_check(
+                    connection, row["room_id"], row["room_id"] not in trust_recorded
+                )
+                if found["needs_leader"] or row["room_id"] in made_private and not row["visible_to_enabled"]:
+                    private_rooms_to_check.append(found)
             rotate_generation(connection, self._new_id)
             connection.execute("DELETE FROM room_command_receipts")
             reconciled_seq = entries[-1].seq if entries else 0
@@ -12967,6 +13410,16 @@ class Collaboration:
             "applied_visibility_fences": applied_visibility_fences,
             "hidden_rooms_to_check": hidden_rooms_to_check,
             "trust_to_check": trust_to_check,
+            "accounts_to_check": [
+                item for name, item in ended_access
+                if name == "account" and item["username"] in enabled
+                and ("room_id" not in item or item["room_id"] in readable)
+            ],
+            "member_access_to_check": [
+                item for name, item in ended_access
+                if name == "member" and (item["access"] == "member" or item["member_id"] in active)
+            ],
+            "private_rooms_to_check": private_rooms_to_check,
             "purged_private_rooms": purged_rooms,
             "expired_invitations": revoked_invitations,
             "cleaned_disabled_accounts": cleaned_accounts,
