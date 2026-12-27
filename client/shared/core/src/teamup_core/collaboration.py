@@ -1857,12 +1857,13 @@ def _unused_database(connection: sqlite3.Connection) -> bool:
     """Whether no account, room or member was ever recorded, apart from TeamUp's own member.
 
     Another program's database is not unused, even without content: it has other tables,
-    or only marks of its own. A first start that was cut off leaves no table and no mark.
+    or only marks of its own, or had tables once (``schema_version``). A first start that was cut off leaves no table and no mark.
     A ``local_owner`` table without its owner is a damaged personal database.
     """
     if not all(_has_table(connection, name) for name in ("deployment_identity", "members", "rooms")):
         return not any(connection.execute(query).fetchone()[0] for query in (
-            "SELECT count(*) FROM sqlite_master", "PRAGMA user_version", "PRAGMA application_id",
+            "SELECT count(*) FROM sqlite_master", "PRAGMA schema_version",
+            "PRAGMA user_version", "PRAGMA application_id",
         ))
     if _has_table(connection, "local_owner"):
         return False

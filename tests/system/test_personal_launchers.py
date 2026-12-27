@@ -131,6 +131,7 @@ def test_a_client_that_is_stopped_while_it_waits_ends_at_once(desk, saved):
     if saved:
         with desk.console() as http:
             assert works(http)
+        wait_for(lambda: not server_pids(desk.data_dir), timeout=20, what="the Server's end")
     marker = desk.home / "started"
     client = client_with(desk, f"open({str(marker)!r}, 'w').close()\n{HANGS}")
     process = subprocess.Popen(

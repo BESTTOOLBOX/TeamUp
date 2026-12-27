@@ -205,9 +205,9 @@ class PersonalServer:
                     content=json.dumps(body).encode(),
                 ) as response:
                     async for part in response.aiter_stream():
-                        content += part
-                        if len(content) > _ANSWER_BYTES:
+                        if len(content) + len(part) > _ANSWER_BYTES:
                             raise PersonalServerError(UNPROVEN)
+                        content += part
                 try:
                     answer = decode_json(content)
                 except (ValueError, RecursionError):

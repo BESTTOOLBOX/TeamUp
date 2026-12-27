@@ -481,7 +481,8 @@ def test_the_personal_mode_refuses_a_shared_database(data_dir):
     ["CREATE TABLE members (id)", "CREATE TABLE rooms (id)", "CREATE TABLE accounts (id)"],
     ["PRAGMA journal_mode = WAL", "CREATE TABLE notes (text)"],
     ["PRAGMA user_version = 99"],
-], ids=["rows", "names like ours", "WAL", "a mark only"])
+    ["CREATE TABLE notes (text)", "DROP TABLE notes"],
+], ids=["rows", "names like ours", "WAL", "a mark only", "a dropped table"])
 def test_the_personal_mode_leaves_the_file_of_another_program_unchanged(data_dir, statements):
     data_dir.mkdir(0o700)
     database = data_dir / "teamup.db"
