@@ -188,12 +188,12 @@ With the grouped prompt format, the same environment processed all 276 Nightly m
 
 ### Personal Server recovery
 
-Weekly NP-32 runs three loads with real Clients and Servers on their own data directories, at the same time. It measures no speed. **Crashes** kill the Server under a writing agent, and in every third round the Client. Every acknowledged message must be in the history once and in order, with the same session and the same single account. **Launches** start six Clients at the same moment on one directory, the first time an empty one. Exactly one Server may serve it. **Updates** give the database the schema of the last release and open it with a new installation. Every account, member, room and message must still be there, and the process that serves must be the new one.
+Weekly NP-33 runs three loads with real Clients and Servers on their own data directories, at the same time. It measures no speed. **Crashes** kill the Server under a writing agent, and in every third round the Client. Every acknowledged message must be in the history once and in order, with the same session and the same single account. **Launches** start six Clients at the same moment on one directory, the first time an empty one. Exactly one Server may serve it. **Updates** give the database the schema of the last release and open it with a new installation. Every account, member, room and message must still be there, and the process that serves must be the new one.
 
-A real older build cannot take part yet, because no release has a personal Server. Native Windows has no personal Server, so NP-32 is excluded there.
+A real older build cannot take part yet, because no release has a personal Server. Native Windows has no personal Server, so NP-33 is excluded there.
 
 ```sh
-uv run --no-sync python -m tests.scenarios.perf --suite weekly --only NP-32
+uv run --no-sync python -m tests.scenarios.perf --suite weekly --only NP-33
 ```
 
 ### Private room pressure

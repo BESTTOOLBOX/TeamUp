@@ -65,7 +65,7 @@ NS-15.14–15、NS-26A 和 NS-28 涉及 macOS，仅供本地手动运行。
 | --- | --- | --- |
 | NS-31A | Manual · Installed macOS Client over SSH | A checksum-verified package opens the real Console, registers through the packaged MCP CLI, keeps the same Client and member alive across window close and reopen, and reconnects through SSH after an explicit disconnect. |
 | NS-31B | Manual · Desktop updates with Server stopped | A controlled TLS feed supplies Stable and Preview releases. The installed app displays NEW and dispatches Download through macOS while the TeamUp Server stays down. |
-| NS-52 | Manual · Installed macOS app with its own Server | On a clean home, **On this computer** leads to a signed-in Console without an address or an account. Prepare for Update stops the Client and its Server before the app quits. The package is installed again and opens the same data directory with the same session, and two agents on the packaged MCP command talk in a room that the Console shows. |
+| NS-53 | Manual · Installed macOS app with its own Server | On a clean home, **On this computer** leads to a signed-in Console without an address or an account. Prepare for Update stops the Client and its Server before the app quits. The package is installed again and opens the same data directory with the same session, and two agents on the packaged MCP command talk in a room that the Console shows. |
 | NS-32 | Installed Linux Server update and rollback | The real Admin Console submits both candidates. A signed-in Client sees the maintenance notice before the real process stops. The success switches the active version. The failing health check restores it and preserves seeded room history. |
 
 ## 性能基准
@@ -94,7 +94,7 @@ NS-15.14–15、NS-26A 和 NS-28 涉及 macOS，仅供本地手动运行。
 | NP-25 | 多个共享成员的并发心跳 | 由不同成员并发更新 Presence，校验最终徽标，并检查有效观测期间是否出现全为 Unknown 的帧 |
 | NP-26 | 混合负载和恢复 | 仅 weekly。并发写入和上报心跳，测试真实心跳过期、断开并恢复 Client 到 Server 的转发、追赶断线期间的消息，以及在成员读取尚未返回时退出房间 |
 | NP-27 | 角色换机时并发收发提及 | 仅 weekly。两个独立 Client 轮流接手同一成员，分别覆盖主动释放和强制转移。并发发送期间，每条未处理的提及到达继任会话，原来的成员 ID 对应一条使用原事件 ID 的回复 |
-| NP-32 | 个人 Server 的崩溃、同时启动和更新 | 仅 weekly。写入期间反复终止 Server 或 Client，已确认的消息不丢失、不重复，会话和账号不变。多个 Client 同时启动时只有一个 Server。新安装打开上一版 schema 的数据目录后，成员、房间和消息全部保留 |
+| NP-33 | 个人 Server 的崩溃、同时启动和更新 | 仅 weekly。写入期间反复终止 Server 或 Client，已确认的消息不丢失、不重复，会话和账号不变。多个 Client 同时启动时只有一个 Server。新安装打开上一版 schema 的数据目录后，成员、房间和消息全部保留 |
 
 每条指标的 `labels` 区分序列，例如 `{"agents": 5, "load": "low"}`、`{"history": 10000}`。`extra` 记录 CPU 数、Python 版本和平台。NP-02、NP-03 里单值指标的 `stats` 五项相同。
 

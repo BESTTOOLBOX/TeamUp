@@ -1,4 +1,4 @@
-"""NP-32: a personal Server under crashes, launches at once and an update (#574).
+"""NP-33: a personal Server under crashes, launches at once and an update (#574).
 
 Contract: docs/modules/personal-server.md, "Client" and "Desktop". Real Clients start real
 Servers. Nothing here measures speed: every load ends in facts that must hold.
@@ -217,22 +217,22 @@ def updates(ws, rounds):
 
 async def personal_server(ws, quick, _profile):
     crash_rounds, launch_rounds, width, builds = (3, 1, 3, 1) if quick else (18, 6, 6, 4)
-    pool = ThreadPoolExecutor(1, "np32-writer")
+    pool = ThreadPoolExecutor(1, "np33-writer")
     loads = {
         "crashes": lambda: crashes(ws, pool, crash_rounds),
         "launches": lambda: launches(ws, launch_rounds, width),
         "updates": lambda: updates(ws, builds),
     }
-    only = json.loads(os.environ.get("TEAMUP_NP32_LOADS", "null")) or list(loads)
+    only = json.loads(os.environ.get("TEAMUP_NP33_LOADS", "null")) or list(loads)
     with pool:
         results = await asyncio.gather(*(asyncio.to_thread(loads[name]) for name in only))
     return [
-        metric("NP-32", "personal_server_rounds", "count", {"load": name},
+        metric("NP-33", "personal_server_rounds", "count", {"load": name},
                {"n": 1, "p50": count, "p95": count, "p99": count, "max": count})
         for name, count in zip(only, results, strict=True)
     ]
 
 
 PERSONAL_BENCHMARKS = {
-    "NP-32": ("Personal Server through crashes, launches at once and updates", personal_server)
+    "NP-33": ("Personal Server through crashes, launches at once and updates", personal_server)
 }

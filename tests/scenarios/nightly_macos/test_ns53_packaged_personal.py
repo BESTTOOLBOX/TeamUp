@@ -1,4 +1,4 @@
-"""NS-52: the packaged macOS app runs its own Server, without an account or an address (#574).
+"""NS-53: the packaged macOS app runs its own Server, without an account or an address (#574).
 
 Contract: docs/modules/personal-server.md, "Desktop". It needs a disposable macOS account,
 because the packaged app always uses the home of the account that runs it.
@@ -21,7 +21,7 @@ from tests.scenarios.nightly_macos.test_ns31_packaged_client import (
 )
 
 
-@pytest.mark.scenario("NS-52", "The packaged macOS app starts its own Server and keeps it across an update")
+@pytest.mark.scenario("NS-53", "The packaged macOS app starts its own Server and keeps it across an update")
 def test_the_packaged_app_runs_a_personal_server(ws, packaged_zip):  # noqa: F811
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     profile, data = home / ".config/teamup", home / ".teamup/personal"
