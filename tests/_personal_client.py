@@ -113,7 +113,8 @@ def works(http):
     """Whether the Console opens and reaches its Server. It answers 200 without one too."""
     return (
         http.get("/api/workspace").status_code == 200
-        and http.get("/api/versions").json()["server_version"] is not None
+        # "unknown": it answered, but was installed without a version, as in CI.
+        and http.get("/api/versions").json()["server_state"] in {"ready", "unknown"}
     )
 
 
