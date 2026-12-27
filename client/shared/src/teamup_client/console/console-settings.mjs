@@ -366,7 +366,8 @@ export function startSettings() {
   const trigger = get("open-settings"), panel = get("app-settings"), status = get("profile-status");
   const controls = get("profile-inputs"), actions = get("profile-actions"), form = get("profile-form");
   const host = get("host-actions"), profiles = get("profile-list"), add = get("add-profile");
-  let data, selected, busy = false;
+  // `busy`: the operation that is under way, if there is one.
+  let data, selected, busy;
   // The connection that is being opened, and the line that says so (#575).
   let opening;
 
@@ -376,18 +377,27 @@ export function startSettings() {
   }
   async function run(operation, working = "") {
     if (busy) return;
-    busy = true;
+    const mine = busy = {};
+    // Closing Settings while a connection opens ends the operation for the page.
+    const current = () => busy === mine;
     opening = undefined;
     get("profile-fields").disabled = true;
     panel.setAttribute("aria-busy", "true");
     showStatus(working);
-    try { await operation(); }
-    catch (error) { showStatus(report(error, form.elements?.namedItem?.("provider")?.value), true); }
-    finally {
-      busy = false;
-      get("profile-fields").disabled = false;
-      panel.removeAttribute("aria-busy");
-    }
+    try { await operation(current); }
+    catch (error) {
+      if (current()) showStatus(report(error, form.elements?.namedItem?.("provider")?.value), true);
+    } finally { if (current()) idle(); }
+  }
+  function idle() {
+    busy = undefined;
+    get("profile-fields").disabled = false;
+    panel.removeAttribute("aria-busy");
+  }
+  // The window stays where it is until the other profile is ready.
+  function stays(doing, name) {
+    const home = data.profiles.find(p => p.id === data.active)?.name;
+    return doing + " \u201c" + name + "\u201d\u2026 This window stays on \u201c" + home + "\u201d until it is ready.";
   }
   function input(field, value, remembered = false) {
     return fieldInput(field, value, remembered, data.actions.includes("browse") && run);
@@ -516,9 +526,7 @@ export function startSettings() {
   function switchButton(profile) {
     return button("Connect", async () => {
       if (busy) return;
-      const home = data.profiles.find(p => p.id === data.active)?.name;
-      const mine = opening = {text: data.noConnectionTypes ? "Switching profiles…"
-        : "Opening \u201c" + profile.name + "\u201d… This window stays on \u201c" + home + "\u201d until it is ready."};
+      const mine = opening = {text: data.noConnectionTypes ? "Switching profiles…" : stays("Opening", profile.name)};
       showStatus("");
       try {
         await request("select", {id: profile.id});
@@ -540,15 +548,21 @@ export function startSettings() {
     const nameBox = form.elements.namedItem("name");
     nameBox.required = op === "save";
     if (!form.reportValidity()) return;
-    void run(async () => {
+    const working = op === "save" ? stays("Checking and opening", name) : "Testing connection…";
+    void run(async current => {
+      // A save opens the connection too, so closing Settings withdraws it (#575).
+      if (op === "save") opening = {text: working};
       try {
-        const result = await request(op, {id: selected?.id, name, provider, fields});
+        const result = await request(op, {id: selected?.id, name, provider, fields})
+          .finally(() => { if (current()) opening = undefined; });
+        if (!current()) return;
         if (result.state === "current") {
           await reload();
           return showStatus("Connection saved.");
         }
         showStatus(result.state === "ready" ? "Connection verified." : "Opening connection…");
       } catch (error) {
+        if (!current()) return;
         if (error.message === "unsupported_connection" && selected) {
           data = undefined;
           await reload();
@@ -563,7 +577,7 @@ export function startSettings() {
         }
         throw error;
       }
-    }, "Testing connection…");
+    }, working);
   }
 
   function populate(adding = false) {
@@ -597,12 +611,13 @@ export function startSettings() {
 
   form.onsubmit = event => { event.preventDefault(); submit("save"); };
   add.onclick = () => { if (!busy && data && !data.noConnectionTypes) edit(); };
-  get("settings-close").onclick = () => { if (!busy) panel.close(); };
-  panel.oncancel = event => { if (busy) event.preventDefault(); };
+  get("settings-close").onclick = () => { if (!busy || opening) panel.close(); };
+  panel.oncancel = event => { if (busy && !opening) event.preventDefault(); };
   panel.onclose = () => {
     controls.replaceChildren();
     // A choice that is no longer on screen must not move the window.
     if (opening && !data?.noConnectionTypes) request("cancel").catch(() => {});
+    if (opening && busy) idle();
     opening = undefined;
   };
   trigger.hidden = get("versions").hidden = false;

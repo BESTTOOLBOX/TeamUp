@@ -164,13 +164,22 @@ async function findsAProfileCreatedElsewhere(t, name, platform, replacements) {
   assert.equal(run.restarts, 0);
 }
 
+// With a deadline: a loop without one would outlive the test's own time limit.
+async function until(condition) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, "never happened: " + condition);
+    await new Promise(done => setImmediate(done));
+  }
+}
+
 // The renderer gives a read up after 6.5 seconds and asks again 5 seconds later:
 // where every launch takes 8 seconds, the first answer must still be there. An
 // answer the read may just have missed is kept too, one it surely got is not.
 async function slowAnswerServesTheNextPoll(t, took, kept, name, platform, replacements) {
   const held = [];
   const run = await start(t, name, platform, replacements, held);
-  while (!held.length) await new Promise(done => setImmediate(done));
+  await until(() => held.length);
   run.now += took;
   held[0]({stdout: setupAnswer});
   run.hold = null;
@@ -197,7 +206,7 @@ async function lateAnswerIsIgnored(t, fails, name, platform, replacements) {
   run.published = true;
   assert.deepEqual(await (await run.send("/api/settings", draft)).json(), {error: "profile_exists"});
   const current = run.send("/api/connection");
-  while (run.hold.length < 2) await new Promise(done => setImmediate(done));
+  await until(() => run.hold.length >= 2);
   assert.equal(run.launches, 3);
   run.hold[0](fails ? Promise.reject(Object.assign(new Error("the launcher failed"), {code: 82})) : {stdout: setupAnswer});
   assert.equal((await (await replaced).json()).state, fails ? "unavailable" : "setup_required");

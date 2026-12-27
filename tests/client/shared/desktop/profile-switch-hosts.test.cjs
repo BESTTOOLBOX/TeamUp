@@ -86,7 +86,9 @@ async function start(t, host) {
     return {stdout: run.clients[name].address};
   };
   const app = Object.assign(new EventEmitter(), {
-    isPackaged: false, getPath: () => directory, requestSingleInstanceLock: () => true, whenReady: async () => {},
+    isPackaged: false, getPath: () => directory, requestSingleInstanceLock: () => true,
+    // Paths are chosen before this; only the packaged app offers Prepare for Update.
+    whenReady: async () => { app.isPackaged = Boolean(host.packaged); },
     quit: () => run.left.push("quit"), relaunch: () => run.left.push("relaunch"), setAppUserModelId() {}, setAboutPanelOptions() {},
   });
   class Window extends EventEmitter {
@@ -459,4 +461,84 @@ mac("a disconnect that finishes late does not change the menu of the next profil
   home.replies["GET /api/connection"] = home.replies["POST /api/connection"];
   await run.choose("home");
   assert.deepEqual([run.menu["connection-disconnect"].enabled, run.menu["connection-reconnect"].enabled], [false, true]);
+});
+
+const updating = {
+  ...macos, packaged: true,
+  fakes: options => {
+    const protocol = require("../../../../client/macos/desktop/console-protocol.cjs");
+    return {...macos.fakes(options), "./console-protocol.cjs": {
+      ...protocol, requestUpdateStop: (endpoint, limits) => protocol.requestUpdateStop(endpoint, {...limits, timeoutMs: 50}),
+    }};
+  },
+};
+const stopping = "POST /api/connection/stop-for-update";
+
+test("macOS: the window does not move once an update is being prepared", unix, async t => {
+  const run = await start(t, updating);
+  const {home} = run.clients;
+  assert.equal((await run.ask("/api/workspace")).owner, "home");
+  home.replies[stopping] = {state: "stopping"};
+  const release = home.hold(stopping);
+  const update = run.settings({op: "update"});
+  await until(() => home.saw("stop-for-update"), "the stop");
+  const waiting = run.settings({op: "select", id: "work"});
+  await rm(home.socket);
+  release();
+  await update;
+  assert.deepEqual(run.left, ["quit"]);
+  assert.deepEqual(await waiting, {error: "switching"});
+  assert.equal(await run.selected(), "default");
+  assert.ok(!run.launches.includes("work"));
+});
+
+test("macOS: a profile whose update stop was not confirmed opens again on return", unix, async t => {
+  const run = await start(t, updating);
+  const {home} = run.clients;
+  assert.equal((await run.ask("/api/workspace")).owner, "home");
+  home.replies[stopping] = {state: "stopping"};
+  await run.settings({op: "update"});
+  assert.deepEqual(run.dialogs, ["TeamUp could not confirm the Client stopped."]);
+  assert.notEqual((await run.ask("/api/workspace")).owner, "home", "its Client may be stopping");
+  await run.choose("work");
+  await run.choose("home");
+  assert.equal((await run.ask("/api/workspace")).owner, "home");
+});
+
+mac("Open Admin that fails after its profile was left says nothing", async run => {
+  const {home} = run.clients;
+  home.replies["GET /api/access"] = {status: 503, body: {state: "unavailable"}};
+  const release = home.hold("GET /api/access");
+  run.click("admin");
+  await until(() => home.saw("/api/access"), "the address");
+  await run.choose("work");
+  release();
+  await new Promise(done => setTimeout(done, 50));
+  assert.deepEqual(run.dialogs, []);
+  await run.choose("home");
+  run.click("admin");
+  await until(() => run.dialogs.length, "the failure of the shown profile");
+});
+
+test("macOS: an Admin window that fails after its profile was left says nothing", unix, async t => {
+  const failures = [];
+  const run = await start(t, {...macos, fakes: options => ({...macos.fakes(options), "./admin-window.cjs": {
+    createAdminWindow: () => ({
+      open: () => new Promise((_, reject) => failures.push(() => reject(new Error("not loaded")))),
+      close() {}, signIn() {},
+    }),
+  }})});
+  const {home} = run.clients;
+  home.replies["GET /api/access"] = admin("home");
+  run.click("admin");
+  await until(() => failures.length === 1, "the Admin window");
+  await run.choose("work");
+  failures[0]();
+  await settle();
+  assert.deepEqual(run.dialogs, []);
+  await run.choose("home");
+  run.click("admin");
+  await until(() => failures.length === 2, "the next Admin window");
+  failures[1]();
+  await until(() => run.dialogs.length, "the failure of the shown profile");
 });

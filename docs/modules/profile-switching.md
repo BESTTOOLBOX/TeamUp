@@ -119,6 +119,8 @@ keeps receiving events and waking its sessions. **Prepare for Update** still sto
 
 - Settings says **Opening “Work”… This window stays on “Home” until it is ready.** The other connections stay
   selectable, and choosing one replaces the first choice. Closing Settings withdraws it.
+- **Save & connect** says **Checking and opening “Work”… This window stays on “Home” until it is ready.** The form waits
+  for its answer. Closing Settings, with **×** or Escape, withdraws the opening. The connection may still be saved.
 - On success the window shows the other Workspace, its sign-in form or its connection problem.
 - On failure Settings names the connection and the reason, and the previous Workspace is still there behind it. A
   connection that was saved but not opened is in the list.

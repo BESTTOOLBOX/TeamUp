@@ -1218,6 +1218,15 @@ test("both bridges pass on a failure class only for a direct destination", async
 });
 
 // Switching in the same window (#575, docs/modules/profile-switching.md).
+// With a deadline: a loop without one would outlive the test's own time limit.
+async function until(condition) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, "never happened: " + condition);
+    await new Promise(done => setImmediate(done));
+  }
+}
+
 async function inPlace(t, overrides = {}) {
   const run = {prepared: [], shown: [], ready: true};
   const fx = await fixture(t, {
@@ -1226,7 +1235,7 @@ async function inPlace(t, overrides = {}) {
       prepare: config => new Promise((resolve, reject) => run.prepared.push({config, resolve,
         fail: code => reject(Object.assign(new Error("private detail"), {code}))})),
       show: config => run.shown.push(config),
-      ready: () => run.ready,
+      ready: () => { run.onReady?.(); return run.ready; },
     },
     ...overrides,
   });
@@ -1239,7 +1248,7 @@ async function inPlace(t, overrides = {}) {
     const count = run.prepared.length;
     const answer = send({op: "select", id});
     return {answer, opening: async () => {
-      while (run.prepared.length === count) await new Promise(done => setImmediate(done));
+      await until(() => run.prepared.length > count);
       return run.prepared[count];
     }};
   };
@@ -1325,7 +1334,7 @@ test("a withdrawal counts when it arrives, not when the queue reaches it", async
   const work = await opening();
   run.fx.options.actions.password = () => new Promise(done => { release = done; });
   const busy = run.send({op: "password"});
-  while (!release) await new Promise(done => setImmediate(done));
+  await until(() => release);
   work.resolve();
   assert.deepEqual(await run.send({op: "cancel"}), {state: "cancelled"});
   release();
@@ -1371,7 +1380,7 @@ test("an operation of the previous page never acts on the next profile", async t
   const from = (page, body) => run.settings.handle(request(body), {origin, shown: () => shown === page}).then(answer => answer.json());
   const first = from("a", {op: "password"});
   const waiting = from("a", {op: "forget"});
-  while (!release) await new Promise(done => setImmediate(done));
+  await until(() => release);
   shown = "b";
   release();
   await first;
@@ -1385,7 +1394,7 @@ test("an operation of the previous page never acts on the next profile", async t
 test("a connection that was saved but not opened is in the list and is not saved twice", async t => {
   const run = await inPlace(t);
   const answer = run.send({op: "save", name: "New", provider: "native-test", fields: {url: "n"}});
-  while (!run.prepared.length) await new Promise(done => setImmediate(done));
+  await until(() => run.prepared.length);
   run.prepared[0].fail("client_startup_failed");
   const {id, ...rest} = await answer;
   assert.deepEqual(rest, {error: "client_startup_failed", saved: true});
@@ -1416,7 +1425,7 @@ test("editing the shown connection keeps its page unless the destination changed
   assert.equal(run.settings.current.name, "Office");
   // A new destination is another profile: until it opened, the window stays.
   const moved = save(active, "Office", "elsewhere");
-  while (run.prepared.length === 1) await new Promise(done => setImmediate(done));
+  await until(() => run.prepared.length > 1);
   run.prepared[1].fail("client_startup_failed");
   assert.equal((await moved).saved, true);
   ({profiles, active} = await run.catalog());
@@ -1426,7 +1435,7 @@ test("editing the shown connection keeps its page unless the destination changed
   // Trying again without a change opens the new destination.
   const entry = profiles.find(p => p.name === "Office");
   const again = save(entry.id, "Office", "elsewhere");
-  while (run.prepared.length === 2) await new Promise(done => setImmediate(done));
+  await until(() => run.prepared.length > 2);
   run.prepared[2].resolve();
   assert.deepEqual(await again, {state: "switching"});
   assert.equal(run.shown.length, 1);
@@ -1463,4 +1472,41 @@ test("without a previous profile to stay on, the window shows the next one at on
 test("a host without views does not know how to withdraw", async t => {
   const {send} = await fixture(t);
   assert.deepEqual(await send({op: "cancel"}), {error: "invalid_request"});
+});
+
+test("while the window is moving, it is too late to withdraw", async t => {
+  const run = await inPlace(t);
+  const chosen = run.select("work");
+  const work = await chosen.opening();
+  // It arrives between the last check and the new view: its body is read at
+  // once, while the catalog is being written.
+  let late;
+  run.onReady = () => {
+    const {url, method, headers, initiatorOrigin} = request({op: "cancel"});
+    late ??= run.settings.handle({url, method, headers, initiatorOrigin,
+      arrayBuffer: async () => new TextEncoder().encode(JSON.stringify({op: "cancel"}))});
+  };
+  work.resolve();
+  assert.deepEqual(await chosen.answer, {state: "switching"});
+  assert.deepEqual(await (await late).json(), {error: "switching"});
+  assert.deepEqual(run.shown, [run.path("work")]);
+  assert.deepEqual(await run.send({op: "cancel"}), {state: "cancelled"});
+});
+
+test("a shown connection whose file is gone is not saved again while the window cannot move", async t => {
+  const asked = [];
+  const run = await inPlace(t, {invoke: async ({op}) => {
+    asked.push(op);
+    return op === "describe" ? {providers: [{id: "native-test", mode: "native", fields: [{id: "url"}]}]}
+      : op === "missing" ? {state: "missing", client: "none"} : {state: "ready"};
+  }});
+  const chosen = run.select("work");
+  (await chosen.opening()).resolve();
+  await chosen.answer;
+  const before = await run.catalog();
+  run.ready = false;
+  assert.deepEqual(await run.send({op: "save", id: "work", name: "work", provider: "native-test", fields: {url: "w"}}), {error: "switching"});
+  assert.deepEqual(await run.catalog(), before);
+  assert.deepEqual(run.shown, [run.path("work")]);
+  assert.ok(!asked.includes("create"));
 });

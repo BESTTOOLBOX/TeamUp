@@ -435,3 +435,54 @@ test("the offer withdraws its own choice, never a later one from Settings", asyn
     assert.equal(fx.ops().at(-1), "select native-record");
   } finally { await fx.restore(); }
 });
+
+test("closing Settings withdraws a connection that is being saved and opened", async () => {
+  for (const close of ["button", "Escape"]) {
+    const fx = await choosing();
+    const panel = fx.nodes.get("app-settings"), fields = fx.nodes.get("profile-fields");
+    const save = () => {
+      fx.nodes.get("add-profile").fire("click");
+      fx.form.fire("submit", {preventDefault() {}});
+    };
+    const escape = () => {
+      let refused = false;
+      panel.fire("cancel", {preventDefault() { refused = true; }});
+      if (!refused) panel.close();
+    };
+    try {
+      save();
+      // The line names what happens, not only the check before it.
+      assert.equal(fx.status.textContent, WAIT("New").replace("Opening", "Checking and opening"));
+      if (close === "button") fx.nodes.get("settings-close").fire("click"); else escape();
+      assert.equal(panel.open, false, close);
+      panel.fire("close");
+      assert.equal(fx.ops().at(-1), "cancel");
+      // Settings works again at once, and the late answer leaves it alone.
+      fx.nodes.get("open-settings").fire("click");
+      await fx.settle();
+      assert.equal(fields.disabled, false);
+      fx.view(2);
+      const count = fx.ops().length;
+      await fx.answer("save", {error: "superseded", saved: true, id: "new"});
+      assert.equal(fx.title.textContent, "Lab");
+      assert.equal(fx.status.textContent, "");
+      assert.equal(fx.ops().length, count);
+      // A check that opens nothing still keeps the dialog.
+      fx.nodes.get("add-profile").fire("click");
+      fx.press("Test connection");
+      assert.equal(fx.status.textContent, "Testing connection\u2026");
+      fx.nodes.get("settings-close").fire("click");
+      assert.equal(panel.open, true);
+    } finally { await fx.restore(); }
+  }
+});
+
+test("a finished save leaves nothing to withdraw", async () => {
+  const fx = await choosing();
+  try {
+    fx.form.fire("submit", {preventDefault() {}});
+    await fx.answer("default", {state: "current"});
+    fx.nodes.get("app-settings").fire("close");
+    assert.ok(!fx.ops().includes("cancel"));
+  } finally { await fx.restore(); }
+});
