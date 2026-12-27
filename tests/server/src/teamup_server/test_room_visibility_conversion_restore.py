@@ -167,6 +167,20 @@ def inside(db: Path, room_id: str) -> set[str]:
     return {row[0] for row in rows(db, "SELECT member_id FROM room_members WHERE room_id = ?", room_id)}
 
 
+def roles(db: Path, room_id: str) -> tuple:
+    """What one room's leadership row says: who leads, who led before it, the deputy and
+    its source, the emergency deputy, the recorded acting leader and the epoch."""
+    return rows(
+        db,
+        """
+        SELECT leader_member_id, previous_member_id, deputy_member_id, deputy_source,
+            emergency_member_id, acting_member_id, leadership_epoch
+        FROM room_leadership WHERE room_id = ?
+        """,
+        room_id,
+    )[0]
+
+
 def flags(db: Path, *room_ids: str) -> list[tuple[int, str]]:
     return [
         rows(db, "SELECT visible_to_enabled, visibility FROM rooms WHERE room_id = ?", room_id)[0]
@@ -943,3 +957,61 @@ def test_a_restore_of_a_room_purged_since_leaves_nothing_behind(live: Deployment
     for table in ("room_visible_to", "room_visible_to_decisions", "room_members"):
         assert rows(database, f"SELECT COUNT(*) FROM {table} WHERE room_id = ?", root) == [(0,)]
     assert rows(database, "SELECT visible_to_enabled, name FROM rooms WHERE room_id = ?", root) == [(1, "")]
+
+
+def test_a_replayed_conversion_does_not_leave_a_removed_leader_named(live: Deployment) -> None:
+    """The conversion ends the memberships of the accounts it does not list (#836).
+
+    bobby led the root and a child at the snapshot and was gone, and untrusted, by the
+    time of the conversion; the ledger holds no entry for his departure. carol leads a
+    second child and is not removed.
+    """
+    root = live.room("public")
+    removed_child = live.child(root, "private", "side-1")
+    kept_child = live.child(root, "private", "side-2")
+    bob, carol = live.enroll("bobby", "Bob"), live.enroll("carol", "Carol")
+    live.svc.record_leadership_heartbeat(live.lead["token"])
+
+    def hand_over(room_id: str, account: str, member: dict[str, str]) -> None:
+        live.trust(room_id, add=(account,))
+        live.svc.record_leadership_heartbeat(member["token"])
+        epoch = live.svc.room_leadership_candidates(live.lead["token"], room_id)["leadership_epoch"]
+        live.svc.handoff_room_leadership(
+            live.lead["token"], room_id, epoch, "choose",
+            member_id=member["member_id"], membership_id=live.membership(room_id, member),
+        )
+        assert roles(live.db, room_id)[0] == member["member_id"]
+
+    for room_id, account, member in (
+        (root, "bobby", bob), (removed_child, "bobby", bob), (kept_child, "carol", carol)
+    ):
+        live.invite(room_id, member)
+        live.join(member, room_id)
+        hand_over(room_id, account, member)
+    backup = live.backup()
+
+    # A Server without the ledger takes bobby out, so his departure has no entry of its
+    # own; the conversion then does not list his account.
+    silent = Collaboration(live.db, {}, clock=live.clock, allow_room_hiding=True)
+    for room_id in (root, removed_child):
+        silent.leave_room(bob["token"], room_id)
+        live.svc.update_trusted_pool_directly(
+            live.sessions["alice"], room_id, live.revision(room_id), [], [live.owners["bobby"]]
+        )
+    assert set(live.convert(root)) == {"alice", "carol"}
+    live_state = {room_id: roles(live.db, room_id) for room_id in (root, removed_child, kept_child)}
+
+    _, database, summary = live.restore(backup)
+
+    assert summary["applied_visibility_revocations"] == 0
+    for room_id in (root, removed_child):
+        assert bob["member_id"] not in inside(database, room_id)
+    # No room of the family names somebody who is not one of its members.
+    for room_id in (root, removed_child, kept_child):
+        leader = roles(database, room_id)[0]
+        assert leader is None or leader in inside(database, room_id)
+    # The room whose leader is not removed keeps him.
+    assert carol["member_id"] in inside(database, kept_child)
+    assert roles(database, kept_child)[0] == carol["member_id"]
+    for room_id in (root, removed_child, kept_child):
+        assert roles(database, room_id) == live_state[room_id]
