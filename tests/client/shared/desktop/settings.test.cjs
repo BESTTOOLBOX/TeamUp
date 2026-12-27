@@ -1343,6 +1343,8 @@ test("the window does not move while the host cannot let go of it", async t => {
   assert.deepEqual(await answer, {error: "switching"});
   // Nothing is started for a choice that cannot take effect.
   assert.deepEqual(await run.send({op: "select", id: "lab"}), {error: "switching"});
+  const {id, ...saved} = await run.send({op: "save", name: "New", provider: "native-test", fields: {url: "n"}});
+  assert.deepEqual(saved, {error: "switching", saved: true});
   assert.equal(run.prepared.length, 1);
   assert.deepEqual(run.shown, []);
   assert.equal((await run.catalog()).active, "default");
@@ -1421,6 +1423,14 @@ test("editing the shown connection keeps its page unless the destination changed
   assert.equal(profiles.find(p => p.id === active).name, "Office (previous)");
   assert.equal(run.settings.current.name, "Office (previous)");
   assert.deepEqual(run.shown, []);
+  // Trying again without a change opens the new destination.
+  const entry = profiles.find(p => p.name === "Office");
+  const again = save(entry.id, "Office", "elsewhere");
+  while (run.prepared.length === 2) await new Promise(done => setImmediate(done));
+  run.prepared[2].resolve();
+  assert.deepEqual(await again, {state: "switching"});
+  assert.equal(run.shown.length, 1);
+  assert.notEqual(run.shown[0], run.path("work"));
 });
 
 test("without a previous profile to stay on, the window shows the next one at once", async t => {

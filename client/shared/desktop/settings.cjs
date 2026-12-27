@@ -235,6 +235,8 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
   async function open(profile, choice, saved) {
     const superseded = {error: "superseded", ...saved};
     if (choice !== latest) return superseded;
+    // Start no Client for a window that cannot move.
+    if (!views.ready()) return {error: "switching", ...saved};
     try { await views.prepare(profile.config); }
     catch (error) {
       if (choice !== latest) return superseded;
@@ -431,7 +433,7 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     } else if (op !== "select" || !selected) return {error: "invalid_request"};
     if (selected === current) return {state: "current"};
     if (unsupported(selected)) return {error: "unsupported_connection"};
-    if (views) return views.ready() ? {open: selected} : {error: "switching"};
+    if (views) return {open: selected};
     await persist({profiles, active: selected.id});
     switching = true;
     setImmediate(restart);

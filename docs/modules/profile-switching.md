@@ -40,7 +40,7 @@ when the app quits. So nothing about a Client changes. **Only the window moves, 
 `select`, and `save` once its profile is saved, run in three steps:
 
 1. **Check.** The record must exist and be a native connection. Nothing is written.
-2. **Open.** The host runs the profile's launcher, which attaches to its running Client or starts one. The window still
+2. **Open.** If the window cannot move now, the selection ends here and no Client is started. Otherwise the host runs the profile's launcher, which attaches to its running Client or starts one. The window still
    shows the previous Workspace, which works as before. This step is outside the settings queue.
 3. **Commit.** In the queue again, one uninterrupted check decides: is this still the latest selection, is the page that
    asked still there, and can the window move now? From that check until the new view is shown the window is **moving**.
