@@ -469,11 +469,25 @@ BOOKKEEPING = {
 
 
 def everything(core):
-    """Every row of every table, except what the database notes about its ledger."""
+    """Every row of every table, except what the database notes about its ledger.
+
+    An open room gets new time, so its clocks do not count.
+    """
+    open_rooms = "SELECT room_id FROM rooms WHERE archived_at IS NULL"
+    clocks = {"rooms": ("last_chat_at", "leadership_grace_deadline_us"),
+              "child_rooms": ("expires_us", "offered_epoch", "offered_member_id")}
     with closing(sqlite3.connect(core._db_path)) as connection:
+        def columns(table):
+            """All of them, by name; the clocks of the open rooms are left out."""
+            return ", ".join(
+                f"CASE WHEN room_id IN ({open_rooms}) THEN 'new time' ELSE {name} END"
+                if name in clocks.get(table, ()) else f'"{name}"'
+                for (_, name, *_) in connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+            )
+
         return {
             table: sorted(
-                (row for row in connection.execute(f'SELECT * FROM "{table}"')
+                (row for row in connection.execute(f'SELECT {columns(table)} FROM "{table}"')
                  if table != "sqlite_sequence" or row[0] not in BOOKKEEPING), key=repr,
             )
             for (table,) in connection.execute("SELECT name FROM sqlite_schema WHERE type = 'table'").fetchall()
@@ -493,6 +507,13 @@ def accept_unchanged(world, database):
     if not result["incomplete_ledger"]["applied_here"]:
         return False
     after = everything(core)
+    # The feed tells Clients of the new lease of an open child room, and of nothing else.
+    leased = {(room, "room", room) for (room,) in rows(
+        core, "SELECT room_id FROM child_rooms JOIN rooms USING (room_id) WHERE archived_at IS NULL"
+    )}
+    told, known = set(after.pop("room_changes")), set(before.pop("room_changes"))
+    assert known <= told and {(room, kind, about) for room, _, kind, about, _ in told - known} <= leased
+    del after["room_change_heads"], before["room_change_heads"]
     assert [table for table in after if after[table] != before[table]] == said == result["rooms_to_check"] == []
     return True
 
@@ -567,6 +588,25 @@ def test_an_older_entry_undoes_nothing_when_the_latest_about_it_is_lost(world, w
     world.core = world.open()
     world.core.disable_account("bobby")
     assert heads(world.db)[-1] == 2
+
+
+def test_open_rooms_go_on_when_the_server_was_down_for_days(world):
+    """Nobody could start it without the ledger. A closed room stays closed."""
+    room, private, over = world.public_room(), private_room(world, "Private"), world.public_room("Over")
+    hide(world, hidden := private_room(world, "Hidden"))
+    child = child_of(world, private, "private")
+    world.core.archive_room(world.lead, over)
+    world.core.disable_account("bobby")
+    lose(world)
+    world.now += timedelta(days=2)
+    assert accept_unchanged(world, world.db)
+    world.core = world.open()
+    maintain(world.core)
+    for each in (room, private, hidden, child):
+        assert closed(world.core, each) is None
+        world.core.confirm_board(world.lead, each, world.core.read_board(world.lead, each)["version"])
+        world.core.send_message(world.lead, each, f"back-{each}", "we are back")
+    assert closed(world.core, over) is not None
 
 
 def test_an_ordinary_run_afterwards_applies_what_the_database_lacks(world):
@@ -1139,6 +1179,7 @@ def test_a_later_restore_knows_that_an_empty_ledger_was_accepted(world):
     code, out, error = command(*run)
     assert code == 0 and json.loads(out)["empty_ledger_accepted"] is True
     assert "Do not restore the backup again" in error and "find it and restore" not in error
+    assert "the ledger has been lost again" in error
     (world.path / "other").mkdir()
     untouched = World(world.path / "other")
     untouched.ledger.touch()

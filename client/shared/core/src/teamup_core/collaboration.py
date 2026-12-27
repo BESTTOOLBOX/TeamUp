@@ -13491,10 +13491,13 @@ class Collaboration:
             check = HeadCheck(recorded.required)
             entries = load_and_verify_ledger(ledger, expected_deployment_id=self._deployment_id, check=check)
             if lost is not None and lost.proven:
-                # Nothing is replayed and nothing ends.
+                # Nothing is replayed and nothing ends. Without a ledger the Server may have been
+                # down for days, and then every open room would close at its start.
                 with self._transaction(write=True) as connection:
                     require_unchanged(connection)
-                    now_text = _rfc3339(self._now_datetime())
+                    now_dt = self._now_datetime()
+                    now_text = _rfc3339(now_dt)
+                    self._restart_open_room_deadlines(connection, _utc_micros(now_dt))
                     first = recorded.own[0].entries
                     if entries and (not first or connection.execute(
                         "SELECT 1 FROM reconciliation_attestations WHERE ledger_digest = ?",

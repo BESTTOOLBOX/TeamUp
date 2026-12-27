@@ -63,7 +63,8 @@ _EMPTY_LEDGER_WARNING = (
 _EMPTY_LEDGER_ACCEPTED = (
     "The reconciliation ledger is empty, and this database records that this was accepted for good with "
     "--accept-incomplete-ledger. So this is expected. Do not restore the backup again: that would undo the "
-    "acceptance."
+    "acceptance. If decisions were recorded since then, the ledger has been lost again: look for it before the "
+    "Server starts."
 )
 
 
@@ -346,10 +347,10 @@ def _require_windows_database(
 
 _APPLIED_HERE = (
     "As far as the database and the witness show, this database has applied all the lost entries itself. So "
-    "nothing was replayed, nothing was undone and no access was ended. The lost entries can no longer be "
+    "no access was ended and nothing was undone. Open rooms got new time. The lost entries can no longer be "
     "replayed: a restore from a backup older than the lost decisions will be refused. Take a new backup now. "
     "If this database is a restored backup, run the command again now without the option, before the Server "
-    "starts. Otherwise decisions can be missing, and its rooms can close at once."
+    "starts. Otherwise decisions can be missing."
 )
 _ALL_ENDED = (
     "All access was ended. BEFORE you reset any password, look at rooms_to_check. A public room among them may "
