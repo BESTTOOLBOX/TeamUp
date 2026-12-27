@@ -6,7 +6,7 @@ A personal Server is a TeamUp Server for one OS user on one computer. TeamUp sta
 | --- | --- |
 | Server mode, local owner account, proof routes | Implemented |
 | Client profile kind `personal`, Server lease, sign-in without a password | Implemented |
-| First-run choice, Server inside the desktop packages, updates | Specified here, not yet implemented |
+| First-run choice, Server inside the macOS package, updates | Implemented |
 
 macOS, Linux and WSL are supported. Native Windows is not: every entry point refuses there and names the reason. Its Server storage rules are still open ([#492](server-backup.md#windows-host-492)).
 

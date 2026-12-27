@@ -1,7 +1,6 @@
 """Real Clients on a personal Server, for the system tests and the scenarios (#574)."""
 
 import asyncio
-import fcntl
 import json
 import os
 import re
@@ -31,8 +30,8 @@ def binding(name):
 
 
 class Desk:
-    def __init__(self, ws, name="client", data_dir=None, **fields):
-        self.ws = ws
+    def __init__(self, ws, name="client", data_dir=None, python=sys.executable, **fields):
+        self.ws, self.python = ws, str(python)
         self.home = ws.path(name)
         self.home.mkdir(0o700)
         self.data_dir = data_dir or ws.path("personal")
@@ -51,7 +50,7 @@ class Desk:
     def spawn(self, flag="--desktop-console"):
         return self.ws.spawn(
             self.home.name,
-            [sys.executable, "-m", "teamup_client.main", "serve", "--config", str(self.profile), flag],
+            [self.python, "-m", "teamup_client.main", "serve", "--config", str(self.profile), flag],
             minimal_env() | {"HOME": str(self.home)},
         )
 
@@ -147,6 +146,8 @@ def eventually(process, ask, what):
 @contextmanager
 def foreign_service(data_dir, answer=None):
     """Another program holds the directory's lock and listens at the Server's path."""
+    import fcntl  # Windows collects this file, and it has no such module.
+
     with open(data_dir / "server.lock", "a+b") as lock:
         (data_dir / "server.lock").chmod(0o600)
 

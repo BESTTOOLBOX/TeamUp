@@ -63,6 +63,7 @@ def benchmark_registry(profile):
     from tests.scenarios.perf.focused_rooms import FOCUSED_BENCHMARKS
     from tests.scenarios.perf.focused_session_churn import CHURN_BENCHMARKS
     from tests.scenarios.perf.leadership_churn import LEADERSHIP_BENCHMARKS
+    from tests.scenarios.perf.personal_server import PERSONAL_BENCHMARKS
     from tests.scenarios.perf.pressure import PRESSURE_BENCHMARKS
     from tests.scenarios.perf.private_room_pressure import PRIVATE_PRESSURE_BENCHMARKS
     from tests.scenarios.perf.recovery import ARCHIVE_BENCHMARKS
@@ -92,6 +93,7 @@ def benchmark_registry(profile):
             | ROOM_SYNC_BENCHMARKS
             | DESKTOP_OFFLINE_BENCHMARKS
             | WARM_ROOM_RECOVERY
+            | PERSONAL_BENCHMARKS
             | PRIVATE_PRESSURE_BENCHMARKS
         )
         weekly["NP-27"] = (
