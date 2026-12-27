@@ -784,8 +784,8 @@ def test_a_room_that_was_opened_again_never_passes_for_recorded_trust(world, bac
     """Made private, hidden, opened, then hidden or made private once more, trusting bobby too.
 
     The last entry decides who is trusted only if the replay applied it. An entry that makes a
-    room private does not in a room that the restore has hidden. With ``hidden`` twice the
-    accounts are those of the second hiding; no other entry vouches for them, so a person looks.
+    room private does not in a room that the restore has hidden. With ``hidden`` twice
+    the restore trusts whom both the backup and the second hiding trust, and a person looks.
     """
     alice, room = world.session["alice"], world.public_room()
 
@@ -807,7 +807,7 @@ def test_a_room_that_was_opened_again_never_passes_for_recorded_trust(world, bac
     assert world.entries()[-1]["kind"] == {"private": "room_made_private", "hidden": "visible_to_enabled"}[ends]
     world.core.retire_member(alice, world.lead_id)
 
-    core, checks = world.reconcile(early if backup_at == "open" else late)
+    _, checks = world.reconcile(early if backup_at == "open" else late)
     assert checks["private_rooms_to_check"] == [
         found(room, "alice", needs_leader=True, from_backup=from_backup)
     ]
