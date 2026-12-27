@@ -1832,6 +1832,13 @@ def _refuse_local_owner(connection: sqlite3.Connection, owner_id: str) -> None:
         raise CollaborationError("conflict", reason="local_owner")
 
 
+@contextmanager
+def _read_only(path: Path) -> Iterator[sqlite3.Connection]:
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5)) as connection:
+        connection.row_factory = sqlite3.Row
+        yield connection
+
+
 def _unused_database(connection: sqlite3.Connection) -> bool:
     """Whether no account, room or member was ever recorded, apart from TeamUp's own member."""
     for table in ("accounts", "revoked_accounts", "rooms"):
@@ -4658,16 +4665,28 @@ class Collaboration:
         if not path.is_file() or not path.stat().st_size:
             return
         try:
-            with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5)) as connection:
-                connection.row_factory = sqlite3.Row
+            with _read_only(path) as connection:
                 personal = _local_owner(connection) is not None or _unused_database(connection)
         except sqlite3.Error as error:
-            refusal = _open_refusal(error)
-            if refusal is None:
-                raise
-            raise CollaborationError(refusal) from error
+            # A table that is missing or has other columns is as unusable as a damaged file.
+            raise CollaborationError(_open_refusal(error) or "database_unreadable") from error
         if not personal:
             raise CollaborationError("personal_database_required")
+
+    @staticmethod
+    def is_personal_database(db_path: str | Path) -> bool:
+        """Whether a local owner is recorded, looked up without writing.
+
+        A database that cannot be read here answers False: opening it reports why.
+        """
+        path = Path(db_path).resolve()
+        try:
+            if wal_header_problem(path) or not path.is_file() or not path.stat().st_size:
+                return False
+            with _read_only(path) as connection:
+                return _local_owner(connection) is not None
+        except (OSError, sqlite3.Error):
+            return False
 
     def ensure_local_owner(self) -> dict:
         """The one account of a personal Server, created in an unused database (#574).
