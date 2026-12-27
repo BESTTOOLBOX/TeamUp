@@ -1,0 +1,713 @@
+"""A ledger that lost entries is refused, and the loss can be accepted for good (#816).
+
+Contract: docs/modules/server-backup.md#a-ledger-that-lost-entries-816 and the section after it.
+"""
+
+import json
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from datetime import timedelta
+from secrets import token_urlsafe
+from uuid import uuid4
+
+import pytest
+from argon2 import PasswordHasher
+from teamup_core import collaboration
+from teamup_core.reconciliation_ledger import _ENDED_ACCESS, VALID_DECISION_KINDS
+from teamup_server.collaboration import Collaboration
+from teamup_server.reconciliation_ledger import (
+    ReconciliationLedger,
+    ReconciliationLedgerError,
+)
+from test_access_decisions_restore import (
+    GRANTS,
+    NEWER,
+    OLD,
+    World,
+    child_of,
+    granted,
+    kept,
+    post,
+    private_room,
+    refused,
+    trust,
+)
+from test_contract import server_env
+from test_restore_random_histories import WEIGHTS, History
+from test_restore_room_deadlines import closed, hide, maintain, rows
+
+from tests._env import PROCESS_START_TIMEOUT
+
+INCOMPLETE = "is not complete"
+
+
+@pytest.fixture(autouse=True)
+def cheap_hashes(monkeypatch):
+    monkeypatch.setattr(collaboration, "_PASSWORD_HASHER", PasswordHasher(1, 8, 1))
+
+
+@pytest.fixture
+def world(tmp_path):
+    world = World(tmp_path)
+    world.ledger.touch()
+    return world
+
+
+def witness(world):
+    return world.ledger.with_name("ledger.jsonl.head")
+
+
+def heads(database):
+    with closing(sqlite3.connect(database)) as connection:
+        return [entries for (entries,) in connection.execute(
+            "SELECT entries FROM reconciliation_ledger_heads ORDER BY entries"
+        )]
+
+
+def lines(world):
+    return world.ledger.read_bytes().splitlines(keepends=True)
+
+
+def lose(world, count=1):
+    """Cut the last entries off, at a line boundary; return the whole ledger."""
+    whole = world.ledger.read_bytes()
+    world.ledger.write_bytes(b"".join(lines(world)[:-count]))
+    return whole
+
+
+def accept(world, database, ledger=None):
+    said = []
+    core = Collaboration(database, {}, clock=lambda: world.now)
+    result = core.reconcile_restored_database(
+        ledger_path=ledger or world.ledger, require_ledger=True, accept_incomplete_ledger=said.append
+    )
+    return core, result, said
+
+
+def access(database):
+    """Everything that an account or a member may do, as the database holds it."""
+    with closing(sqlite3.connect(database)) as connection:
+        return {
+            table: sorted(connection.execute(f"SELECT {columns} FROM {table}"), key=repr)
+            for table, columns in {
+                "accounts": "owner_id, password_digest, disabled", "account_sessions": "token_digest, expires_at",
+                "operator_grants": "owner_id, scope, room_id", "account_admin_grants": "owner_id",
+                "server_deploy_grants": "owner_id", "operator_maintenance_grants": "owner_id, scope",
+                "members": "member_id, token_digest, retired", "member_bindings": "member_id, bound",
+                "room_members": "room_id, member_id", "room_invitations": "invitation_id, status",
+                "room_trusted_pool": "room_id, owner_id", "room_visible_to": "room_id, owner_id",
+                "rooms": "room_id, visibility, visible_to_enabled, archive_reason",
+            }.items()
+        }
+
+
+def assert_all_access_ended(core):
+    assert granted(core) == set()
+    assert rows(core, "SELECT username FROM accounts WHERE password_digest <> ''") == []
+    assert rows(core, "SELECT owner_id FROM account_sessions WHERE expires_at > 0") == []
+    assert rows(
+        core, "SELECT member_id FROM member_bindings JOIN members USING (member_id) WHERE bound = 1 AND retired = 0"
+    ) == []
+    assert rows(core, "SELECT invitation_id FROM room_invitations WHERE status = 'pending'") == []
+    assert rows(core, "SELECT 1 FROM room_shares WHERE claimed_by IS NULL AND revoked = 0") == []
+    trusted = "SELECT 1 FROM room_trusted_pool AS p WHERE p.room_id = r.room_id AND p.owner_id"
+    assert rows(
+        core, "SELECT rm.member_id FROM room_members AS rm JOIN rooms AS r USING (room_id) JOIN members AS m "
+        f"USING (member_id) WHERE visibility = 'private' AND archived_at IS NULL AND NOT EXISTS ({trusted} = m.owner_id)",
+    ) == []
+    assert rows(
+        core, "SELECT owner_id FROM room_visible_to AS v JOIN rooms AS r USING (room_id) "
+        f"WHERE archived_at IS NULL AND NOT EXISTS ({trusted} = v.owner_id)",
+    ) == []
+
+
+def as_before_this_release(world):
+    """Leave the files as e2e6597b does: neither the tables nor a witness."""
+    world.core.close()
+    with closing(sqlite3.connect(world.db)) as connection, connection:
+        connection.execute("DROP TABLE reconciliation_ledger_heads")
+        connection.execute("DROP TABLE reconciliation_ledger_losses")
+    witness(world).unlink(missing_ok=True)
+
+
+def by_an_older_release(monkeypatch):
+    """An older release appends and records no head."""
+    monkeypatch.setattr(Collaboration, "_append_decision", lambda self, connection, *entry:
+        self._reconciliation_ledger.append(*entry))
+
+
+# --- The way to this release, and back ---------------------------------------------------------
+
+
+def test_the_real_way_of_an_update(world, monkeypatch):
+    """The production Server: a ledger, a hidden room, and nothing recorded about the ledger."""
+    room = private_room(world, "Hidden")
+    hide(world, room)
+    as_before_this_release(world)
+    first_backup = world.backup()
+
+    world.core = world.open()  # the first start with this release
+    assert (heads(world.db), len(lines(world))) == ([1], 1) and witness(world).exists()
+    world.core = world.open()
+    world.core.reset_account_password("bobby", NEWER)
+    assert heads(world.db) == [1, 2]
+    with monkeypatch.context() as patch:  # back, with a decision there
+        by_an_older_release(patch)
+        world.core.owner_release_member_binding(world.session["alice"], world.lead_id, 1)
+    assert (heads(world.db), len(lines(world))) == ([1, 2], 3)
+    world.core = world.open()  # and forward again
+    assert heads(world.db) == [3]
+    world.core.owner_release_member_binding(
+        World.sign_in(world.core, "bobby", NEWER), world.agent_id, 1
+    )
+    core, _ = world.reconcile(first_backup)
+    assert closed(core, room) is None
+
+    lose(world)
+    with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):
+        world.open()
+    with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):
+        world.reconcile(world.backup(first_backup))
+
+
+def test_a_first_start_without_the_file_warns_once(tmp_path, caplog):
+    world = World(tmp_path)
+    assert "does not exist" in caplog.text and str(world.ledger) in caplog.text
+    caplog.clear()
+    world.open()
+    assert caplog.text == "" and not witness(world).exists()
+
+
+# --- Refusals ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("damage", ["last line", "emptied", "gone", "older copy", "another history"])
+def test_a_ledger_that_lost_entries_is_refused_everywhere(world, damage):
+    world.core.reset_account_password("bobby", NEWER)
+    older, backup = world.ledger.read_bytes(), world.backup()
+    world.core.disable_account("bobby")
+    whole = world.ledger.read_bytes()
+    if damage == "another history":
+        world.ledger.write_bytes(older)
+        ((deployment,),) = rows(world.core, "SELECT deployment_id FROM deployment_identity")
+        ReconciliationLedger(world.ledger, deployment).append("account_disabled", {"owner_id": "x"}, "now")
+    elif damage == "gone":
+        world.ledger.unlink()
+    else:
+        world.ledger.write_bytes(b"" if damage == "emptied" else older)
+    before = world.ledger.read_bytes() if world.ledger.exists() else None
+
+    with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE) as start:
+        world.open()
+    assert "it begins with 2 entries" in str(start.value) and "Nothing was changed" in str(start.value)
+    with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE if damage != "gone" else "missing"):
+        world.reconcile(backup)
+    with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):  # the running Server too
+        world.core.disable_account("alice")
+    if damage == "gone":
+        world.ledger.unlink(missing_ok=True)  # the refused append may have made an empty one
+    else:
+        assert world.ledger.read_bytes() == before
+    assert [row["username"] for row in world.core.list_accounts() if not row["disabled"]] == ["alice"]
+
+    world.ledger.write_bytes(whole)
+    world.open()
+    core, _ = world.reconcile(backup)
+    refused(core.login, "bobby", NEWER)
+
+
+def test_a_loss_of_access_decisions_alone_is_noticed_without_a_head(world):
+    """A database of the release that only had --record-access-decisions."""
+    world.core.reset_account_password("bobby", NEWER)
+    as_before_this_release(world)
+    world.ledger.write_bytes(b"")
+    with pytest.raises(ReconciliationLedgerError, match="access decisions that the reconciliation ledger does not"):
+        world.open()
+
+
+def test_a_witness_that_proves_nothing_stops_nothing(world, caplog):
+    world.core.disable_account("bobby")
+    good, backup = witness(world).read_bytes(), world.backup()
+    witness(world).write_bytes(b"damaged")
+    world.reconcile(backup)
+    assert "is damaged" in caplog.text and "left as it is" in caplog.text
+    assert witness(world).read_bytes() == b"damaged"  # a restore writes nothing beside the ledger
+    caplog.clear()
+    world.open()
+    aside = world.ledger.with_name("ledger.jsonl.head.unreadable-1")
+    assert "checked only against the database" in caplog.text and str(aside) in caplog.text
+    assert (aside.read_bytes(), witness(world).read_bytes()) == (b"damaged", good)
+    caplog.clear()
+    world.open()
+    assert caplog.text == ""
+
+
+def test_decisions_go_on_without_a_witness_and_say_so_once(world, caplog, monkeypatch):
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(collaboration, "write_witness", full)
+        world.core.reset_account_password("bobby", NEWER)
+        world.core.disable_account("bobby")
+    assert caplog.text.count("could not be written: No space left on device") == 1
+    assert heads(world.db) == [0, 1, 2] and not witness(world).exists()
+    world.open()
+    assert witness(world).exists()
+
+
+# --- Stopped at any step ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("step", ["_write_witness", "_set_heads", "_note_access_decision"])
+def test_a_stop_after_the_append_refuses_nothing(world, monkeypatch, step):
+    """The ledger is ahead of the witness or of the database, or of both."""
+    world.core.disable_account("bobby")
+    backup = world.backup()
+    if step == "_set_heads":  # only used when the ledger was ahead already
+        with monkeypatch.context() as patch:
+            by_an_older_release(patch)
+            world.core.set_account_admin("alice", granted=True)
+            world.core.set_account_admin("alice", granted=False)
+
+    def stop(*_, **__):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(Collaboration, step, stop)
+        world.core.reset_account_password("alice", NEWER)
+    assert World.sign_in(world.core, "alice", OLD)  # rolled back
+    core, _ = world.reconcile(backup)
+    refused(core.login, "alice", OLD)  # the entry counts, as before this release
+    world.core = world.open()
+    world.core.reset_account_password("alice", NEWER)
+    world.open()
+    lose(world)
+    with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):
+        world.open()
+
+
+# --- Random histories --------------------------------------------------------------------------------
+
+
+class Stopped(Exception):
+    pass
+
+
+def damaged_copies(random, whole, other):
+    """The ledger without its last 1 to n lines, with none, and that of another deployment."""
+    held = whole.splitlines(keepends=True)
+    counts = {1, len(held), *(random.randint(1, len(held)) for _ in range(3))}
+    yield from ((len(held) - count, b"".join(held[:len(held) - count])) for count in sorted(counts))
+    yield -1, other
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_no_loss_is_accepted_in_silence_and_no_whole_ledger_refused(tmp_path, monkeypatch, seed):
+    (tmp_path / "other").mkdir()
+    foreign = World(tmp_path / "other")
+    foreign.core.disable_account("bobby")
+    (tmp_path / "live").mkdir()
+    history = History(tmp_path / "live", seed, recording=True)
+    world, random = history.world, history.random
+    append, backups, refusals, unrecorded = Collaboration._append_decision, [], 0, 0
+
+    def stopping(self, connection, *entry):
+        """Now and then the process is stopped after the append, before or after the witness."""
+        where = random.random()
+        if where < 0.08:
+            self._reconciliation_ledger.append(*entry)
+            raise Stopped
+        found = append(self, connection, *entry)
+        if where < 0.16:
+            raise Stopped
+        return found
+
+    monkeypatch.setattr(Collaboration, "_append_decision", stopping)
+    for step in range(60):
+        if step % 10 == 0:
+            backups.append(world.backup())
+        try:
+            history.step()
+        except Stopped:
+            history.core = world.core = world.open()
+        if random.random() < 0.05:  # an older release decides something in between
+            ((deployment,),) = rows(world.core, "SELECT deployment_id FROM deployment_identity")
+            ReconciliationLedger(world.ledger, deployment).append("account_disabled", {
+                "owner_id": f"gone-{step}", "username": f"gone-{step}", "disabled_at": "2026-12-27T12:00:00Z",
+            }, "now")
+    monkeypatch.setattr(Collaboration, "_append_decision", append)
+    assert len(lines(world)) > 5 and set(history.done) <= set(WEIGHTS)
+
+    whole, seen = world.ledger.read_bytes(), witness(world).read_bytes()
+    known = max(max(heads(world.db)), max(entries for entries, _ in json.loads(seen)["heads"]))
+    live = world.backup()  # everything below works on copies, so that each starts alike
+
+    def start(database):
+        Collaboration(
+            world.backup(database), {}, clock=lambda: world.now, reconciliation_ledger_path=world.ledger
+        ).close()
+
+    def restore(database):
+        world.reconcile(world.backup(database))
+
+    for database, use in [(live, start), *((backup, restore) for backup in backups)]:
+        world.ledger.write_bytes(whole)
+        witness(world).write_bytes(seen)
+        use(database)
+        for held, content in damaged_copies(random, whole, foreign.ledger.read_bytes()):
+            world.ledger.write_bytes(content)
+            witness(world).write_bytes(seen)
+            if held >= known:  # only entries that were never recorded are gone
+                unrecorded += 1
+                use(database)
+                continue
+            refusals += 1
+            with pytest.raises(ReconciliationLedgerError):
+                use(database)
+            assert (world.ledger.read_bytes(), witness(world).read_bytes()) == (content, seen)
+            if held >= 0 and random.random() < 0.25:
+                ended = world.backup(database)
+                core, result, said = accept(world, ended)
+                if result["incomplete_ledger"]["applied_here"]:
+                    assert database == live and said == []
+                else:
+                    assert_all_access_ended(core)
+                    assert len(said) == 1
+                    healthy = {room for (room,) in rows(
+                        core, "SELECT DISTINCT room_id FROM rooms JOIN room_trusted_pool USING (room_id) "
+                        "JOIN accounts USING (owner_id) WHERE disabled = 0 AND archived_at IS NULL",
+                    )}
+                    named = {room["room_id"] for room in result["rooms_to_check"] if "closes_at" in room}
+                    assert healthy <= named
+                    maintain(core)  # the first sweeps of the Server close and purge none of them
+                    assert all(closed(core, room) is None for room in healthy)
+                Collaboration(ended, {}, clock=lambda: world.now, reconciliation_ledger_path=world.ledger).close()
+    assert refusals > 20
+
+
+# --- The loss is accepted: the database has applied it all ------------------------------------------
+
+
+def test_a_healthy_live_database_loses_nothing(world):
+    room = private_room(world, "Private")
+    trust(world, room, add=["bobby"])
+    for grant, _ in GRANTS.values():
+        grant(world.core, room)
+    world.core.owner_release_member_binding(world.session["bobby"], world.agent_id, 1)
+    world.core.reset_account_password("bobby", NEWER)
+    old_backup = world.backup()
+    world.core.revoke_console_read("bobby")
+    before, copy = access(world.db), lines(world)[:1]
+    assert len(lines(world)) == 3
+    world.ledger.write_bytes(b"".join(copy))
+
+    core, result, said = accept(world, world.db)
+    assert result["incomplete_ledger"] == {
+        "accepted": result["incomplete_ledger"]["accepted"], "applied_here": True,
+    }
+    assert (access(world.db), said, result["rooms_to_check"]) == (before, [], [])
+    assert core.login("bobby", NEWER)
+
+    world.core = world.open()
+    # A later restore does not take the older entries for new ones: nothing is undone.
+    core, checks = world.reconcile(world.backup())
+    assert core.login("bobby", NEWER) and checks["accounts_to_check"] == checks["member_access_to_check"] == []
+    world.core.disable_account("bobby")
+    world.open()
+    with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):  # it does not know of the acceptance
+        world.reconcile(old_backup)
+
+
+@pytest.mark.parametrize("doubt", ["witness gone", "older database", "foreign entry"])
+def test_without_the_proof_the_strict_way_is_taken(world, doubt):
+    world.core.reset_account_password("bobby", NEWER)
+    database = world.backup() if doubt == "older database" else world.db
+    world.core.disable_account("bobby")
+    kept_lines = lines(world)[:1]
+    if doubt == "witness gone":
+        witness(world).unlink()
+    world.ledger.write_bytes(b"".join(kept_lines))
+    if doubt == "foreign entry":
+        ((deployment,),) = rows(world.core, "SELECT deployment_id FROM deployment_identity")
+        ReconciliationLedger(world.ledger, deployment).append("account_disabled", {
+            "owner_id": "x", "username": "x", "disabled_at": "2026-12-27T12:00:00Z",
+        }, "now")
+    core, result, said = accept(world, database)
+    assert not result["incomplete_ledger"]["applied_here"] and len(said) == 1
+    assert_all_access_ended(core)
+
+
+# --- The loss is accepted: all access ends -----------------------------------------------------------
+
+
+def retire(world, _):
+    world.core.retire_member(world.session["bobby"], world.agent_id)
+
+
+def disable(world, _):
+    world.core.disable_account("bobby")
+
+
+def leave(world, room):
+    world.core.leave_room(world.agent, room["private"])
+
+
+def revoke_list(world, room):
+    world.core.revoke_room_visibility(world.session["alice"], room["hidden"], "carol")
+
+
+def fence(world, room):
+    ((membership,),) = rows(
+        world.core, "SELECT membership_id FROM room_members WHERE room_id = ? AND member_id = ?",
+        room["hidden"], world.agent_id,
+    )
+    world.core.remove_room_member(world.lead, room["hidden"], world.agent_id, membership)
+
+
+# For every kind of entry, and every access that one can end: how it comes about.
+DECISIONS = {
+    "private_room_closed": lambda world, room: world.core.archive_room(world.lead, room["private"]),
+    "account_disabled": disable,
+    "membership_revoked": leave,
+    "invitation_finalized": lambda world, room: world.core.revoke_room_invitation(
+        world.lead, room["private"], room["invitation"]
+    ),
+    "visible_to_revoked": revoke_list,
+    "visible_to_fenced": fence,
+    "visible_to_enabled": lambda world, room: hide(world, room["public"]),
+    "visible_to_trusted": lambda world, _: world.core.create_room(
+        world.lead, "New", rules="R", protocol="P", visibility="private", visible_to=[]
+    ),
+    "room_made_private": lambda world, room: world.set_visibility(room["public"], "private"),
+    "password": lambda world, _: world.core.reset_account_password("bobby", NEWER),
+    "binding": lambda world, _: world.core.owner_release_member_binding(world.session["bobby"], world.agent_id, 1),
+    "member": retire,
+    **{name: lambda world, room, revoke=revoke: revoke(world.core, room["public"])
+       for name, (_, revoke) in GRANTS.items()},
+}
+
+
+def test_every_kind_of_entry_has_a_case():
+    assert set(DECISIONS) == {
+        *(VALID_DECISION_KINDS - _ENDED_ACCESS.keys()), *(value for ends in _ENDED_ACCESS.values() for value in ends),
+    }
+
+
+@pytest.mark.parametrize("decision", DECISIONS)
+def test_whatever_was_lost_nobody_keeps_access(world, decision):
+    room = {
+        "public": world.public_room(), "private": private_room(world, "Private"),
+        "hidden": private_room(world, "Hidden"),
+    }
+    guest = world.enroll("bobby", "guest")[1]
+    link = world.core.create_room_share(world.lead, room["private"], str(uuid4()))
+    world.core.redeem_room_share(world.agent, room["private"], link["share_token"])
+    world.core.join_room(world.agent, room["public"])
+    link = world.core.create_room_share(world.lead, room["hidden"], str(uuid4()))
+    world.core.redeem_room_share(world.agent, room["hidden"], link["share_token"])
+    hide(world, room["hidden"])
+    world.core.create_account("carol", OLD)  # on the list, but not inside
+    world.core.grant_room_visibility_as_account(world.session["alice"], room["hidden"], "carol")
+    room["invitation"] = world.core.invite_to_room(world.lead, room["private"], guest, "invite")["invitation_id"]
+    for grant, _ in GRANTS.values():
+        grant(world.core, room["public"])
+    for each in ("public", "private", "hidden"):
+        post(world, world.lead, room[each])
+    backup, count = world.backup(), len(lines(world))
+    DECISIONS[decision](world, room)
+    written = [json.loads(line) for line in lines(world)[count:]]
+    assert decision in {written[0]["kind"], written[0]["payload"].get("access")}
+    lose(world, len(written))
+
+    with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):
+        world.reconcile(backup)
+    core, result, said = accept(world, backup)
+    assert not result["incomplete_ledger"]["applied_here"] and "DEADLINE" in said[0]
+    assert_all_access_ended(core)
+    named = {item["name"]: item for item in result["rooms_to_check"]}
+    assert named.keys() == {"Open", "Private", "Hidden"}
+    assert {name: item["visibility"] for name, item in named.items()} == {
+        "Open": "public", "Private": "private", "Hidden": "private",
+    }
+    for item in named.values():
+        assert item["accounts"] == ["alice"] and item["needs_leader"] and item["closes_at"]
+    assert all(kept(core, room[each]) for each in ("public", "private", "hidden"))
+    assert rows(core, "SELECT visible_to_enabled FROM rooms WHERE room_id = ?", room["hidden"]) == [(1,)]
+
+    core.close()
+    world.db = backup  # it is used, and later decisions work
+    world.core = world.open()
+    world.core.reset_account_password("alice", NEWER)
+    world.session["alice"] = World.sign_in(world.core, "alice", NEWER)
+    hide(world, room["public"])
+    world.open()
+
+
+@pytest.mark.parametrize("back", [0, 22, None])
+def test_a_private_room_keeps_its_content_if_somebody_comes_back_in_time(world, back):
+    """Two days after the backup; the clocks of the backup would close the rooms at once."""
+    rooms = {"private": private_room(world, "Private"), "hidden": private_room(world, "Hidden")}
+    hide(world, rooms["hidden"])
+    for room in rooms.values():
+        post(world, world.lead, room)
+    maintain(world.core)
+    world.now += timedelta(minutes=5)
+    maintain(world.core)  # the leader was away: the backup holds an old deadline
+    backup = world.backup()
+    world.core.disable_account("bobby")
+    lose(world)
+    world.now += timedelta(days=2)
+    core, _, _ = accept(world, backup)
+    core.close()
+    world.db, world.core = backup, None
+    world.core = core = world.open()
+    token = None
+    for hour in range(72):
+        if hour == back:
+            core.reset_account_password("alice", NEWER)
+            session = World.sign_in(core, "alice", NEWER)
+            token = token_urlsafe(32)
+            core.bind_member(
+                session, world.lead_id, harness_instance_id="h", session_key="again", member_token=token
+            )
+            for room in rooms.values():
+                core.recover_room_leadership(session, room, world.lead_id)
+        if token is not None:
+            core.record_leadership_heartbeat(token)
+            for room in rooms.values():
+                core.read_board(token, room)
+                core.confirm_board(token, room, 1)
+                core.send_message(token, room, f"{room}-{hour}", "at work")
+        maintain(core)
+        world.now += timedelta(hours=1)
+    for room in rooms.values():
+        assert bool(kept(core, room)) == (back is not None)
+        assert closed(core, room) == (None if back is not None else "trusted_leadership_lost")
+
+
+def test_a_linked_room_gets_its_five_hours(world):
+    parent = private_room(world, "Parent")
+    child = child_of(world, parent, "private")
+    backup = world.backup()
+    world.core.disable_account("bobby")
+    lose(world)
+    world.now += timedelta(days=2)
+    core, result, _ = accept(world, backup)
+    maintain(core)
+    assert closed(core, child) is None
+    (item,) = (item for item in result["rooms_to_check"] if item["room_id"] == child)
+    assert item["parent_room_id"] == parent
+    assert item["closes_at"].startswith((world.now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M"))
+
+
+@pytest.mark.parametrize("proven", [True, False])
+def test_a_lost_entry_that_hid_a_room_leaves_it_hidden(world, proven):
+    room = private_room(world, "Hidden")
+    world.core.reset_account_password("bobby", NEWER)
+    hide(world, room)
+    if not proven:
+        witness(world).unlink()
+    lose(world)
+    _, result, _ = accept(world, world.db)
+    assert result["incomplete_ledger"]["applied_here"] is proven
+    world.core = world.open()
+    assert rows(world.core, "SELECT visible_to_enabled FROM rooms WHERE room_id = ?", room) == [(1,)]
+    world.core.reset_account_password("alice", NEWER)
+    session = World.sign_in(world.core, "alice", NEWER)
+    world.core.grant_room_visibility_as_account(session, room, "bobby")
+    world.core.revoke_room_visibility(session, room, "bobby")
+    core, _ = world.reconcile(world.backup())
+    assert rows(core, "SELECT owner_id FROM room_visible_to WHERE room_id = ?", room) == [(world.owner["alice"],)]
+
+
+def test_a_lost_ledger_with_no_copy_goes_on_from_an_empty_one(world):
+    hide(world, private_room(world, "Hidden"))
+    world.ledger.write_bytes(b"")
+    accept(world, world.db)
+    world.core = world.open()
+    backup = world.backup()
+    world.reconcile(backup)  # a hidden room and an empty ledger, but the loss was accepted
+    world.core.disable_account("bobby")
+    world.reconcile(backup)
+    lose(world)
+    with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):
+        world.open()
+
+
+# --- The commands --------------------------------------------------------------------------------------
+
+
+def command(*args):
+    result = subprocess.run(
+        [sys.executable, "-m", "teamup_server.main", *map(str, args)],
+        env=server_env(), capture_output=True, check=False, text=True, timeout=PROCESS_START_TIMEOUT,
+    )
+    return result.returncode, result.stdout, result.stderr
+
+
+def test_the_command_accepts_a_loss_once_and_says_what_it_does(world):
+    world.core.reset_account_password("bobby", NEWER)
+    backup = world.backup()
+    world.core.disable_account("bobby")
+    world.core.close()
+    run = ("reconcile-restore", "--db", backup, "--ledger", world.ledger)
+    code, _, error = command(*run, "--accept-incomplete-ledger")
+    assert code == 2 and "the ledger is complete" in error
+
+    whole = lose(world)
+    torn = whole[world.ledger.stat().st_size:][:40]
+    world.ledger.write_bytes(world.ledger.read_bytes() + torn)
+    repair = ("repair-ledger", "--db", world.db, "--ledger", world.ledger)
+    code, _, error = command(*repair)
+    assert code == 2 and "A ledger that is lost for good" in error
+    code, _, error = command(*run, "--accept-incomplete-ledger")
+    assert code == 0, error
+    assert error.index("This command now ends all passwords") < error.index("All access was ended")
+    assert "TEAMUP_ENROLLMENT_KEYS" in error and "unfinished last line" in error
+    assert world.ledger.read_bytes() == lines(world)[0]
+    (saved,) = world.path.glob("ledger.jsonl.removed-*")
+    assert saved.read_bytes() == torn
+
+    code, out, error = command(*run)  # from now on it is an ordinary ledger
+    assert code == 0 and "incomplete_ledger" not in json.loads(out), error
+
+
+def test_a_torn_line_alone_is_no_loss(world):
+    world.core.disable_account("bobby")
+    world.ledger.write_bytes(world.ledger.read_bytes() + b'{"part')
+    before = world.ledger.read_bytes()
+    with pytest.raises(ReconciliationLedgerError, match="repair-ledger"):
+        accept(world, world.db)
+    assert world.ledger.read_bytes() == before
+
+
+def test_a_last_record_without_its_newline_counts(world):
+    world.core.reset_account_password("bobby", NEWER)
+    world.core.disable_account("bobby")
+    world.core.reset_account_password("alice", NEWER)
+    lose(world)
+    world.ledger.write_bytes(world.ledger.read_bytes()[:-1])
+    _, result, _ = accept(world, world.db)
+    assert result["incomplete_ledger"]["applied_here"] and len(lines(world)) == 2
+    world.open()
+
+
+def test_a_refused_run_changes_nothing(world, monkeypatch):
+    """Stopped before the commit: the refusal stays as it was."""
+    backup = world.backup()
+    world.core.disable_account("bobby")
+    lose(world)
+    before = access(backup)
+
+    def stop(*_, **__):
+        raise RuntimeError
+
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError):
+        patch.setattr(Collaboration, "_record_loss", stop)
+        accept(world, backup)
+    assert access(backup) == before
+    with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):
+        world.reconcile(backup)

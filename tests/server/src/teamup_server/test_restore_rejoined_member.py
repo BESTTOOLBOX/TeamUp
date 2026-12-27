@@ -378,7 +378,10 @@ def test_an_entry_that_names_no_membership_is_applied_and_reported(tmp_path: Pat
     world = Deployment(tmp_path)
     world.join("bobby", "public")
     room_id, member_id = world.key("bobby", "public")
-    world.svc._record_ledger("membership_revoked", {"room_id": room_id, "member_id": member_id}, "now")
+    with world.svc._transaction(write=True) as connection:
+        world.svc._record_ledger(
+            "membership_revoked", {"room_id": room_id, "member_id": member_id}, "now", connection
+        )
     summary = world.restore(world.backup())
     assert not world.inside("bobby", "public")
     assert world.named(summary) == [(room_id, member_id)]

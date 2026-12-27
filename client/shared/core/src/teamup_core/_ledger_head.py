@@ -41,6 +41,8 @@ class HeadCheck:
         self._entries = 0
         self._missing = [head for head in dict.fromkeys(recorded) if head != EMPTY_HEAD]
         self._places = {head.entries for head in self._missing}
+        # For an append: the head of what the ledger held before the new line.
+        self.before = EMPTY_HEAD
 
     def add(self, line: bytes) -> None:
         """Take the next whole line, with its newline."""
@@ -57,6 +59,35 @@ class HeadCheck:
     def missing(self) -> list[LedgerHead]:
         """The recorded heads that the lines so far do not begin with."""
         return list(self._missing)
+
+
+@dataclass(frozen=True)
+class RecordedLedger:
+    """What a database and the witness beside a ledger record about it.
+
+    ``own`` is the database's head after each of its last consecutive decisions, the present
+    one at the end. ``losses`` are the heads that it has accepted as lost for good.
+    """
+
+    own: tuple[LedgerHead, ...]
+    losses: tuple[LedgerHead, ...]
+    accepted_empty: bool  # one of these losses left the ledger empty
+    witness: tuple[LedgerHead, ...] = ()
+    witness_problem: str | None = None
+
+    @property
+    def required(self) -> tuple[LedgerHead, ...]:
+        """What the ledger has to begin with. The database's own head is never left out."""
+        return (*self.own[-1:], *(head for head in self.witness if head not in self.losses))
+
+
+def witness_heads(present: LedgerHead, losses: Iterable[LedgerHead]) -> list[LedgerHead]:
+    """What the witness has to say; nothing as long as there was never an entry.
+
+    Accepted losses stay in it: a backup from before the acceptance does not know them.
+    """
+    heads = list(dict.fromkeys((present, *losses)))
+    return [] if heads == [EMPTY_HEAD] else heads
 
 
 def applied_all_that_is_missing(

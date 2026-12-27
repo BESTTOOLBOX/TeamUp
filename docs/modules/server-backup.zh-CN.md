@@ -455,7 +455,7 @@ teamup-server reconcile-restore \
 Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl is not complete. Expected: it begins with 12 entries, head 3f9a0c61d2be. Found: 7 entries, head 81c4e07754aa. Nothing was changed. If this is not the ledger that this database was last used or reconciled with, correct the path: --reconciliation-ledger in the start command of the Server, --ledger in a command. If it is, put the original file back, or the newest complete copy. If no complete copy exists, read "A ledger that is lost for good" in the Server backup guide.
 ```
 
-- **首次用此版本启动时，** Server 按现状记录账本，并在日志中写入 `Recorded the reconciliation ledger`。在此之前丢失的条目无法发现，除非涉及[数据库已经应用的决定](#隐藏房间需要对账账本795)。如果文件不存在，Server 会发出警告：请检查路径，因为只有这一次启动会接受写错的路径。
+- **首次用此版本启动时，** Server 按现状记录账本。在此之前丢失的条目无法发现，除非涉及[数据库已经应用的决定](#隐藏房间需要对账账本795)。如果文件不存在，Server 会发出警告：请检查路径，因为只有这一次启动会接受写错的路径。
 - **较早的版本**会忽略头部和见证文件。您可以退回较早的版本，再升级回来；它写入的条目会在下次用此版本启动时记录。
 - **请以二进制方式复制账本。** 如果编辑器或传输工具改变了换行符，账本就不完整了。
 - **见证文件属于原位置上的原始账本。** 移动或重命名账本时，请先停止 Server，并把两个文件一起移动。复制账本时不要连同见证文件一起复制，因为副本可能更旧。要使用副本，请把它放到原始账本的位置，见证文件仍在那里。
@@ -701,7 +701,7 @@ teamup-server accounts --db /path/to/teamup.db --ledger /path/to/reconciliation.
   6. 正确的账号把列出的账号移出可以看到该房间的名单。**创建该房间的账号无法移出名单。** 它会留在名单上，仍然能找到该房间。
 
   请让该房间的一位受信任的人打开房间设置，查看受信账号和可以看到该房间的账号，并补上缺少的账号。如果 Server 恰好在有人隐藏房间的那一刻停止，这里也可能列出恢复之前仍然开放的房间；它现在已经隐藏。[具体规则](room-visibility.md#a-room-that-was-hidden-after-the-backup)见契约。
-- **替换账本文件会被拒绝。** 数据库按账本条目的摘要记录每个隐藏房间的创建，以及它已经应用的每一次撤销和重新加入限制，只有在所属房间被清除时才会删除对应的记录。如果数据库里有这样的记录而账本文件里没有对应条目，Server 不会启动，`reconcile-restore` 也会拒绝这份账本并且不做任何改动。两者都会报告：`Reconciliation blocked: this database holds hidden-room decisions (visible_to) that the reconciliation ledger does not contain. The ledger file was replaced or cut back. Use this deployment's original ledger file. A Server started without --reconciliation-ledger keeps hidden rooms readable and closed to changes.` 不要用新的、空的或被截短的账本文件启动持有隐藏房间的 Server；请把原来的文件放回去。
+- **替换账本文件会被拒绝。** 数据库按账本条目的摘要记录每个隐藏房间的创建，以及它已经应用的每一次撤销和重新加入限制，只有在所属房间被清除时才会删除对应的记录。如果数据库里有这样的记录而账本文件里没有对应条目，Server 不会启动，`reconcile-restore` 也会拒绝这份账本并且不做任何改动。两者都会报告：`Reconciliation blocked: this database holds hidden-room decisions (visible_to) that the reconciliation ledger does not contain. The ledger file was replaced or cut back. Use this deployment's original ledger file, or read "A ledger that is lost for good" in the Server backup guide. A Server started without --reconciliation-ledger keeps hidden rooms readable and closed to changes.` 不要用新的、空的或被截短的账本文件启动持有隐藏房间的 Server；请把原来的文件放回去。
 - **先做快照，再复制账本，顺序不能反。** 如果也要备份账本文件，请先生成数据库快照，再复制账本。这样，两者之间做出的决定会保存在账本副本里，恢复时会重放。比快照更早的账本副本可能缺少快照里已经应用的决定，这时它会按上一条被拒绝。恢复时，如果线上的账本文件还在，请使用它；副本只包含复制那一刻之前的内容。
 - **彻底丢失的账本。** 如果原始账本和完整的副本都已不存在，请按照[彻底丢失的账本](#彻底丢失的账本816)操作。不要手工编辑数据库或账本。请在另一台机器上保留账本的副本。
 - **回滚。** 隐藏房间之前的 Server 无法读取含有 `visible_to_trusted`、`visible_to_revoked` 或 `visible_to_fenced` 条目的账本：它既不能带着该账本启动，也不能对它运行 `reconcile-restore`。创建第一个隐藏房间之后，可以回滚到的最早版本是首个支持隐藏房间的版本；把已有房间变为隐藏房间（`visible_to_enabled`）之后，则是首个支持 `--allow-room-hiding` 的版本；在此之前，回滚方式与以前的版本相同。

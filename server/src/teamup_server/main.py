@@ -318,6 +318,24 @@ def _require_windows_database(
     return identities
 
 
+_APPLIED_HERE = (
+    "This database has applied all the lost entries itself, so nothing was undone and no access was ended. The "
+    "lost entries can no longer be replayed: a restore from a backup older than the lost decisions will be "
+    "refused. Take a new backup now."
+)
+_ALL_ENDED = (
+    "All access was ended. BEFORE you reset any password, look at rooms_to_check. A public room among them may "
+    "have been hidden or made private. A private room among them may have been closed: it is open again. If a "
+    "public room has to be private, first reset only the password of one person who is trusted there, and let "
+    "that person make it private. Then reset the others, and only for accounts that should still exist. "
+    "closes_at is the deadline of each room."
+)
+
+
+def _say_first(warning: str) -> None:
+    print(warning, file=sys.stderr, flush=True)
+
+
 def _storage_guard(setup: dict):
     if sys.platform != "win32":
         return None
@@ -404,18 +422,33 @@ def main() -> None:
             type=Path,
             help="Deployment-scoped reconciliation ledger recording closures, revocations, and account disables",
         )
+        parser.add_argument(
+            "--accept-incomplete-ledger",
+            action="store_true",
+            help=(
+                "Accept for good, in this one run, that the ledger lost entries. Unless the database has "
+                "applied them all, this ends every password, session, connection, grant and invitation. "
+                "Read 'A ledger that is lost for good' in the Server backup guide first."
+            ),
+        )
         args = parser.parse_args(sys.argv[2:])
         if not args.db.is_file():
             parser.error("--db must point to the existing restored database")
         try:
+            if args.accept_incomplete_ledger:
+                ledger_repair.require_private_folder(args.ledger)
             setup = _require_windows_database(args.db)
             with _offline_core(args.db, setup) as core:
                 summary = core.reconcile_restored_database(
                     ledger_path=args.ledger,
                     require_ledger=True,
+                    accept_incomplete_ledger=_say_first if args.accept_incomplete_ledger else None,
                 )
                 print(json.dumps(summary))
-                if not summary["ledger_entries_applied"]:
+                if "incomplete_ledger" in summary:
+                    applied_here = summary["incomplete_ledger"]["applied_here"]
+                    print(_APPLIED_HERE if applied_here else _ALL_ENDED, file=sys.stderr)
+                elif not summary["ledger_entries_applied"]:
                     print(_EMPTY_LEDGER_WARNING, file=sys.stderr)
         except (ValueError, CollaborationError, PrivatePathError) as exc:
             parser.error(str(exc))

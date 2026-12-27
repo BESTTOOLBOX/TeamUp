@@ -232,7 +232,7 @@ def test_a_wal_that_appears_before_the_lock_is_left_alone(stopped, monkeypatch):
         return connect(*args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", commit_first)
-    with ledger_state_offline(main) as (deployment, _):
+    with ledger_state_offline(main) as (deployment, *_):
         assert deployment == stopped.id
     assert (main.read_bytes(), wal.read_bytes()) == (before, late)
 
@@ -273,7 +273,7 @@ def test_a_wal_that_cannot_be_looked_at_under_the_lock_stays(stopped, monkeypatc
     before = main.read_bytes()
     with monkeypatch.context() as patch:
         refuse_to_look_at_the_wal(patch, PermissionError)
-        with ledger_state_offline(main) as (deployment, _):
+        with ledger_state_offline(main) as (deployment, *_):
             assert deployment == stopped.id
     assert (main.read_bytes(), wal.read_bytes()) == (before, late)
 

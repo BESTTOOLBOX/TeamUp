@@ -55,7 +55,8 @@ def test_the_head_covers_the_bytes_that_the_ledger_writes(tmp_path):
     path = tmp_path / "ledger"
     ledger = ReconciliationLedger(path, "pilot")
     for kind in sorted(VALID_DECISION_KINDS):
-        ledger.append(kind, {"before": [], "later": {"field": 1}}, "2026-12-27T00:00:00Z")
+        access = "member" if kind == "member_access_ended" else "password"
+        ledger.append(kind, {"before": [], "access": access, "later": {"field": 1}}, "2026-12-27T00:00:00Z")
     lines = path.read_bytes().splitlines(keepends=True)
     assert len(lines) == len(VALID_DECISION_KINDS)
     assert missing(lines, head_of(lines)) == []
