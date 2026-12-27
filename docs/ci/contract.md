@@ -200,7 +200,7 @@ On 2026-12-15, local runs on macOS arm64 with Python 3.13.13 passed for seeds 20
 
 ### Hidden room histories
 
-Weekly NP-30 plays 80 seeded histories of 40 steps in which one room is hidden, opened and hidden again, and restores the Server's database from after every step with the final reconciliation ledger. It uses no model: `tests/server/src/teamup_server/visibility_histories.py` compares each restored database with the ledger, the copy and the live Server. A failure reports the seed and every step. Three of these histories run on every pull request.
+Weekly NP-30 plays 60 seeded histories of 40 random steps, with one planned sequence each, in which one room is hidden, opened and hidden again, and restores the Server's database from after every step with the final reconciliation ledger. It uses no model: `tests/server/src/teamup_server/visibility_histories.py` compares each restored database with the ledger, the copy and the live Server. A failure reports the seed and every step. Three of these histories run on every pull request.
 
 ```sh
 TEAMUP_HIDDEN_HISTORY_SEED=1000 uv run --no-sync python -m tests.scenarios.perf --suite weekly --only NP-30

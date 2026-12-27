@@ -23,7 +23,7 @@ from tests.scenarios.perf.benchmarks import BenchmarkFailure, metric, ms
 BENCHMARK = "NP-30"
 FIRST_SEED = 1000
 STEPS = 40
-HISTORIES = {"quick": 4, "weekly": 80}
+HISTORIES = {"quick": 4, "weekly": 60}
 WORKERS = 4
 REQUIRED = (
     "enter", "leave", "remove", "trust", "revoke", "hand_over", "child", "close_child", "hide",

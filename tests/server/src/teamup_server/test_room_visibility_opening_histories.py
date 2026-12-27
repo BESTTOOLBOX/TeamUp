@@ -13,13 +13,15 @@ import pytest
 
 from tests.server.src.teamup_server.visibility_histories import run_history
 
-#: Three histories of 40 steps, and what each has to contain so that a change of the
-#: generator does not quietly empty them.
-SEEDS = (1, 2, 4)
+#: Between them these reach a closed child whose trusted account is revoked and an owner who
+#: was replaced and revoked, each before a second hiding, and a room hidden from its creation.
+SEEDS = (1003, 1008, 1009)
 
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_every_restore_keeps_who_was_taken_off(tmp_path: Path, seed: int) -> None:
     history = run_history(tmp_path, seed, 40)
-    assert len(history.copies) == 41
-    assert history.done["hide"] >= 2 and history.done["open"] >= 2, history.steps
+    assert len(history.copies) == len(history.steps) + 1 > 40
+    # A change of the generator must not quietly empty a history of what it is here for.
+    assert min(history.done[step] for step in ("hide", "open")) >= 2, history.steps
+    assert history.done["revoke"], history.steps

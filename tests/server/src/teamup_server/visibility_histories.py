@@ -13,9 +13,10 @@ import random
 import shutil
 import sqlite3
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -103,10 +104,11 @@ class History:
 
     # --- Steps. A refusal is an answer too; the history goes on. ----------------------
 
-    def enter(self) -> str:
-        name, room = self._other(), self._somewhere()
+    def enter(self, name: str | None = None, room: str | None = None) -> str:
+        listed = name is not None or self.rng.random() < 0.7
+        name, room = name or self._other(), room or self._somewhere()
         member = self.members[name]
-        if self.hidden and self.rng.random() < 0.7:
+        if self.hidden and listed:
             self.live.svc.grant_room_visibility_as_account(self.live.sessions[self.owner], self.root, name)
         else:
             self.live.svc.invite_to_room(
@@ -121,14 +123,14 @@ class History:
         self.live.svc.leave_room(self.members[name]["token"], room)
         return name
 
-    def remove(self) -> str:
-        room = self._somewhere()
-        name = self._pick(self._account_of(room))
+    def remove(self, name: str | None = None, room: str | None = None) -> str:
+        room = room or self._somewhere()
+        name = self._pick(self._account_of(room) & ({name} if name else set(ACCOUNTS)))
         self.live.remove(room, self.members[name], by=self.members[self.owner])
         return name
 
-    def trust(self) -> str:
-        name, room = self._other(), self._somewhere()
+    def trust(self, name: str | None = None, room: str | None = None) -> str:
+        name, room = name or self._other(), room or self._somewhere()
         trusted = name in names(self.live.db, "room_trusted_pool", room)
         owners = [self.live.owners[name]]
         self.live.svc.update_trusted_pool_directly(
@@ -137,11 +139,13 @@ class History:
         )
         return f"{name} {'no longer' if trusted else 'now'}"
 
-    def revoke(self) -> str:
+    def revoke(self, name: str | None = None) -> str:
         """As a person does it: the trust ends and the members leave first."""
         if not self.hidden:
             raise CollaborationError("conflict")
-        name = self._pick(names(self.live.db, "room_visible_to", self.root))
+        name = self._pick(
+            names(self.live.db, "room_visible_to", self.root) & ({name} if name else set(ACCOUNTS))
+        )
         for room in (self.root, *self.live_children):
             if name in names(self.live.db, "room_trusted_pool", room):
                 self.live.svc.update_trusted_pool_directly(
@@ -152,10 +156,10 @@ class History:
         self.live.svc.revoke_room_visibility(self.live.sessions[self.owner], self.root, name)
         return name
 
-    def hand_over(self) -> str:
+    def hand_over(self, name: str | None = None) -> str:
         """Somebody inside becomes the only trusted account and the leader, everywhere."""
         rooms, before = [self.root, *self.live_children], self.owner
-        name = self._pick(set.intersection(*map(self._account_of, rooms)))
+        name = self._pick(set.intersection(*map(self._account_of, rooms)) & ({name} if name else set(ACCOUNTS)))
         member, svc = self.members[name], self.live.svc
         for room in rooms:
             if name not in names(self.live.db, "room_trusted_pool", room):
@@ -186,11 +190,19 @@ class History:
         self.children.append(room)
         return str(len(self.children))
 
-    def close_child(self) -> str:
+    def close_child(self, room: str | None = None) -> str:
         if not self.live_children:
             raise CollaborationError("not_found")
-        room = self.rng.choice(self.live_children)
-        self.live.svc.archive_room(self.members[self.owner]["token"], room)
+        room = room or self.rng.choice(self.live_children)
+        if self.rng.random() < 0.3:
+            self.live.svc.archive_room(self.members[self.owner]["token"], room)
+        else:  # lost leadership, which keeps the trusted accounts for a revival
+            with closing(sqlite3.connect(self.live.db)) as connection, connection:
+                connection.execute("UPDATE rooms SET leadership_grace_deadline_us = 1 WHERE room_id = ?", (room,))
+            self.live.svc.sweep_private_rooms()
+            assert rows(self.live.db, "SELECT archive_reason FROM rooms WHERE room_id = ?", room) == [
+                ("trusted_leadership_lost",)
+            ]
         self.closed_at[room] = self._length()
         return str(self.children.index(room) + 1)
 
@@ -233,15 +245,54 @@ class History:
             (self.fail_to_hide, 1), (self.open, 5),
         )
         calls: list[Callable[[], str]] = [call for call, _ in weighted]
-        for _ in range(steps):
-            (call,) = self.rng.choices(calls, [weight for _, weight in weighted])
-            try:
-                step = f"{call.__name__} {call()}".strip()
-                self.done[call.__name__] += 1
-            except CollaborationError as refused:
-                step = f"{call.__name__}: {refused.code}"
-            self.steps.append(step)
-            self._copy(step)
+        planned = self.rng.choice((self._closed_child_story, self._new_owner_story))
+        begin = self.rng.randrange(steps // 2)
+        for number in range(steps):
+            if number == begin:
+                for call in planned():
+                    self._take(call)
+            self._take(*self.rng.choices(calls, [weight for _, weight in weighted]))
+
+    def _take(self, call: Callable[[], str]) -> None:
+        kind = getattr(call, "func", call).__name__
+        try:
+            step = f"{kind} {call()}".strip()
+            self.done[kind] += 1
+        except CollaborationError as refused:
+            step = f"{kind}: {refused.code}"
+        self.steps.append(step)
+        self._copy(step)
+
+    # Random steps reach these two too rarely. Each hides the room, decides about somebody,
+    # opens it and hides it again, so that the second hiding replaces the decisions.
+
+    def _closed_child_story(self) -> Iterator[Callable[[], str]]:
+        """A child trusts somebody and loses somebody, closes, and the trusted account is revoked."""
+        trusted, removed = self.rng.sample([name for name in ACCOUNTS if name != self.owner], 2)
+        yield self.child
+        for name in (trusted, removed):
+            yield partial(self.enter, name, self.root)
+            yield partial(self.enter, name, self.children[-1])
+        yield partial(self.trust, trusted, self.children[-1])
+        yield self.hide
+        yield partial(self.remove, removed, self.children[-1])
+        yield partial(self.close_child, self.children[-1])
+        yield partial(self.revoke, trusted)
+        yield self.open
+        yield self.hide
+
+    def _new_owner_story(self) -> Iterator[Callable[[], str]]:
+        """Somebody new takes the room over, and the earlier owner is revoked."""
+        for child in self.live_children:
+            yield partial(self.close_child, child)
+        yield self.hide
+        first, second = self.rng.sample([name for name in ACCOUNTS if name not in (self.owner, "alice")], 2)
+        for name in (first, second):
+            yield partial(self.enter, name, self.root)
+            yield partial(self.hand_over, name)
+        yield partial(self.revoke, first)
+        yield self.open
+        yield self.hide
 
     # --- What every restore has to keep ------------------------------------------------
 
@@ -341,15 +392,11 @@ class History:
             where = entry["payload"]["room_id"], entry["payload"]["owner_id"]
             if not rows(database, "SELECT 1 FROM rooms WHERE room_id = ?", where[0]):
                 continue  # a child made after the copy
-            assert any(
-                rows(database, f"SELECT 1 FROM {table} WHERE room_id = ? AND owner_id = ?", *where)
-                for table in ("room_visible_to_fences", "room_share_owner_fences")
+            ((hidden,),) = rows(database, "SELECT visible_to_enabled FROM rooms WHERE room_id = ?", where[0])
+            table = "room_visible_to_fences" if hidden else "room_share_owner_fences"
+            assert rows(
+                database, f"SELECT 1 FROM {table} WHERE room_id = ? AND owner_id = ?", *where
             ), "a forced removal is forgotten"
-            hidden = rows(database, "SELECT visible_to_enabled FROM rooms WHERE room_id = ?", where[0])
-            if where[0] == self.root and hidden == [(1,)]:
-                assert rows(
-                    database, "SELECT 1 FROM room_visible_to_fences WHERE room_id = ? AND owner_id = ?", *where
-                ), "a removed account can join the hidden room again"
 
     def _check_closed_children(self, database: Path, revokes: list[tuple[int, str]]) -> None:
         """A revoke ended the trust in each child that was closed by then, for good."""
