@@ -1813,6 +1813,37 @@ def _member_owner(connection: sqlite3.Connection, member_id: str) -> str | None:
     return row["owner_id"] if row is not None else None
 
 
+_LOCAL_OWNER_USERNAME = "owner"
+
+
+def _local_owner(connection: sqlite3.Connection) -> sqlite3.Row | dict | None:
+    """The recorded owner of a personal Server's database. A shared one has no such table."""
+    if not _has_table(connection, "local_owner"):
+        return None
+    return connection.execute(
+        "SELECT a.owner_id, a.username FROM local_owner JOIN accounts AS a USING (owner_id)"
+    ).fetchone()
+
+
+def _refuse_local_owner(connection: sqlite3.Connection, owner_id: str) -> None:
+    """The local owner has no password and must stay enabled: nothing else signs in there."""
+    owner = _local_owner(connection)
+    if owner is not None and owner["owner_id"] == owner_id:
+        raise CollaborationError("conflict", reason="local_owner")
+
+
+def _unused_database(connection: sqlite3.Connection) -> bool:
+    """Whether no account, room or member was ever recorded, apart from TeamUp's own member."""
+    for table in ("accounts", "revoked_accounts", "rooms"):
+        if _has_table(connection, table) and connection.execute(
+            f"SELECT 1 FROM {table} LIMIT 1"
+        ).fetchone():
+            return False
+    return not _has_table(connection, "members") or connection.execute(
+        "SELECT 1 FROM members WHERE member_id != ? LIMIT 1", (TEAMUP_MEMBER_ID,)
+    ).fetchone() is None
+
+
 def _visible_accounts(
     connection: sqlite3.Connection, room_id: str, fences_of: Collection[str] | None = None
 ) -> list[dict]:
@@ -4614,6 +4645,108 @@ class Collaboration:
             if not created.rowcount:
                 raise CollaborationError("conflict")
 
+    @staticmethod
+    def require_personal_database(db_path: str | Path) -> None:
+        """Refuse a shared Server's database before anything opens it for writing.
+
+        Opening it would first update its schema. A missing or empty file passes
+        (personal-server.md, "Local owner").
+        """
+        path = Path(db_path).resolve()
+        if problem := wal_header_problem(path):
+            raise CollaborationError(problem)
+        if not path.is_file() or not path.stat().st_size:
+            return
+        try:
+            with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5)) as connection:
+                connection.row_factory = sqlite3.Row
+                personal = _local_owner(connection) is not None or _unused_database(connection)
+        except sqlite3.Error as error:
+            refusal = _open_refusal(error)
+            if refusal is None:
+                raise
+            raise CollaborationError(refusal) from error
+        if not personal:
+            raise CollaborationError("personal_database_required")
+
+    def ensure_local_owner(self) -> dict:
+        """The one account of a personal Server, created in an unused database (#574).
+
+        A repeated call only restores the operator rights that it must hold.
+        """
+        with self._transaction(write=True) as connection:
+            owner = _local_owner(connection)
+            if owner is None:
+                if not _unused_database(connection):
+                    raise CollaborationError("personal_database_required")
+                owner_id = str(self._new_id("local_owner"))
+                # Without a digest no password matches: `login` leaves such accounts out.
+                connection.execute(
+                    "INSERT INTO accounts (owner_id, username, password_digest) VALUES (?, ?, '')",
+                    (owner_id, _LOCAL_OWNER_USERNAME),
+                )
+                # Only here, so a shared Server's database never has this table.
+                connection.execute(
+                    """
+                    CREATE TABLE local_owner (
+                        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                        owner_id TEXT NOT NULL REFERENCES accounts(owner_id)
+                    )
+                    """
+                )
+                connection.execute(
+                    "INSERT INTO local_owner (singleton, owner_id) VALUES (1, ?)", (owner_id,)
+                )
+                owner = {"owner_id": owner_id, "username": _LOCAL_OWNER_USERNAME}
+            owner_id = owner["owner_id"]
+            connection.execute(
+                """
+                INSERT INTO operator_grants (owner_id, scope, room_id)
+                VALUES (?, 'console_read', NULL) ON CONFLICT DO NOTHING
+                """,
+                (owner_id,),
+            )
+            connection.execute(
+                "INSERT INTO account_admin_grants (owner_id) VALUES (?) ON CONFLICT DO NOTHING",
+                (owner_id,),
+            )
+            connection.executemany(
+                """
+                INSERT INTO operator_maintenance_grants (owner_id, scope)
+                VALUES (?, ?) ON CONFLICT DO NOTHING
+                """,
+                [(owner_id, scope) for scope in sorted(_MAINTENANCE_SCOPES)],
+            )
+            return dict(owner)
+
+    def has_local_owner(self) -> bool:
+        with self._transaction() as connection:
+            return _local_owner(connection) is not None
+
+    def open_local_owner_session(self, token: str | None = None) -> dict:
+        """A session for the local owner. The caller has checked the local proof.
+
+        An enrollment session of the owner that was not revoked keeps its token and
+        gets a new deadline, also after it expired. Anything else gets a new session.
+        """
+        digest = _credential_digest(token) if token is not None else None
+        with self._transaction(write=True) as connection:
+            owner = _local_owner(connection)
+            if owner is None:
+                raise CollaborationError("personal_database_required")
+            expires_at = _session_now() + _SESSION_SECONDS
+            if digest is not None and connection.execute(
+                """
+                UPDATE account_sessions SET expires_at = ?
+                WHERE token_digest = ? AND owner_id = ? AND purpose = 'enrollment' AND expires_at != 0
+                """,
+                (expires_at, digest, owner["owner_id"]),
+            ).rowcount:
+                return {"access_token": token, "expires_at": expires_at}
+            return self._insert_account_session(
+                connection, owner["owner_id"], "enrollment", expires_at
+            )
+
     def list_accounts(self) -> list[dict]:
         with self._transaction() as connection:
             return [dict(row) for row in self._accounts(connection)]
@@ -4637,6 +4770,7 @@ class Collaboration:
             if session is None:
                 raise CollaborationError("unauthorized")
             owner = session["owner_id"]
+            _refuse_local_owner(connection, owner)
             digest = connection.execute(
                 "SELECT password_digest FROM accounts WHERE owner_id = ?", (owner,)
             ).fetchone()["password_digest"]
@@ -4672,6 +4806,7 @@ class Collaboration:
             account = self._managed_account(connection, username, operator_token)
             if account["disabled"]:
                 raise CollaborationError("conflict")
+            _refuse_local_owner(connection, account["owner_id"])
             connection.execute(
                 "UPDATE accounts SET password_digest = ? WHERE owner_id = ?",
                 (digest, account["owner_id"]),
@@ -4707,6 +4842,7 @@ class Collaboration:
             owner_id = account["owner_id"]
             if operator_token is not None and self._is_operator(connection, owner_id):
                 raise CollaborationError("forbidden")
+            _refuse_local_owner(connection, owner_id)
             now_dt = self._now_datetime()
             now_text = _rfc3339(now_dt)
             self._purge_account_record(connection, owner_id, username, now_dt, now_text, notified)

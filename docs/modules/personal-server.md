@@ -4,7 +4,7 @@ A personal Server is a TeamUp Server for one OS user on one computer. TeamUp sta
 
 | Part | Status |
 | --- | --- |
-| Server mode, local owner account, proof routes | Specified here, not yet implemented |
+| Server mode, local owner account, proof routes | Implemented |
 | Client profile kind `personal`, Server lease, sign-in without a password | Specified here, not yet implemented |
 | First-run choice, Server inside the desktop packages, updates | Specified here, not yet implemented |
 
@@ -84,7 +84,7 @@ The local owner is an ordinary account named `owner`. It owns members, rooms and
 
 The account has three differences:
 
-- **No password.** Its password digest is empty. `POST /v1/auth/login` answers 401 `unauthorized` for it, exactly as for an unknown name. Changing its password answers 409 `conflict`, and so does resetting it on the command line.
+- **No password.** Its password digest is empty. `POST /v1/auth/login` answers 401 `unauthorized` for it, exactly as for an unknown name. Changing its password answers 409 `conflict` with the reason `local_owner`, and so does resetting it on the command line.
 - **It cannot be disabled.** The command line answers `conflict` and says why. Nobody could sign in afterwards. The [Admin Console's account operations](admin-console.md) answer 403 `forbidden`, as for every operator account.
 - **Operator rights on this Server only.** It holds `console_read`, account administration, `maintenance_read` and `logs_read`. Every start of the Server restores a grant that the command line revoked. It has no Server deployment grant, because the desktop package updates this Server. Granting one has no effect here, because this mode has no update runner.
 
@@ -170,7 +170,7 @@ One-shot commands such as `teamup-client members` never start a Server. They run
 
 ### Sign-in
 
-The Client opens the local session before it serves the Console or agents, and saves the token in the profile. The Console opens ready: it never shows a sign-in form for a personal profile, and `POST /api/login` has nothing to sign in. While the Client runs, it moves the session's deadline when less than an hour is left. It compares wall-clock time before every account check of the Console, not only on a timer. So after a night asleep the deadline moves first and the check follows, and the Console never asks for a sign-in. **Change password** is not offered.
+The Client opens the local session before it serves the Console or agents, and saves the token in the profile. The Console opens ready: it never shows a sign-in form for a personal profile, and the Console's `/api/login` has nothing to sign in. While the Client runs, it moves the session's deadline when less than an hour is left. It compares wall-clock time before every account check of the Console, not only on a timer. So after a night asleep the deadline moves first and the check follows, and the Console never asks for a sign-in. **Change password** is not offered.
 
 A Server that is not there and one that fails the proof look the same to a person: the personal Server is unavailable. TeamUp keeps trying. It never falls back to a password form and never sends a secret.
 
@@ -193,7 +193,7 @@ The first-run screen offers **On this computer** beside HTTPS, SSH and Local. Th
 
 **Test connection** and **Connect** both start the Server in the default data directory, run the proof and stop that Server again. The test is a real start, so it creates the data directory. Only **Connect** publishes the profile.
 
-`GET /api/destination` answers `{"transport":"personal"}`. It carries no path.
+The Console's `/api/destination` answers `{"transport":"personal"}`. It carries no path.
 
 The desktop packages contain the Server of the same build. An update replaces both. **Prepare for Update** stops the Client, which stops its Server and waits for it, before the package is replaced. The next start opens the same data directory with the new Server, which updates the database schema as any Server does. As with any Server, an older version can refuse a newer schema.
 
@@ -209,7 +209,7 @@ The parts that are not implemented yet change these documents first, in the pull
 | [Client Console](client-console.md) | The `personal` destination, launcher status 84, the first-run choice and the hidden account controls |
 | [Admin Console](admin-console.md) | No Admin entry in a browser for a personal profile |
 | [macOS Client package](macos-client-package.md) | The Server in the bundle, and its update |
-| [Quickstart](../guides/quickstart.md), in both languages | The first run on one computer |
+| [Quickstart](quickstart.md), in both languages | The first run on one computer |
 
 ## Threats
 
