@@ -726,7 +726,7 @@ test("a new offer keeps the keyboard focus in the notice", async () => {
 });
 
 test("a refused switch is reported and leaves the offer usable", async () => {
-  for (const [code, text] of [["switching", "TeamUp is already opening a connection."],
+  for (const [code, text] of [["switching", "TeamUp is already opening a connection or finishing another step. Try again in a moment."],
     ["access_denied", "TeamUp could not switch connections. Open Settings to choose a connection."]]) {
     const fx = noticeFixture({first: outage("connection_failed"), alternatives: [OFFICE]});
     await fx.settle();
