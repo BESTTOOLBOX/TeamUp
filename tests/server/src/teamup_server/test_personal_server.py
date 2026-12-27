@@ -1,5 +1,6 @@
 """The personal Server as a real process (docs/modules/personal-server.md, #574)."""
 
+import base64
 import json
 import os
 import signal
@@ -259,7 +260,7 @@ def test_a_websocket_upgrade_meets_the_same_rules(data_dir):
     personal.wait_ready(data_dir, process)
     upgrade = {
         "Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
-        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode(),
     }
     with personal.client(data_dir) as http:
         assert http.get("/v1/version", headers=upgrade).status_code == 200
