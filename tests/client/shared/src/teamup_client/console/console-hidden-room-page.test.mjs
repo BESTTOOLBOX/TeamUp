@@ -622,6 +622,30 @@ for (const who of ["this person", "somebody else"]) {
   });
 }
 
+test("after a room was opened, hiding it is offered only with the policy that was read since", async (t) => {
+  const c = await openConsole(t);
+  Object.assign(c.server.workspace.sessions[0], {room_hiding: true, room_unhiding: true});
+  const root = c.server.workspace.rooms[0];
+  root.history_policy = "retained";
+  const policy = {state: "ready", visibility: "private", can_manage_pool: true, accounts: [], proposals: []};
+  c.server.planned["/api/room-trusted-pool"] = Promise.resolve({...policy, policy_revision: 7});
+  c.server.planned["/api/room-visible-to/disable"] = Promise.resolve({state: "ready"});
+  await c.update();
+  await c.open(HIDDEN, "visible-to");
+  await c.get("unhide-room-ask").fire("click");
+  delete root.visible_to_enabled;
+  const read = later();
+  c.server.planned["/api/room-trusted-pool"] = read.promise;
+  await c.get("unhide-room-yes").fire("click");
+  assert.equal(c.get("settings-pane-visibility").hidden, false);
+  // A question about revision 7 would be taken back as soon as revision 8 arrives.
+  assert.equal(c.get("hide-room-section").hidden, true);
+  read.answer({...policy, policy_revision: 8});
+  await settle();
+  assert.equal(c.get("hide-room-section").hidden, false);
+  assert.match(c.get("hide-room-status").textContent, /^This room is no longer hidden/);
+});
+
 test("no page text says that hiding cannot be undone", async () => {
   const html = await readFile(join(consoleDir, "index.html"), "utf8");
   assert.doesNotMatch(html, /cannot be undone|never be (shown|made visible) to everyone/);
