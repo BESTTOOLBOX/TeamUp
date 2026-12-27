@@ -445,14 +445,14 @@ const CLASSES = ["connection_failed", "certificate_untrusted", "server_unavailab
 const outage = (failure, answer = https) => ({...answer, failure});
 const OFFICE = {id: "office", name: "Office SSH", transport: "ssh"};
 
-function noticeFixture({first = https, alternatives, settings = true, withActions = true} = {}) {
+function noticeFixture({first = https, alternatives, settings = true, withActions = true, withCancel = false} = {}) {
   const base = fixture(first);
   const notice = element(), message = element("span"), actions = element("span");
   const note = element("small"), result = element("small");
   notice.hidden = true;
   note.id = "connection-problem-note";
   result.id = "connection-problem-result";
-  const asked = [], selected = [], opened = [];
+  const asked = [], selected = [], opened = [], cancelled = [];
   const clock = {now: 0};
   let select = async () => {};
   const group = element(), button = element("button"), panel = element(), status = element("span");
@@ -466,13 +466,14 @@ function noticeFixture({first = https, alternatives, settings = true, withAction
       ...(withActions ? {
         alternatives: async () => { asked.push(1); return typeof alternatives === "function" ? alternatives() : alternatives; },
         select: async id => { selected.push(id); return select(id); },
+        ...(withCancel ? {cancel: async () => { cancelled.push(selected.at(-1)); }} : {}),
         settings: () => settings ? () => opened.push(1) : null,
       } : {}),
     },
   });
   const labels = () => actions.children.map(child => child.textContent);
   return {
-    ...base, view, panel, notice, message, actions, note, result, asked, selected, opened, labels, clock,
+    ...base, view, panel, notice, message, actions, note, result, asked, selected, opened, cancelled, labels, clock,
     async answer(value) { next = value; await view.refresh(); await base.settle(); },
     click(label) { actions.children.find(child => child.textContent === label).fire("click"); return base.settle(); },
     // Leaves the next switch unanswered; the function returned refuses it.
@@ -729,7 +730,7 @@ test("a new offer keeps the keyboard focus in the notice", async () => {
 });
 
 test("a refused switch is reported and leaves the offer usable", async () => {
-  for (const [code, text] of [["switching", "TeamUp is already opening a connection."],
+  for (const [code, text] of [["switching", "TeamUp is already opening a connection or finishing another step. Try again in a moment."],
     ["access_denied", "TeamUp could not switch connections. Open Settings to choose a connection."]]) {
     const fx = noticeFixture({first: outage("connection_failed"), alternatives: [OFFICE]});
     await fx.settle();
@@ -774,7 +775,7 @@ test("the page shows the notice under the Live status and rechecks after sign-in
   const script = await readFile(new URL("console.js", consoleDirectory), "utf8");
   const wiring = /destinationPanel\(\{[\s\S]*?\n\}\);/.exec(script)?.[0];
   // The offer uses the settings bridge's list and select, and only on a desktop with Settings.
-  assert.match(wiring, /desktop && location\.hash !== "#no-host-settings" \? \{\s*alternatives: connectionAlternatives,\s*select: selectConnection,/);
+  assert.match(wiring, /desktop && location\.hash !== "#no-host-settings" \? \{\s*alternatives: connectionAlternatives,\s*select: selectConnection,\s*cancel: cancelSelection,/);
   const submit = /get\("sign-in-form"\)\.addEventListener\("submit"[\s\S]*?\n\}\);/.exec(script)?.[0];
   // The line points at the notice only when the notice is on screen.
   assert.match(submit, /await destination\.recheck\(\);\s*status\.textContent = problem \? signInProblem\(result\.failure, destination\.problemShown\)/);
@@ -865,4 +866,38 @@ test("a refusal that arrives after its failure is over says nothing about the ne
   await fx.settle();
   assert.equal(fx.result.textContent, "");
   assert.deepEqual(fx.labels(), ["Switch this window to \u201cOffice SSH\u201d (SSH)", "Open Settings"]);
+});
+
+test("the offer can be withdrawn while its connection is being opened (#575)", async () => {
+  const offer = "Switch this window to \u201cOffice SSH\u201d (SSH)";
+  const fx = noticeFixture({first: outage("connection_failed"), alternatives: [OFFICE], withCancel: true});
+  await fx.settle();
+  const [button] = fx.actions.children;
+  let refuse = fx.holdSelect();
+  await fx.click(offer);
+  assert.deepEqual(fx.labels(), [offer, "Open Settings", "Cancel"]);
+  assert.equal(fx.actions.children[0], button);
+  assert.equal(fx.actions.children[2].attributes["aria-disabled"], undefined);
+  await fx.click("Cancel");
+  assert.deepEqual(fx.cancelled, [OFFICE.id]);
+  assert.deepEqual(fx.labels(), [offer, "Open Settings"]);
+  assert.equal(fx.result.textContent, "");
+  refuse("superseded");
+  await fx.settle();
+  assert.equal(fx.result.textContent, "");
+  // The notice goes away: its pending choice goes with it.
+  fx.holdSelect();
+  await fx.click(offer);
+  await fx.answer(https);
+  assert.equal(fx.cancelled.length, 2);
+  await fx.answer(outage("connection_failed"));
+  assert.deepEqual(fx.labels(), [offer, "Open Settings"]);
+  // A choice made in Settings took its place: nothing to report.
+  refuse = fx.holdSelect();
+  await fx.click(offer);
+  refuse("superseded");
+  await fx.settle();
+  assert.equal(fx.result.textContent, "");
+  assert.equal(fx.cancelled.length, 2);
+  assert.deepEqual(fx.labels(), [offer, "Open Settings"]);
 });

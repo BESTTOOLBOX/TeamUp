@@ -63,8 +63,8 @@ test("the Windows package copies every module that the packaged app loads", () =
   const loaded = new Set(["main.cjs"]);
   for (const name of loaded) {
     assert.ok(copied.has(name), name);
-    const folder = ["settings.cjs", "startup.cjs"].includes(name) ? join(desktop, "../../shared/desktop") : desktop;
+    const folder = ["settings.cjs", "startup.cjs", "views.cjs"].includes(name) ? join(desktop, "../../shared/desktop") : desktop;
     for (const [, next] of readFileSync(join(folder, name), "utf8").matchAll(/"\.\/([\w-]+\.cjs)"/g)) loaded.add(next);
   }
-  assert.ok(loaded.has("settings.cjs") && loaded.has("startup.cjs"));
+  assert.ok(loaded.has("settings.cjs") && loaded.has("startup.cjs") && loaded.has("views.cjs"));
 });
