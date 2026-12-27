@@ -112,8 +112,9 @@ def test_a_forced_removal(live: Deployment, opening_first: bool) -> None:
         opening_first=opening_first,
     )
     assert answers == ("ok", "ok")
-    # Removed before the opening it left a fence, which only the ledger still shows.
-    assert ("visible_to_fenced" in {e["kind"] for e in live.entries()}) is not opening_first
+    # In either order the ledger holds it for a restore, and the open room has no fence.
+    assert [e["kind"] for e in live.entries()].count("visible_to_fenced") == 1
+    assert rows(live.db, "SELECT * FROM room_visible_to_fences") == []
     _assert_open(live, root)
     assert _answer(lambda: live.svc.join_room(bob["token"], root)) == "forbidden"
     live.invite(root, bob)

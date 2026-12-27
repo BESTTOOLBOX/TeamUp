@@ -387,11 +387,9 @@ class History:
     def _check_removals(self, database: Path, later: list[tuple[int, dict]]) -> None:
         """A forced removal after the copy leaves a fence, or its record in an open room."""
         for _, entry in later:
-            payload = entry["payload"]
-            owner = payload["owner_id"] if entry["kind"] == "visible_to_fenced" else payload.get("removed_owner_id")
-            if owner is None:
+            if entry["kind"] != "visible_to_fenced":
                 continue
-            where = payload["room_id"], owner
+            where = entry["payload"]["room_id"], entry["payload"]["owner_id"]
             if not rows(database, "SELECT 1 FROM rooms WHERE room_id = ?", where[0]):
                 continue  # a child made after the copy
             ((hidden,),) = rows(database, "SELECT visible_to_enabled FROM rooms WHERE room_id = ?", where[0])
