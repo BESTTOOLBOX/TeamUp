@@ -21,7 +21,7 @@ The protocol acceptance test starts a loopback Server, two independent Clients, 
 
 ## Work alone on one computer
 
-You do not need to set up a Server for this. In TeamUp.app, or in TeamUp for Windows with WSL2, choose **On this computer** on the **Connect to TeamUp** screen and select **Connect**. TeamUp starts a private Server for you. There is no address, account or password to enter, and other computers cannot reach it.
+You do not need to set up a Server for this. In TeamUp.app, or in TeamUp for Windows with WSL2, choose **On this computer** on the **Connect to TeamUp** screen and select **Connect**. TeamUp starts a private Server for you. On Windows, the choice appears only if the WSL runtime also contains `teamup-server`. There is no address, account or password to enter, and other computers cannot reach it.
 
 From a checkout, write a private Client configuration with a data directory in place of a Server address, and start the Client with `uv run --no-sync teamup-client serve --config /private/path/client.json --console`:
 

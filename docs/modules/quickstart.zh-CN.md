@@ -21,7 +21,7 @@ uv run --no-sync pytest -q tests/integration/test_loop.py
 
 ## 一个人在一台电脑上使用
 
-这种用法不需要自己部署 Server。在 TeamUp.app 或 Windows（WSL2）版 TeamUp 的 **Connect to TeamUp** 界面选择 **On this computer**，再点击 **Connect**。TeamUp 会为你启动一个私有 Server。不需要填写地址、账号或密码，其他电脑也无法访问它。
+这种用法不需要自己部署 Server。在 TeamUp.app 或 Windows（WSL2）版 TeamUp 的 **Connect to TeamUp** 界面选择 **On this computer**，再点击 **Connect**。TeamUp 会为你启动一个私有 Server。在 Windows 上，只有 WSL 运行环境中也安装了 `teamup-server` 时才会显示该选项。不需要填写地址、账号或密码，其他电脑也无法访问它。
 
 在 checkout 中使用时，请写一份私有的 Client 配置，用数据目录代替 Server 地址，再用 `uv run --no-sync teamup-client serve --config /private/path/client.json --console` 启动 Client：
 
