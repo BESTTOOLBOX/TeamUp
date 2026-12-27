@@ -169,10 +169,26 @@ def test_a_shared_server_starts_again_after_a_kill(tmp_path, keep_shm):
 def test_a_room_alone_keeps_a_database_shared(tmp_path):
     with closing(sqlite3.connect(tmp_path / "team.sqlite3")) as database:
         database.row_factory = sqlite3.Row
+        database.execute("CREATE TABLE members (member_id TEXT)")
         database.execute("CREATE TABLE rooms (room_id TEXT)")
         assert core._unused_database(database) is True
         database.execute("INSERT INTO rooms VALUES ('r')")
         assert core._unused_database(database) is False
+
+
+@pytest.mark.parametrize("tables, unused", [
+    ([], True), (["members"], True), (["notes"], False), (["members", "accounts", "local_owner"], False),
+])
+def test_another_programs_or_a_damaged_database_is_not_unused(tmp_path, tables, unused):
+    path = tmp_path / "team.sqlite3"
+    with closing(sqlite3.connect(path)) as database:
+        for table in tables:
+            database.execute(f"CREATE TABLE {table} (member_id TEXT, owner_id TEXT, username TEXT)")
+        database.commit()
+    if unused:
+        Collaboration.require_personal_database(path)
+    else:
+        assert code(Collaboration.require_personal_database, path) == "personal_database_required"
 
 
 def test_a_token_that_is_not_a_live_owner_session_is_replaced(personal):

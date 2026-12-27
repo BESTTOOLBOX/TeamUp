@@ -88,7 +88,7 @@ The account has three differences:
 - **It cannot be disabled.** The command line answers `conflict` and says why. Nobody could sign in afterwards. The [Admin Console's account operations](admin-console.md) answer 403 `forbidden`, as for every operator account.
 - **Operator rights on this Server only.** It holds `console_read`, account administration, `maintenance_read` and `logs_read`. Every start of the Server restores a grant that the command line revoked. It has no Server deployment grant, because the desktop package updates this Server. Granting one has no effect here, because this mode has no update runner.
 
-**A personal Server stays personal.** `teamup-server --db` refuses to serve a database that has a local owner and exits with status 2. The personal mode refuses a database that has no local owner and is not empty. Both look read-only before they open the database for writing, so a refused database keeps its schema and content. To work on a shared Server, add a profile for that Server.
+**A personal Server stays personal.** `teamup-server --db` refuses to serve a database that has a local owner and exits with status 2. The personal mode refuses a database that has no local owner and is not empty, and also one that another program made. Both look read-only before they open the database for writing, so a refused database keeps its schema and content. To work on a shared Server, add a profile for that Server.
 
 Do not run `teamup-server --db` on a file inside a personal data directory. That command does not take `server.lock` and checks for a local owner only when it starts. It has no proof routes, so it can never open a session for the local owner.
 

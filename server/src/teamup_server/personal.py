@@ -84,7 +84,10 @@ def arguments(argv: list[str]) -> argparse.Namespace:
 def database_refusal(error: Exception) -> str:
     if isinstance(error, CollaborationError):
         if error.code == "personal_database_required":
-            return "teamup.db holds the data of a shared Server. A personal Server never takes it over."
+            return (
+                "teamup.db is not the database of a personal Server. It may hold the data of a "
+                "shared Server or of another program, so it was left unchanged."
+            )
         return f"teamup.db cannot be opened ({error.code})."
     if isinstance(error, OSError):
         return f"teamup.db cannot be opened ({error.strerror})."

@@ -87,7 +87,10 @@ def test_missing_directories_above_are_private_too(socket_dir):
 def sockets(pid):
     """The named Unix sockets and every IP socket of a process."""
     if sys.platform.startswith("linux"):
-        held = {os.readlink(f"/proc/{pid}/fd/{fd}") for fd in os.listdir(f"/proc/{pid}/fd")}
+        held = set()
+        for fd in os.listdir(f"/proc/{pid}/fd"):
+            with suppress(FileNotFoundError):  # A connection that ended meanwhile.
+                held.add(os.readlink(f"/proc/{pid}/fd/{fd}"))
         inodes = {name[8:-1] for name in held if name.startswith("socket:[")}
         for table in ("tcp", "tcp6", "udp", "udp6"):
             for line in Path(f"/proc/{pid}/net/{table}").read_text().splitlines()[1:]:

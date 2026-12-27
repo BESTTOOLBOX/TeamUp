@@ -1840,13 +1840,21 @@ def _read_only(path: Path) -> Iterator[sqlite3.Connection]:
 
 
 def _unused_database(connection: sqlite3.Connection) -> bool:
-    """Whether no account, room or member was ever recorded, apart from TeamUp's own member."""
+    """Whether no account, room or member was ever recorded, apart from TeamUp's own member.
+
+    Tables without TeamUp's are another program's. A ``local_owner`` table without its
+    owner is a damaged personal database. Neither is unused.
+    """
+    if not _has_table(connection, "members"):
+        return connection.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None
+    if _has_table(connection, "local_owner"):
+        return False
     for table in ("accounts", "revoked_accounts", "rooms"):
         if _has_table(connection, table) and connection.execute(
             f"SELECT 1 FROM {table} LIMIT 1"
         ).fetchone():
             return False
-    return not _has_table(connection, "members") or connection.execute(
+    return connection.execute(
         "SELECT 1 FROM members WHERE member_id != ? LIMIT 1", (TEAMUP_MEMBER_ID,)
     ).fetchone() is None
 
