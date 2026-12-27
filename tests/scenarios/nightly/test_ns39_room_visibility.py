@@ -10,7 +10,7 @@
   retirements, enrollments, trust changes, revivals and Server restarts, checked against a
   model after every step: a member sees the room exactly when its account is listed, and
   an agent's grant gives a revoked account no trust back in a closed child and lifts no
-  fence.
+  fence. One fixed history opens the room and hides it again.
 - NS-41: a database written by the release before hidden rooms is served by this
   Server: its old members get the answers that release gave, a real Client signs in
   to an old account and reads old history, and a hidden room made afterwards is hidden.
@@ -72,11 +72,11 @@ from tests.server.src.teamup_server.visibility_sweep import (
 )
 from tests.server.src.teamup_server.visibility_world import (
     ACCOUNT_SESSION_ROUTES,
+    FIXED_HISTORIES,
     GHOST,
     MEMBERSHIP,
     OPERATOR_PREFIXES,
     PASSWORD,
-    REVIVAL_HISTORIES,
     TIME,
     Account,
     HiddenRoomModel,
@@ -536,7 +536,7 @@ class _ServedWorld(World):
             "Histories with restarts: a member sees a hidden room exactly when its account is listed"
             f" ({history})",
         ))
-        for number, history in enumerate([102, 121, 137, *REVIVAL_HISTORIES], start=1)
+        for number, history in enumerate([102, 121, 137, *FIXED_HISTORIES], start=1)
     ],
 )
 def test_hidden_room_invariant_holds_through_random_histories(ws, history):
@@ -554,7 +554,7 @@ def test_hidden_room_invariant_holds_through_random_histories(ws, history):
                 try:
                     if isinstance(history, int):
                         return run_history(HiddenRoomModel(world), history, 60)
-                    return run_script(HiddenRoomModel(world), REVIVAL_HISTORIES[history])
+                    return run_script(HiddenRoomModel(world), FIXED_HISTORIES[history])
                 finally:
                     world.http.close()
                     world.core.close()

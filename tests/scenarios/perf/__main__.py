@@ -65,6 +65,7 @@ def benchmark_registry(profile):
     from tests.scenarios.perf.desktop_offline import DESKTOP_OFFLINE_BENCHMARKS
     from tests.scenarios.perf.focused_rooms import FOCUSED_BENCHMARKS
     from tests.scenarios.perf.focused_session_churn import CHURN_BENCHMARKS
+    from tests.scenarios.perf.hidden_room_histories import HISTORY_BENCHMARKS
     from tests.scenarios.perf.leadership_churn import LEADERSHIP_BENCHMARKS
     from tests.scenarios.perf.pressure import PRESSURE_BENCHMARKS
     from tests.scenarios.perf.private_room_pressure import PRIVATE_PRESSURE_BENCHMARKS
@@ -97,6 +98,7 @@ def benchmark_registry(profile):
             | DESKTOP_OFFLINE_BENCHMARKS
             | WARM_ROOM_RECOVERY
             | PRIVATE_PRESSURE_BENCHMARKS
+            | HISTORY_BENCHMARKS
         )
         weekly["NP-27"] = (
             "Concurrent ping delivery across member handoffs",
@@ -135,6 +137,7 @@ def child_env(home):
         "TEAMUP_SCENARIO_TMPDIR",
         "TEAMUP_PRIVATE_PRESSURE_SEED",
         "TEAMUP_CONNECTION_CHURN_SEED",
+        "TEAMUP_HIDDEN_HISTORY_SEED",
         "TEAMUP_CHROMIUM",
         "TEAMUP_REQUIRE_BROWSER",
         "PLAYWRIGHT_BROWSERS_PATH",

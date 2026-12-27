@@ -790,6 +790,45 @@ def test_a_later_hiding_decides_instead_of_an_earlier_entry(world):
     assert checks["private_rooms_to_check"] == [found(room, "alice", needs_leader=True, from_backup=True)]
 
 
+@pytest.mark.parametrize("backup_at, ends, from_backup", [
+    ("open", "hidden", False),
+    ("open", "private", True),
+    ("hidden", "hidden", True),
+    ("hidden", "private", True),
+])
+def test_a_room_that_was_opened_again_never_passes_for_recorded_trust(world, backup_at, ends, from_backup):
+    """Made private, hidden, opened, then hidden or made private once more, trusting bobby too.
+
+    The last entry decides who is trusted only if the replay applied it. An entry that makes a
+    room private does not in a room that the restore has hidden. With ``hidden`` twice
+    the restore trusts whom both the backup and the second hiding trust, and a person looks.
+    """
+    alice, room = world.session["alice"], world.public_room()
+
+    def step(change, *rest):
+        change(alice, room, world.core.room_trusted_pool(world.lead, room)["policy_revision"], *rest)
+
+    early = world.backup()
+    world.set_visibility(room, "private")
+    step(world.core.enable_room_visible_to)
+    late = world.backup()
+    step(world.core.disable_room_visible_to)
+    if ends == "private":
+        world.set_visibility(room, "public")
+    trust(world, room, add=["bobby"])
+    if ends == "private":
+        world.set_visibility(room, "private")
+    else:
+        step(world.core.enable_room_visible_to)
+    assert world.entries()[-1]["kind"] == {"private": "room_made_private", "hidden": "visible_to_enabled"}[ends]
+    world.core.retire_member(alice, world.lead_id)
+
+    _, checks = world.reconcile(early if backup_at == "open" else late)
+    assert checks["private_rooms_to_check"] == [
+        found(room, "alice", needs_leader=True, from_backup=from_backup)
+    ]
+
+
 def test_a_closed_public_child_comes_back_private_with_its_own_lease(world):
     """No entry says that it was closed. It opens private, and its content goes with its lease."""
     room = world.public_room()
