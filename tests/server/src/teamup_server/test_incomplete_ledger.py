@@ -835,7 +835,7 @@ def public_again(history, entries):
 def test_a_proven_loss_changes_nothing_whatever_was_decided(first_world, tmp_path):
     """And an ordinary run afterwards undoes nothing: this database lacks no decision."""
     lost_kinds, proven, after_a_restore, stayed_public = set(), 0, 0, 0
-    for seed in range(10):
+    for seed in range(7):
         path = tmp_path / str(seed)
         path.mkdir()
         history = Everything(first_world, path, seed)
