@@ -699,6 +699,21 @@ def test_a_replaced_revoke_and_fence_still_count_in_a_closed_child(live: Deploym
         )
 
 
+def test_a_child_that_closed_while_the_room_was_open_is_not_hidden(live: Deployment) -> None:
+    """The second hiding is applied where it stands, not where the first one stands."""
+    root = live.room("private")
+    child = live.child(root, "private")
+    backup = live.backup()
+    live.convert(root)
+    _open(live, root)
+    live.svc.archive_room(live.lead["token"], child)
+    live.convert(root)
+
+    _, database, summary = live.restore(backup)
+    assert flags(database, root, child) == flags(live.db, root, child) == [HIDDEN, OPEN]
+    assert summary["hidden_rooms_to_check"] == [root]
+
+
 # --- Trust ----------------------------------------------------------------------------
 
 
@@ -718,8 +733,13 @@ def _hand_over(live: Deployment, room_id: str, by: str, to: str, member: dict[st
     live.tokens[to] = member["token"]
 
 
-@pytest.mark.parametrize("came_back", [False, True], ids=["revoked", "revoked-and-back"])
-def test_a_revoked_account_does_not_own_the_room_again(live: Deployment, came_back: bool) -> None:
+@pytest.mark.parametrize(
+    ("came_back", "stayed"), [(False, False), (True, True), (True, False)],
+    ids=["revoked", "revoked-and-back", "back-for-a-failed-attempt"],
+)
+def test_a_revoked_account_does_not_own_the_room_again(
+    live: Deployment, monkeypatch: pytest.MonkeyPatch, came_back: bool, stayed: bool
+) -> None:
     """The backup and the second hiding have no trusted account in common (review, B3)."""
     live.tokens = {"alice": live.lead["token"]}
     bob, carol = live.enroll("bobby", "Bob"), live.enroll("carol", "Carol")
@@ -738,15 +758,22 @@ def test_a_revoked_account_does_not_own_the_room_again(live: Deployment, came_ba
     _open(live, root, "carol")
     if came_back:
         _enter(live, root, bob, carol)
+    if came_back and not stayed:
+        # This entry lists bobby and counts too, because the next one does not replace it.
+        live.sessions["alice"], alice = live.sessions["carol"], live.sessions["alice"]
+        _fail_after_the_entry(live, root, monkeypatch)
+        live.sessions["alice"] = alice
+        assert live.owners["bobby"] in live.entries()[-1]["payload"]["owner_ids"]
+        live.svc.leave_room(bob["token"], root)
     live.svc.enable_room_visible_to(live.sessions["carol"], root, live.revision(root))
 
     svc, database, summary = live.restore(backup)
 
-    kept = {"bobby"} if came_back else set()
+    kept = {"bobby"} if stayed else set()
     assert names(database, "room_trusted_pool", root) == kept
     assert names(database, "room_visible_to", root) == {"alice"} | kept
     assert summary["trust_to_check"] == [{"room_id": root, "accounts": sorted(kept)}]
-    if not came_back:
+    if not stayed:
         absent(svc, bob, root)
 
 

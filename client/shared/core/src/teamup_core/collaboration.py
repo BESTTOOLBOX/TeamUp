@@ -12725,8 +12725,8 @@ class Collaboration:
                 # (room-visibility.md#backup-restore).
                 if ledger_path is not None:
                     raise ReconciliationLedgerError(
-                        "Reconciliation blocked: this database holds a hidden room (visible_to), but "
-                        "the reconciliation ledger is empty. If this deployment has another ledger "
+                        "Reconciliation blocked: this database holds a hidden room, or one that was "
+                        "hidden before (visible_to), but the reconciliation ledger is empty. If this deployment has another ledger "
                         "file, run reconcile-restore again with it. If hidden rooms were only tried "
                         "with a development version that wrote no entry for them, no ledger can "
                         "complete this backup: see 'Hidden rooms need the ledger' in the Server "

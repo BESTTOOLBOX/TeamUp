@@ -27,7 +27,7 @@ HISTORIES = {"quick": 4, "weekly": 60}
 WORKERS = 4
 REQUIRED = (
     "enter", "leave", "remove", "trust", "revoke", "hand_over", "child", "close_child", "hide",
-    "fail_to_hide", "open",
+    "fail_to_hide", "open", "remove_from_the_open_room",
 )
 
 

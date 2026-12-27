@@ -380,6 +380,22 @@ def test_a_closed_child_of_another_hidden_room_stays_hidden(world: World) -> Non
     assert _hidden(world, separate)[0][0] == 1
 
 
+@pytest.mark.parametrize("parent", ["visible_to_enabled = 0", "purged_at = '2026-12-02T00:00:00Z'"], ids=["open", "purged"])
+def test_a_closed_child_is_opened_with_its_successor_when_no_hidden_parent_is_left(
+    world: World, parent: str
+) -> None:
+    """The purge can reach the parent first. An open parent beside a hidden child is only a safeguard."""
+    lost = _lost_child_family(world)
+    separate = _revive(world, lost, lost.bob_two)["successor_room_id"]
+    with closing(sqlite3.connect(world.db_path)) as connection, connection:
+        connection.execute(
+            f"UPDATE rooms SET archived_at = '2026-12-01T00:00:00Z', {parent} WHERE room_id = ?", (lost.root,)
+        )
+    assert _hidden(world, lost.child)[0][0] == 1
+    assert _open(world, lost.bob.account, separate).status_code == 200
+    assert _hidden(world, separate, lost.child) == [OPEN, OPEN]
+
+
 @pytest.mark.parametrize("begun", [False, True], ids=["expired", "half-purged"])
 def test_an_expired_child_is_opened_so_that_its_closing_notices_survive(
     world: World, monkeypatch: pytest.MonkeyPatch, begun: bool
