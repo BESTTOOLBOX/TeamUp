@@ -1384,7 +1384,7 @@ moves keyboard focus:
   answer, a Client that then stops answering shows no destination.
 
 The kept value lives only in the page's memory and is dropped when the page
-reloads or the app relaunches for another profile.
+reloads or the window shows another profile.
 
 ### Compatibility
 

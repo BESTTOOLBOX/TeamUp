@@ -16,8 +16,9 @@ Every profile already has its own Client process, socket, sign-in and bindings, 
 when the app quits. So nothing about a Client changes. **Only the window moves, and only between whole pages:**
 
 - The desktop host keeps one **view** for each profile it opened in this run. A view owns everything the host knows about
-  that profile: the Client endpoint and its launch attempts, the desktop login (Keychain item, grant, retry), the
-  connection state and pending connection action, and the Admin window with its own browser partition.
+  that profile: the Client endpoint and its launch attempts, the reason of a failed launch, an update stop that was not
+  confirmed, the desktop login (Keychain item, grant, retry), the connection state and pending connection action, and the
+  Admin window with its own browser partition.
 - A view has its own **page origin**, derived from the path of the profile file. The original profile keeps
   `teamup://console`. Another profile has `teamup://console-<16 hex digits of the SHA-256 of its path>`. Renaming a
   connection keeps its path, so it keeps its view.
@@ -30,7 +31,8 @@ when the app quits. So nothing about a Client changes. **Only the window moves, 
 | --- | --- | --- |
 | Saved connections and which one is selected | The settings bridge (`client/shared/desktop/settings.cjs`), in its catalog | Its serial queue |
 | Which view is shown, the origins, routing by origin | `client/shared/desktop/views.cjs` | `show`, called by the settings bridge when it commits |
-| Endpoint, login, connection action, Admin window | The view of that profile, made by the platform's `main.cjs` | That view |
+| Endpoint, startup reason, update stop, login, connection action, Admin window | The view of that profile, made by the platform's `main.cjs` | That view |
+| Menu items, startup text, password sheet, the window itself | The host | The shown view only |
 | Sign-in, bindings, agent IPC, offline cache | The profile's own Client | Unchanged |
 
 ## Selecting a connection
@@ -40,13 +42,15 @@ when the app quits. So nothing about a Client changes. **Only the window moves, 
 1. **Check.** The record must exist and be a native connection. Nothing is written.
 2. **Open.** The host runs the profile's launcher, which attaches to its running Client or starts one. The window still
    shows the previous Workspace, which works as before. This step is outside the settings queue.
-3. **Commit.** In the queue again: if this is still the latest selection, the catalog is written, the view is shown, and
-   the answer is `{"state":"switching"}`. The page that asked is replaced.
+3. **Commit.** In the queue again, one uninterrupted check decides: is this still the latest selection, is the page that
+   asked still there, and can the window move now? From that check until the new view is shown the window is **moving**.
+   The catalog is written, the view is shown, and the answer is `{"state":"switching"}`. The page that asked is replaced.
 
 The selected profile's own sign-in and connection states (sign-in form, **Connecting**, SSH errors, the
 [failure classes](client-console.md#fixed-codes)) appear after the commit, on that profile's page, as after a start of
 the app. An unreachable Server or a required sign-in is therefore not a failed selection. A profile without a usable
-local Client is.
+local Client is. One kind of profile needs its Server for that: a Client with an enrollment key instead of an account
+reports no Console before it has connected. While its Server cannot be reached, selecting it fails.
 
 | Outcome | Answer | Window and catalog |
 | --- | --- | --- |
@@ -55,45 +59,54 @@ local Client is.
 | The Client could not be started or reached | `{"error":"client_startup_failed"}`, or `socket_path_too_long`, `home_unknown`, `runtime_missing` ([#858](client-console.md#why-the-client-could-not-start-858)) | Unchanged |
 | The file of a named connection is gone | `{"error":"profile_missing"}` | Unchanged |
 | A later choice took its place, or it was withdrawn | `{"error":"superseded"}` | Set by the later choice |
-| An update is being prepared, or a password change is under way | `{"error":"switching"}` | Unchanged |
+| An update is being prepared, a password sheet is open, or the window is already moving | `{"error":"switching"}` | Unchanged |
+| The catalog cannot be written | HTTP 503 `unavailable` | Unchanged |
 
 - **The latest choice wins.** A second `select` does not wait for the first and is not refused. The Client that an
   earlier choice started keeps running, like any Client the app started. A profile that is still being opened is not
   launched twice.
 - **Withdrawing.** `{"op":"cancel"}` answers `{"state":"cancelled"}`. Every settings operation other than `list` and
-  `alternatives` also withdraws a pending selection, and so does reloading or closing the page that asked. So a window
-  never moves because of a choice that is no longer on screen.
-- **`save`** writes the record first. If the new connection then cannot be opened, it stays in the list, unselected, and
-  the answer has `"saved": true` beside the error. Saving the shown connection without a changed field keeps its view and
-  shows it again.
+  `alternatives` also withdraws a pending selection. Both take effect when the request arrives, not when the queue
+  reaches it. The host withdraws it too when the window closes or its page is loaded again, which it learns from the
+  window's own events. So a window never moves because of a choice that is no longer on screen. While the window is
+  moving, `cancel` answers `{"error":"switching"}`: it is too late.
+- **`save`** of the shown connection without a changed field stores the name and answers `{"state":"current"}`; its page
+  stays. Any other save writes the record first and then opens it. If it cannot be opened, the record stays in the list,
+  and the answer has `"saved": true` and its `id` beside the error, so that trying again selects that record instead of
+  saving a second one.
+- Every write of the catalog leaves `active` naming a record that exists. When a saved record takes the place of the
+  selected one, the same write moves `active` to it.
 - **No previous Workspace.** Removing the shown connection, or saving it again after its file was gone, leaves nothing
   to stay on. The host then shows the new view at once and its page reports a failed launch
   ([startup recovery](client-console.md#client-startup-recovery)).
 - The original connection may be absent. Selecting it shows the first-run screen.
-- The sign-in of a view starts when it is shown, not while it is being opened, so a choice that never took effect reads
-  no Keychain item and sends no password.
 - A restart opens the catalog's selection: the last one that was committed.
 
 ## Fences
 
 1. **By origin.** The host routes each request to the view of the page that sent it. The page's origin decides, never
-   "the view shown now". The browser refuses a page access to another origin, and every route that is not a page asset
-   also requires that the initiator's origin equals the origin it asks.
+   "the view shown now". Electron does not keep two `teamup:` origins apart by itself, so two checks do: the page's
+   content security policy allows connections to its own origin only, and the host refuses every route that is not a page
+   asset unless the initiator's origin equals the origin that is asked.
 2. **Only the shown view is served.** A request from any other origin, assets included, is refused with HTTP 409
-   `profile_not_shown` before a Client is asked, so nothing is sent. The history of the window is cleared after a switch.
+   `profile_not_shown` before a Client is asked, so nothing is sent. If the window itself asks for a page that is not
+   shown, for example because **Reload** was chosen during a switch, the host loads the shown view. An interrupted page
+   load is not an error. The history of the window is cleared after a switch.
 3. **Pending requests finish where they started.** A read or write that a Client already has goes on in that Client. Its
    answer belongs to a page that no longer exists. As at any other reload, a write whose answer was lost may have taken
    effect; its Workspace shows that on return.
 4. **Settings.** An operation that waited in the queue while the view changed is refused with `switching`. So
    **Forget Saved Credentials** chosen for one profile cannot act on another.
-5. **Login.** A view's login only knows its own Keychain item and endpoint. Leaving a view ends its pending automatic
-   sign-in. A revoked or forgotten sign-in blocks automatic sign-in for its own profile only.
-6. **Admin.** Leaving a view closes its Admin window and hides the menu item. Each view's Admin window has its own
-   in-memory partition. An Admin session that arrives late, or an **Open Admin** that was under way, opens nothing.
-7. **Change Password.** An open sheet of the previous view is closed at the commit. While a change is being sent the
-   commit is refused. A result that arrives later reloads only its own view.
-8. **Connection menu.** It shows and changes the shown view. A pending **Disconnect** finishes in its own Client and does
-   not change the menu of another view.
+5. **A view that is not shown is silent.** It changes no menu, startup text or window, opens no dialog, sheet or Admin
+   window, and starts no Client on its own.
+6. **Login.** A view's login only knows its own Keychain item and endpoint. Automatic sign-in is possible only while the
+   view is shown, whatever asks for it: a late Workspace answer or a finished **Disconnect** cannot start it. Showing a
+   view allows it, leaving ends a pending one. A choice that never took effect therefore reads no Keychain item and sends
+   no password. A revoked or forgotten sign-in blocks automatic sign-in for its own profile only.
+7. **Admin.** Leaving a view closes its Admin window. Each view's Admin window has its own in-memory partition. An Admin
+   session that arrives late, or an **Open Admin** that was under way, opens nothing.
+8. **Change Password.** The window does not move while the sheet is open, and the sheet does not open while it moves.
+9. **Connection menu.** It shows and changes the shown view. A pending **Disconnect** finishes in its own Client.
 
 **Coming back.** Showing a profile again runs its launcher again, which attaches to the same running Client: the same
 process, sign-in, bindings and agent sessions. If that Client ended meanwhile, the launcher starts it, as at a start of
@@ -109,8 +122,9 @@ keeps receiving events and waking its sessions. **Prepare for Update** still sto
 - On success the window shows the other Workspace, its sign-in form or its connection problem.
 - On failure Settings names the connection and the reason, and the previous Workspace is still there behind it. A
   connection that was saved but not opened is in the list.
-- The [saved SSH connection offer](client-console.md#the-saved-ssh-connection-offer) works the same way and reports a
-  failure in its own line.
+- The [saved SSH connection offer](client-console.md#the-saved-ssh-connection-offer) works the same way, has a **Cancel**
+  button while it opens, and reports a failure in its own line. When the notice disappears, its pending choice is
+  withdrawn.
 
 ## Compatibility
 
