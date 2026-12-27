@@ -13450,6 +13450,18 @@ class Collaboration:
             )
         entries: list[LedgerEntry] = []
         check, lost = HeadCheck(), None
+
+        def require_unchanged(connection: sqlite3.Connection) -> None:
+            if (
+                self._recorded_ledger(connection, ledger) != recorded
+                or self._applied_decisions(connection) != applied
+                or lost is not None and lost.found != check.head
+            ):
+                raise ReconciliationLedgerError(
+                    "Reconciliation blocked: a decision was recorded while this command ran. Stop the "
+                    "Server and run the command again. No decision was applied."
+                )
+
         if ledger_path is not None:
             ledger = Path(ledger_path)
             with self._transaction() as connection:
@@ -13462,6 +13474,20 @@ class Collaboration:
             # One read for the check, for the replay and for the head that is recorded.
             check = HeadCheck(recorded.required)
             entries = load_and_verify_ledger(ledger, expected_deployment_id=self._deployment_id, check=check)
+            if lost is not None and lost.proven:
+                # Nothing is replayed and nothing ends. No attestation is written either: a backup
+                # that was never reconciled still needs an ordinary run for the entries it lacks.
+                with self._transaction(write=True) as connection:
+                    require_unchanged(connection)
+                    self._forget_lost_decisions(connection, entries, lost)
+                    self._record_loss(connection, lost, _rfc3339(self._now_datetime()))
+                    self._set_heads(connection, recorded.own[:recorded.own.index(check.head) + 1])
+                return {
+                    "incomplete_ledger": {"accepted": lost.described, "applied_here": True},
+                    "rooms_to_check": [],
+                    "deployment_id": self._deployment_id,
+                    "ledger_entries_applied": 0,
+                }
         purged_rooms = 0
         revoked_invitations = 0
         applied_visibility_revocations = 0
@@ -13488,15 +13514,7 @@ class Collaboration:
             if ledger_path is not None:
                 # A ledger that lacks a decision this snapshot applied is not this
                 # deployment's full ledger; nothing is changed.
-                if (
-                    self._recorded_ledger(connection, ledger) != recorded
-                    or self._applied_decisions(connection) != applied
-                    or lost is not None and lost.found != check.head
-                ):
-                    raise ReconciliationLedgerError(
-                        "Reconciliation blocked: a decision was recorded while this command ran. Stop the "
-                        "Server and run the command again. No decision was applied."
-                    )
+                require_unchanged(connection)
                 if lost is None:
                     self._require_whole_ledger(ledger, applied, entries, check)
             if not entries and self._holds_hidden_room(connection) and lost is None and not (
@@ -13521,8 +13539,6 @@ class Collaboration:
                     "recorded only in the reconciliation ledger. Run reconcile-restore again "
                     "with --ledger and the path of this deployment's ledger file."
                 )
-            # What the database proves to have applied itself is not applied again (#816).
-            replayed = entries if lost is None or not lost.proven else entries[:recorded.own[0].entries]
             # A backup cannot prove a share has not already been spent or revoked.
             connection.execute("UPDATE room_shares SET revoked = 1 WHERE claimed_by IS NULL")
             notified_reconcile: set[str] = set()
@@ -13546,7 +13562,7 @@ class Collaboration:
                     removals.setdefault((entry.kind, str(entry.payload.get("room_id", ""))), set()).add(
                         str(entry.payload["owner_id"])
                     )
-            for entry in replayed:
+            for entry in entries:
                 payload = entry.payload
                 if entry.kind == "private_room_closed":
                     rid = payload["room_id"]
@@ -13791,8 +13807,7 @@ class Collaboration:
             ]
             if lost is not None:
                 self._forget_lost_decisions(connection, entries, lost)
-                if not lost.proven:
-                    self._end_all_access(connection, now_us, now_text, notified_reconcile)
+                self._end_all_access(connection, now_us, now_text, notified_reconcile)
             self._restart_open_room_deadlines(connection, now_us)
             lost_rooms = self._close_untrusted_rooms(connection, now_dt, notified_reconcile)
             # Also told as it is now: a later entry can have ended an account, a member or a room.
@@ -13822,7 +13837,7 @@ class Collaboration:
                     private_rooms_to_check.append(found)
             rooms_to_check = (
                 self._open_rooms_to_check(connection, lost_rooms, trust_recorded)
-                if lost is not None and not lost.proven else []
+                if lost is not None else []
             )
             rotate_generation(connection, self._new_id)
             connection.execute("DELETE FROM room_command_receipts")
@@ -13836,15 +13851,12 @@ class Collaboration:
                     """,
                     (reconciled_seq, ledger_digest, now_text),
                 )
-                heads: tuple[LedgerHead, ...] = (check.head,)
                 if lost is not None:
                     self._record_loss(connection, lost, now_text)
-                    if lost.proven:
-                        heads = recorded.own[:recorded.own.index(check.head) + 1]
-                self._set_heads(connection, heads)
+                self._set_heads(connection, [check.head])
         return {
             **({"incomplete_ledger": {
-                "accepted": lost.described, "applied_here": lost.proven,
+                "accepted": lost.described, "applied_here": False,
             }, "rooms_to_check": rooms_to_check} if lost is not None else {}),
             "deployment_id": self._deployment_id,
             "ledger_entries_applied": len(entries),

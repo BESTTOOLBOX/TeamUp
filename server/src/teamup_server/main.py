@@ -337,9 +337,11 @@ def _require_windows_database(
 
 
 _APPLIED_HERE = (
-    "This database has applied all the lost entries itself, so nothing was undone and no access was ended. The "
-    "lost entries can no longer be replayed: a restore from a backup older than the lost decisions will be "
-    "refused. Take a new backup now."
+    "As far as the database and the witness show, this database has applied all the lost entries itself. So "
+    "nothing was replayed, nothing was undone and no access was ended. The lost entries can no longer be "
+    "replayed: a restore from a backup older than the lost decisions will be refused. Take a new backup now. "
+    "If this database came from a backup and reconcile-restore never ran on it, run reconcile-restore now "
+    "without the option."
 )
 _ALL_ENDED = (
     "All access was ended. BEFORE you reset any password, look at rooms_to_check. A public room among them may "

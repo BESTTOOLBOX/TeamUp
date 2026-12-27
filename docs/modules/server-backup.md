@@ -536,7 +536,7 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 - **A missing witness** proves nothing and refuses nothing. The next start or decision writes a new one.
 - **A witness that is damaged, unreadable or of another deployment** does not stop anything either. A warning says that the ledger was checked only against the database. The Server keeps the file as `<ledger>.head.unreadable-<number>` and writes a new one. If the Server cannot write the witness, for example on a full disk, it logs a warning once and goes on.
 
-**Not noticed:** a loss from before the first start with this release; entries newer than the backup, if the witness is lost too or could not be written; a ledger and a witness that were replaced together by older ones; anything done by somebody with the rights of the Server's account.
+**Not noticed:** a loss from before the first start with this release; entries newer than the backup, if the witness is lost too or is behind, because it could not be written or an earlier release wrote the last entries; a ledger and a witness that were replaced together by older ones; anything done by somebody with the rights of the Server's account.
 
 #### A ledger that is lost for good (#816)
 
@@ -557,7 +557,11 @@ The option exists only in this command and counts for this run only. A complete 
 
 **What happens depends on the database:**
 
-- **The database has applied every lost entry itself.** This is the usual case if only the ledger was damaged and the live database is healthy. Nothing is undone and nobody loses access. The command says so. Take a new backup at once: a restore from a backup that is older than the lost decisions is refused from now on.
+- **The database has applied every lost entry itself.** This is the usual case if only the ledger was damaged and the live database is healthy. The command replays nothing and ends nothing: accounts, access, rooms and deadlines stay exactly as they are. It only accepts the loss, and says so. Two things remain for you:
+  - Take a new backup at once: a restore from a backup that is older than the lost decisions is refused from now on.
+  - If this database came from a backup and `reconcile-restore` never ran on it, run `reconcile-restore` now without the option. It applies the decisions that the ledger still holds and the database lacks.
+
+  The command recognizes this case by the database and the witness. If the [witness is behind](#a-ledger-that-lost-entries-816), entries that only another database knew can be lost without a word about them.
 - **In every other case nobody knows what was decided in the lost entries.** So the command ends all access that a lost entry could have ended. It says this before it changes anything:
 
   | Ended | How it comes back |

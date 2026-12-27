@@ -17,7 +17,7 @@ import pytest
 from argon2 import PasswordHasher
 from teamup_core import collaboration
 from teamup_core.reconciliation_ledger import _ENDED_ACCESS, VALID_DECISION_KINDS
-from teamup_server.collaboration import Collaboration
+from teamup_server.collaboration import Collaboration, CollaborationError
 from teamup_server.reconciliation_ledger import (
     ReconciliationLedger,
     ReconciliationLedgerError,
@@ -459,6 +459,320 @@ def test_a_healthy_live_database_loses_nothing(world):
     world.open()
     with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):  # it does not know of the acceptance
         world.reconcile(old_backup)
+
+
+BOOKKEEPING = {
+    "reconciliation_ledger_heads", "reconciliation_ledger_losses", "access_decisions", "room_visible_to_decisions",
+}
+
+
+def everything(core):
+    """Every row of every table, except what the database notes about its ledger."""
+    with closing(sqlite3.connect(core._db_path)) as connection:
+        return {
+            table: sorted(
+                (row for row in connection.execute(f'SELECT * FROM "{table}"')
+                 if table != "sqlite_sequence" or row[0] not in BOOKKEEPING), key=repr,
+            )
+            for (table,) in connection.execute("SELECT name FROM sqlite_schema WHERE type = 'table'").fetchall()
+            if table not in BOOKKEEPING
+        }
+
+
+def accept_unchanged(world, database):
+    """The loss is accepted, and nothing but the bookkeeping changes. False if it is not proven."""
+    said = []
+    core = Collaboration(database, {}, clock=lambda: world.now)
+    before = everything(core)
+    result = core.reconcile_restored_database(
+        ledger_path=world.ledger, require_ledger=True, accept_incomplete_ledger=said.append
+    )
+    core.close()
+    if not result["incomplete_ledger"]["applied_here"]:
+        return False
+    after = everything(core)
+    assert [table for table in after if after[table] != before[table]] == said == result["rooms_to_check"] == []
+    return True
+
+
+def serve(world, backup):
+    world.core.close()
+    world.db, world.core = backup, None
+    world.core = world.open()
+
+
+def restore_and_serve(world):
+    backup = world.backup()
+    core, _ = world.reconcile(backup)
+    core.close()
+    serve(world, backup)
+
+
+def binding_of(world):
+    ((epoch,),) = rows(
+        world.core, "SELECT binding_epoch FROM member_bindings WHERE member_id = ?", world.agent_id
+    )
+    return epoch
+
+
+def end(world, what, room):
+    """One recorded decision about ``what``."""
+    if what == "password":
+        world.core.reset_account_password("bobby", f"the password {len(lines(world))}")
+    elif what == "binding":
+        world.core.owner_release_member_binding(world.session["bobby"], world.agent_id, binding_of(world))
+    elif what == "room":
+        world.set_visibility(room, "private")
+    else:
+        GRANTS[what][1](world.core, room)
+
+
+def give_again(world, what, room):
+    if what == "binding":
+        world.bind(world.core, world.session["bobby"])
+    elif what == "room":
+        world.set_visibility(room, "public")
+    elif what in GRANTS:
+        GRANTS[what][0](world.core, room)
+
+
+@pytest.mark.parametrize("what", ["password", "binding", "room", *GRANTS])
+def test_an_older_entry_undoes_nothing_when_the_latest_about_it_is_lost(world, what):
+    """The database notes only the latest decision about a subject, and that one is lost."""
+    room = world.public_room()
+    post(world, world.lead, room)
+    if what in GRANTS:
+        give_again(world, what, room)
+    end(world, what, room)
+    restore_and_serve(world)
+    assert heads(world.db) == [1]
+    give_again(world, what, room)
+    end(world, what, room)
+    give_again(world, what, room)
+    assert len(lines(world)) == 2
+    before = access(world.db)
+    lose(world)
+
+    assert accept_unchanged(world, world.db)
+    # The run that the message asks for if the database came from a backup.
+    core, checks = world.reconcile(world.db)
+    assert access(world.db) == before
+    assert checks["accounts_to_check"] == checks["member_access_to_check"] == checks["private_rooms_to_check"] == []
+    if what == "password":
+        assert core.login("bobby", "the password 1")
+    maintain(core)
+    assert kept(core, room) and closed(core, room) is None
+    world.core = world.open()
+    world.core.disable_account("bobby")
+    assert heads(world.db)[-1] == 2
+
+
+def test_an_ordinary_run_afterwards_applies_what_the_database_lacks(world):
+    """A backup that was served without reconcile-restore, and a decision that failed after its entry."""
+    backup = world.backup()
+    world.core.disable_account("bobby")
+    serve(world, backup)
+    append = Collaboration._append_decision
+
+    def failing(self, *decision):
+        append(self, *decision)
+        raise RuntimeError
+
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(RuntimeError):
+        patch.setattr(Collaboration, "_append_decision", failing)
+        world.core.owner_release_member_binding(world.session["alice"], world.lead_id, 1)
+    world.core = world.open()
+    assert heads(world.db) == [2]
+    world.core.reset_account_password("alice", NEWER)
+    lose(world)
+
+    assert accept_unchanged(world, world.db)
+    core = Collaboration(world.db, {}, clock=lambda: world.now)
+    assert core.get_member(world.lead) and core.get_member(world.agent)  # neither entry was carried out
+    assert core.login("bobby", OLD)
+    core, checks = world.reconcile(world.db)
+    refused(core.login, "bobby", OLD)
+    refused(core.get_member, world.lead)
+    assert checks["member_access_to_check"] == [{"member_id": world.lead_id, "access": "binding"}]
+    assert core.login("alice", NEWER)  # newer than everything that is left
+
+
+class Everything(History):
+    """A history with every recorded kind of decision, and with reconciled restores in between."""
+
+    def __init__(self, path, seed):
+        super().__init__(path, seed, recording=True)
+        self.password = dict.fromkeys(self.agents, OLD)
+
+    def member(self, name):
+        token = self.one(self.agents[name])
+        return token, self.core.get_member(token, include_binding=True)
+
+    def change_password(self):
+        name = self.one(self.agents)
+        self.password[name] = f"password {self.random.random()}"
+        self.core.reset_account_password(name, self.password[name])
+        self.world.session[name] = World.sign_in(self.core, name, self.password[name])
+
+    def grant(self):
+        self.grants(0)
+
+    def revoke(self):
+        self.grants(1)
+
+    def grants(self, which):
+        change = GRANTS[self.one(GRANTS)][which]
+        name, room = self.one(self.agents), self.one(self.rooms)
+
+        class Named:  # the table is about bobby; here it is about anybody
+            def __getattr__(_, method):
+                return lambda username, *rest, **options: getattr(self.core, method)(name, *rest, **options)
+
+        change(Named(), room)
+
+    def rebind(self):
+        name = self.one(self.agents)
+        token, member = self.member(name)
+        self.core.owner_release_member_binding(
+            self.world.session[name], member["member_id"], member["binding_epoch"]
+        )
+        self.agents[name].remove(token)
+        if self.random.random() < 0.7:
+            self.bind(name, member["member_id"])
+
+    def bind(self, name, member_id):
+        token = token_urlsafe(32)
+        self.core.bind_member(
+            self.world.session[name], member_id, harness_instance_id="h", session_key=token, member_token=token,
+        )
+        self.agents[name].append(token)
+
+    def invite(self):
+        room, name = self.led(), self.one(self.agents)
+        leader = self.leading(room)[1]
+        invited = self.core.invite_to_room(leader, room, self.member(name)[1]["member_id"], str(uuid4()))
+        if self.random.random() < 0.7:
+            self.core.revoke_room_invitation(leader, room, invited["invitation_id"])
+
+    def hidden_room(self):
+        token = self.one(self.agents[self.one(self.agents)])
+        self.rooms.append(self.core.create_room(
+            token, f"Hidden {len(self.rooms)}", rules="R", protocol="P", visibility="private", visible_to=[],
+        )["room_id"])
+
+    def hidden(self):
+        return self.one([room for (room,) in rows(
+            self.core, "SELECT room_id FROM rooms JOIN room_leadership USING (room_id) WHERE visible_to_enabled = 1 "
+            "AND archived_at IS NULL AND leader_member_id IS NOT NULL ORDER BY name",
+        )] or self.rooms)
+
+    def list_change(self):
+        room, name = self.hidden(), self.one(self.agents)
+        session = self.world.session[self.leading(room)[0]]
+        self.core.grant_room_visibility_as_account(session, room, name)
+        if self.random.random() < 0.6:
+            self.core.revoke_room_visibility(session, room, name)
+
+    def fence(self):
+        """Somebody is let into a hidden room and removed again."""
+        room, name = self.hidden(), self.one(self.agents)
+        leader, leading = self.leading(room)
+        try:
+            self.core.grant_room_visibility_as_account(self.world.session[leader], room, name)
+        except CollaborationError:
+            pass  # on the list already
+        token, member = self.member(name)
+        self.core.invite_to_room(leading, room, member["member_id"], str(uuid4()))
+        self.core.join_room(token, room)  # accepts the invitation
+        ((membership,),) = rows(
+            self.core, "SELECT membership_id FROM room_members WHERE room_id = ? AND member_id = ?",
+            room, member["member_id"],
+        )
+        self.core.remove_room_member(leading, room, member["member_id"], membership)
+
+    def restored(self, backup):
+        """The Server goes on with a reconciled backup, and its people find their way back."""
+        core, _ = self.world.reconcile(backup)
+        core.close()
+        serve(self.world, backup)
+        self.core = core = self.world.core
+        self.rooms = [room for (room,) in rows(core, "SELECT room_id FROM rooms ORDER BY name")]
+        there = {row["username"] for row in core.list_accounts() if not row["disabled"]}
+        for name in sorted(self.agents.keys() | there):
+            if name not in there:
+                del self.agents[name]
+                continue
+            self.password[name] = f"password {self.random.random()}"
+            core.reset_account_password(name, self.password[name])
+            self.world.session[name] = World.sign_in(core, name, self.password[name])
+            self.agents[name] = []
+            for (member,) in rows(
+                core, "SELECT member_id FROM members WHERE owner_id = ? AND retired = 0 ORDER BY member_id",
+                self.world.owner[name],
+            ):
+                ((bound, epoch),) = rows(
+                    core, "SELECT bound, binding_epoch FROM member_bindings WHERE member_id = ?", member
+                )
+                if bound:
+                    core.owner_release_member_binding(self.world.session[name], member, epoch)
+                self.bind(name, member)
+            if not self.agents[name]:
+                self.agent(name)
+
+    def step(self):
+        (operation,) = self.random.choices(list(ALL_WEIGHTS), ALL_WEIGHTS.values())
+        try:
+            getattr(self, operation)()
+        except (CollaborationError, IndexError):
+            return
+        self.done[operation] = self.done.get(operation, 0) + 1
+
+
+ALL_WEIGHTS = WEIGHTS | {
+    "visibility": 14, "change_password": 6, "grant": 10, "revoke": 10, "rebind": 8, "invite": 4,
+    "hidden_room": 2, "list_change": 5, "fence": 4,
+}
+
+
+def decided(entry):
+    return entry["payload"].get("access", entry["kind"])
+
+
+def test_a_proven_loss_changes_nothing_whatever_was_decided(tmp_path):
+    """And an ordinary run afterwards undoes nothing: this database lacks no decision."""
+    lost_kinds, proven, after_a_restore = set(), 0, 0
+    for seed in range(10):
+        path = tmp_path / str(seed)
+        path.mkdir()
+        history = Everything(path, seed)
+        world, random = history.world, history.random
+        backup = world.backup()
+        for step in range(1, 91):
+            history.step()
+            if step % 30 == 10:
+                backup = world.backup()
+            if step % 30 == 20:
+                history.restored(backup)
+            if step % 6:
+                continue
+            whole, seen, entries = world.ledger.read_bytes(), witness(world).read_bytes(), world.entries()
+            first, last = heads(world.db)[0], heads(world.db)[-1]
+            for count in {1, last - first, random.randint(1, max(1, last - first))} - {0}:
+                if first > last - count:
+                    continue
+                copy = world.backup()
+                lose(world, count)
+                assert accept_unchanged(world, copy), (seed, step, count)
+                before = access(copy)
+                world.reconcile(copy)[0].close()
+                assert access(copy) == before, (seed, step, count)
+                proven += 1
+                after_a_restore += first > 0
+                lost_kinds |= {decided(entry) for entry in entries[-count:]}
+                world.ledger.write_bytes(whole)
+                witness(world).write_bytes(seen)
+    assert proven > 100 and after_a_restore > 50, (proven, after_a_restore)
+    assert lost_kinds == set(DECISIONS), set(DECISIONS) - lost_kinds
 
 
 def test_a_member_who_came_back_stays_when_a_later_entry_is_lost(world):
