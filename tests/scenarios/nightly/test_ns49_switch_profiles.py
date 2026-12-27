@@ -43,8 +43,15 @@ def say(agent, room_id, text):
     agent("send_message", room_id=room_id, text=text, client_message_id=str(uuid.uuid4()))
 
 
-@pytest.mark.scenario("NS-49", "The desktop window switches between two profiles while an agent works on each")
-@pytest.mark.parametrize("platform", ["macos", "wsl"])
+@pytest.mark.parametrize(
+    "platform",
+    [
+        pytest.param("macos", id="macos", marks=pytest.mark.scenario(
+            "NS-49A", "The macOS window switches between two profiles while an agent works on each")),
+        pytest.param("wsl", id="wsl", marks=pytest.mark.scenario(
+            "NS-49B", "The WSL app's window switches between two profiles while an agent works on each")),
+    ],
+)
 def test_the_window_moves_between_profiles_and_agents_stay(ws, workspace_venv, platform):
     home = Profile(ws, workspace_venv, "Home")
     work = Profile(ws, workspace_venv, "Work")

@@ -138,7 +138,7 @@ before. A bridge without a view host (native Windows) keeps `switching` followed
   Electron): rapid selection, failed selection, late answers, waiting settings operations, login, Admin, password and
   connection menu fences, coming back.
 - `console-settings.test.mjs`: the texts, replacing and withdrawing a choice.
-- Nightly NS-49 and weekly NP-30: the real host modules, launcher, two or more real Clients and Servers, and the real page
+- Nightly NS-49A (macOS) and NS-49B (WSL) and weekly NP-30: the real host modules, launcher, two or more real Clients and Servers, and the real page
   in Chromium, with an agent on each profile. See the [scenario catalog](../../tests/scenarios/README.md).
 - The macOS app by hand on temporary profiles. The Windows (WSL2) host runs in the stand-in tests; the switch in a real
   Windows window is not covered by CI.
