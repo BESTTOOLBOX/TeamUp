@@ -1,4 +1,4 @@
-"""NS-49: a hidden room is opened, hidden again and restored, on a real Server and Client.
+"""NS-52: a hidden room is opened, hidden again and restored, on a real Server and Client.
 
 Contract: docs/modules/room-visibility.md (Opening a hidden room again; A room that was
 opened and hidden again). A backup is taken while the room is hidden. The room is then
@@ -68,7 +68,7 @@ async def _until_answered(agent, room_id: str) -> None:
 
 
 @pytest.mark.scenario(
-    "NS-49",
+    "NS-52",
     "A room that was opened and hidden again is restored without the account removed in between",
 )
 def test_a_removed_account_stays_out_after_the_room_was_hidden_again(ws):
