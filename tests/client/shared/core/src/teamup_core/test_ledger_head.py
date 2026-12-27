@@ -10,6 +10,7 @@ from teamup_core._ledger_head import (
     HeadCheck,
     LedgerHead,
     WitnessError,
+    applied_all_that_is_missing,
     read_witness,
     witness_path,
     write_witness,
@@ -99,6 +100,8 @@ def test_a_witness_that_proves_nothing_is_named(tmp_path):
         with pytest.raises(WitnessError, match="damaged"):
             read_witness(ledger, "pilot")
     path.unlink()
+    assert write_witness(ledger, "pilot", [head_of(LINES)]) is None
+    path.unlink()
     path.mkdir()
     with pytest.raises(WitnessError, match="could not be read"):
         read_witness(ledger, "pilot")
@@ -120,3 +123,57 @@ def test_a_failed_write_keeps_the_witness_before_it(tmp_path, monkeypatch, step)
     assert [path.name for path in tmp_path.iterdir()] == ["ledger.head"]
     write_witness(ledger, "pilot", [head_of(LINES)])
     assert read_witness(ledger, "pilot") == [head_of(LINES)]
+
+
+def test_a_witness_that_proves_nothing_is_kept_beside_the_new_one(tmp_path):
+    ledger = tmp_path / "ledger"
+    path = witness_path(ledger)
+    for number, data in enumerate((b"", b"damaged"), start=1):
+        path.write_bytes(data)
+        aside = write_witness(ledger, "pilot", [head_of(LINES)])
+        assert aside == tmp_path / f"ledger.head.unreadable-{number}"
+        assert aside.read_bytes() == data
+        assert read_witness(ledger, "pilot") == [head_of(LINES)]
+    write_witness(ledger, "other", [head_of(LINES[:1])])
+    assert read_witness(tmp_path / "ledger", "other") == [head_of(LINES[:1])]
+    path.unlink()
+    (tmp_path / "ledger.head.unreadable-3").rename(path)  # that of the first deployment
+    assert read_witness(ledger, "pilot") == [head_of(LINES)]
+
+
+def test_what_a_stopped_process_left_does_not_stop_the_witness(tmp_path):
+    ledger = tmp_path / "ledger"
+    left = tmp_path / "ledger.head.new"
+    left.write_bytes(b"part")
+    if os.name != "nt":  # there a file that is read-only cannot be deleted either
+        left.chmod(0o400)
+    write_witness(ledger, "pilot", [head_of(LINES)])
+    assert read_witness(ledger, "pilot") == [head_of(LINES)]
+    assert not left.exists()
+
+
+OWN = [head_of(LINES[:1]), head_of(LINES[:2]), head_of(LINES)]
+
+
+def test_a_database_that_applied_every_missing_entry_proves_it():
+    for found in OWN[:2]:
+        assert applied_all_that_is_missing(OWN, OWN[-1:], OWN[-1:], found)
+
+
+OTHER = LedgerHead(4, "0" * 64)
+
+
+@pytest.mark.parametrize(("own", "witness", "missing", "found"), [
+    ([], OWN[-1:], OWN[-1:], OWN[0]),
+    (OWN, [], OWN[-1:], OWN[0]),
+    (OWN, [OTHER], OWN[-1:], OWN[0]),
+    (OWN, [OWN[-1], OTHER], [OWN[-1], OTHER], OWN[0]),
+    (OWN, [OWN[1], OTHER], [OTHER], OWN[1]),
+    (OWN, OWN[-1:], OWN[-1:], LedgerHead(2, "0" * 64)),
+    (OWN[1:], OWN[-1:], OWN[-1:], OWN[0]),
+], ids=[
+    "no head", "no witness", "the witness knows a later entry", "another loss as well",
+    "only another loss", "the ledger has another entry", "from before the first head",
+])
+def test_in_every_other_case_nothing_is_proven(own, witness, missing, found):
+    assert not applied_all_that_is_missing(own, witness, missing, found)

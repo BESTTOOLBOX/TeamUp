@@ -12,10 +12,12 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
+from time import sleep
 
 
 @dataclass(frozen=True)
@@ -36,25 +38,50 @@ class HeadCheck:
 
     def __init__(self, recorded: Iterable[LedgerHead] = ()) -> None:
         self._sha256 = hashlib.sha256()
-        self._head = EMPTY_HEAD
+        self._entries = 0
         self._missing = [head for head in dict.fromkeys(recorded) if head != EMPTY_HEAD]
         self._places = {head.entries for head in self._missing}
 
     def add(self, line: bytes) -> None:
         """Take the next whole line, with its newline."""
         self._sha256.update(line)
-        self._head = LedgerHead(self._head.entries + 1, self._sha256.hexdigest())
-        if self._head.entries in self._places:
-            self._missing = [head for head in self._missing if head != self._head]
+        self._entries += 1
+        if self._entries in self._places:
+            self._missing = [head for head in self._missing if head != self.head]
 
     @property
     def head(self) -> LedgerHead:
-        return self._head
+        return LedgerHead(self._entries, self._sha256.hexdigest())
 
     @property
     def missing(self) -> list[LedgerHead]:
         """The recorded heads that the lines so far do not begin with."""
         return list(self._missing)
+
+
+def applied_all_that_is_missing(
+    own: Sequence[LedgerHead], witness: Sequence[LedgerHead], missing: Sequence[LedgerHead],
+    found: LedgerHead,
+) -> bool:
+    """Whether a database proves that it has applied every entry that its ledger has lost.
+
+    ``own`` is the database's head after each of its last consecutive decisions, the present
+    one at the end. The ledger must be an earlier state of exactly these, nothing else may be
+    missing, and the witness must know of nothing later.
+    """
+    if not own:
+        return False
+    return list(missing) == [own[-1]] == list(witness[:1]) and found in own
+
+
+def _retried[T](step: Callable[[], T]) -> T:
+    """On Windows a file that another program has open for a moment cannot be read or moved."""
+    for _ in range(4 if sys.platform == "win32" else 0):
+        try:
+            return step()
+        except PermissionError:
+            sleep(0.05)
+    return step()
 
 
 def witness_path(ledger: Path) -> Path:
@@ -69,10 +96,10 @@ def _digest(deployment_id: str, heads: list[list[object]]) -> str:
 
 
 def read_witness(ledger: Path, deployment_id: str) -> list[LedgerHead]:
-    """Every head that the witness records; none without the file."""
+    """Every head that the witness records, the present one first; none without the file."""
     path = witness_path(ledger)
     try:
-        data = path.read_bytes()
+        data = _retried(path.read_bytes)
     except FileNotFoundError:
         return []
     except OSError as error:
@@ -90,24 +117,44 @@ def read_witness(ledger: Path, deployment_id: str) -> list[LedgerHead]:
     return recorded
 
 
-def write_witness(ledger: Path, deployment_id: str, heads: Iterable[LedgerHead]) -> None:
-    """Replace the witness as a whole. The caller has synced the ledger entries it names."""
+def _set_aside(path: Path) -> Path:
+    for number in count(1):
+        aside = path.with_name(f"{path.name}.unreadable-{number}")
+        if not os.path.lexists(aside):
+            break
+    _retried(lambda: os.rename(path, aside))
+    return aside
+
+
+def write_witness(ledger: Path, deployment_id: str, heads: Iterable[LedgerHead]) -> Path | None:
+    """Replace the witness as a whole. The caller has synced the ledger entries it names.
+
+    A witness that proves nothing is never overwritten. It is renamed, and its new path returned.
+    """
     path = witness_path(ledger)
     recorded: list[list[object]] = [[head.entries, head.sha256] for head in dict.fromkeys(heads)]
     data = json.dumps({
         "deployment_id": deployment_id, "heads": recorded, "digest": _digest(deployment_id, recorded),
     }).encode("ascii") + b"\n"
     staged = path.with_name(f"{path.name}.new")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    # One that a stopped process left may belong to another user, so it is not opened again.
+    staged.unlink(missing_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if sys.platform == "win32":
         flags |= os.O_BINARY
+    aside = None
     try:
         with open(os.open(staged, flags, 0o600), "wb") as file:
             file.write(data)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(staged, path)
+        try:
+            read_witness(ledger, deployment_id)
+        except WitnessError:
+            aside = _set_aside(path)
+        _retried(lambda: os.replace(staged, path))
     except BaseException:
         with suppress(OSError):
             staged.unlink()
         raise
+    return aside
