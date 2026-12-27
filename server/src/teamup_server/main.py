@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import socket
+import sqlite3
 import sys
 from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, nullcontext
@@ -361,7 +362,7 @@ def _serve_personal(argv: list[str]) -> None:
         try:
             Collaboration.require_personal_database(data.database)
             gateway = _compose(data.database, {}, storage_close=storage_close, local_owner=True)
-        except (OSError, ValueError, CollaborationError) as exc:
+        except (OSError, sqlite3.Error, ValueError, CollaborationError) as exc:
             personal.refuse(personal.database_refusal(exc))
         personal.add_local_proof(
             gateway.app, data.key, gateway._collaboration.open_local_owner_session  # type: ignore[attr-defined]
@@ -370,6 +371,7 @@ def _serve_personal(argv: list[str]) -> None:
             personal.LocalRequests(gateway.app),
             # The listener is an asyncio socket of its own class, which other loops ignore.
             loop="asyncio",
+            ws="none",  # No route has one, and LocalRequests answers HTTP only.
             timeout_keep_alive=IDLE_CONNECTION_SECONDS,
             timeout_graceful_shutdown=5,
             access_log=False,

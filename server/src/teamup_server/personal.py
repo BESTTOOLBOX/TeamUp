@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import socket
+import sqlite3
 import stat
 import struct
 import sys
@@ -84,6 +85,8 @@ def database_refusal(error: Exception) -> str:
         return f"teamup.db cannot be opened ({error.code})."
     if isinstance(error, OSError):
         return f"teamup.db cannot be opened ({error.strerror})."
+    if isinstance(error, sqlite3.Error):
+        return f"teamup.db cannot be used ({getattr(error, 'sqlite_errorname', 'SQLite error')})."
     return str(error)
 
 
