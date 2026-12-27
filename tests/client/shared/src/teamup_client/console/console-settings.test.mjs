@@ -553,6 +553,20 @@ test("a changed connection offers the way back and asks first", async t => {
   assert.match(fx.status(), /Opening the earlier connection/);
 });
 
+test("a return that fails is explained for the earlier connection, SSH or local", async t => {
+  for (const [previous, label, words] of [
+    [{transport: "ssh", host: "team", port: 8765}, "Return to SSH", /^SSH connected, but that port/],
+    [{transport: "http", origin: "http://127.0.0.1:8765"}, "Return to the earlier connection", /that the Server is running\.$/],
+  ]) {
+    const fx = await openChange(t, {change: "return", previous, answers: {return: {error: "server_unavailable"}}});
+    globalThis.window.confirm = () => true;
+    fx.click(label);
+    await flush();
+    assert.match(fx.status(), words);
+    await fx.restore();
+  }
+});
+
 test("a host or profile without a change shows no action, and an undone change is said", async t => {
   const old = await openChange(t, {change: "move", moves: false});
   assert.deepEqual(old.labels(), ["Add connection"]);
