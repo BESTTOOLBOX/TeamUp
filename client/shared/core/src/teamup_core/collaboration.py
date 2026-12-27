@@ -3734,7 +3734,9 @@ class Collaboration:
             for row in connection.execute("SELECT * FROM access_decisions")
         }
         undecided: set[int] = set()
-        held: set[tuple[str, str, str]] = set()
+        # A noted entry that the ledger has lost is later than all that are left (#816).
+        digests = {entry.digest for entry in entries}
+        held = {subject for subject, digest in noted.items() if digest not in digests}
         for entry in reversed(entries):
             if entry.kind in _ACCESS_DECISION_KINDS:
                 subject = self._access_subject(entry)
@@ -13408,6 +13410,18 @@ class Collaboration:
             })
         return found
 
+    @staticmethod
+    def _attest(connection: sqlite3.Connection, entries: list[LedgerEntry], now_text: str) -> None:
+        """Note that this database holds every one of these entries."""
+        seq, digest = (entries[-1].seq, entries[-1].digest) if entries else (0, "")
+        connection.execute(
+            """
+            INSERT INTO reconciliation_attestations (reconciled_seq, ledger_digest, reconciled_at)
+            VALUES (?, ?, ?)
+            """,
+            (seq, digest, now_text),
+        )
+
     def _forget_lost_decisions(
         self, connection: sqlite3.Connection, entries: list[LedgerEntry], lost: _LostEntries
     ) -> None:
@@ -13477,12 +13491,21 @@ class Collaboration:
             check = HeadCheck(recorded.required)
             entries = load_and_verify_ledger(ledger, expected_deployment_id=self._deployment_id, check=check)
             if lost is not None and lost.proven:
-                # Nothing is replayed and nothing ends. No attestation is written either: a backup
-                # that was never reconciled still needs an ordinary run for the entries it lacks.
+                # Nothing is replayed and nothing ends.
                 with self._transaction(write=True) as connection:
                     require_unchanged(connection)
+                    now_text = _rfc3339(self._now_datetime())
+                    first = recorded.own[0].entries
+                    if entries and (not first or connection.execute(
+                        "SELECT 1 FROM reconciliation_attestations WHERE ledger_digest = ?",
+                        (entries[first - 1].digest,),
+                    ).fetchone()):
+                        # It holds every entry that is left: those up to its first own one are
+                        # attested, the others are its own. A backup that was never reconciled
+                        # gets no attestation, because it can lack some.
+                        self._attest(connection, entries, now_text)
                     self._forget_lost_decisions(connection, entries, lost)
-                    self._record_loss(connection, lost, _rfc3339(self._now_datetime()))
+                    self._record_loss(connection, lost, now_text)
                     self._set_heads(connection, recorded.own[:recorded.own.index(check.head) + 1])
                 return {
                     "incomplete_ledger": {"accepted": lost.described, "applied_here": True},
@@ -13844,15 +13867,8 @@ class Collaboration:
             rotate_generation(connection, self._new_id)
             connection.execute("DELETE FROM room_command_receipts")
             reconciled_seq = entries[-1].seq if entries else 0
-            ledger_digest = entries[-1].digest if entries else ""
             if ledger_path is not None:
-                connection.execute(
-                    """
-                    INSERT INTO reconciliation_attestations (reconciled_seq, ledger_digest, reconciled_at)
-                    VALUES (?, ?, ?)
-                    """,
-                    (reconciled_seq, ledger_digest, now_text),
-                )
+                self._attest(connection, entries, now_text)
                 if lost is not None:
                     self._record_loss(connection, lost, now_text)
                 self._set_heads(connection, [check.head])

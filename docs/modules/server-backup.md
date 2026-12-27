@@ -560,7 +560,7 @@ The option exists only in this command and counts for this run only. A complete 
 
 - **The database has applied every lost entry itself.** This needs the live database, the witness, and a copy or rest of the ledger that is not too old. It is **not** this case if nothing is left of a ledger that had entries before the first start with this release, or if the copy is older than that start. The same holds for a copy from before the last restore of this database, or from before the last start after an earlier release. The command replays nothing and ends nothing: accounts, access, rooms and deadlines stay exactly as they are. It only accepts the loss, and says so. Two things remain for you:
   - Take a new backup at once: a restore from a backup that is older than the lost decisions is refused from now on.
-  - If this database came from a backup and `reconcile-restore` never ran on it, run `reconcile-restore` now without the option. It applies the decisions that the ledger still holds and the database lacks.
+  - If this database is a restored backup, run the command again now without the option, before the Server starts. Otherwise decisions can be missing, and its rooms can close at once.
 
   The command recognizes this case by the database and the witness. If the [witness is behind](#a-ledger-that-lost-entries-816), entries that only another database knew can be lost without a word about them.
 - **In every other case nobody knows what was decided in the lost entries.** So the command ends all access that a lost entry could have ended. It says this before it changes anything:
@@ -589,7 +589,7 @@ The option exists only in this command and counts for this run only. A complete 
 
 A room whose `accounts` is empty was closed by the command, because nobody is trusted there any more.
 
-The database remembers the accepted loss, and so does the witness. A backup from before the acceptance does not, so restoring it is refused again. The first start of the Server accepts the ledger as it is now. If the ledger was empty, a later `reconcile-restore` says that this was accepted, and its result holds `"empty_ledger_accepted": true`.
+The database remembers the accepted loss, and so does the witness. A backup from before the acceptance does not, so restoring it is refused again. The first start of the Server accepts the ledger as it is now. If the ledger was empty, a later `reconcile-restore` says that this was accepted, and its result holds `"empty_ledger_accepted": true`. Start the Server once before you accept another loss: otherwise the database cannot show that it applied the entries itself, and the second run ends all access.
 
 #### Rooms after a restore (#936)
 

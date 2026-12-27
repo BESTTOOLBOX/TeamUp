@@ -348,8 +348,8 @@ _APPLIED_HERE = (
     "As far as the database and the witness show, this database has applied all the lost entries itself. So "
     "nothing was replayed, nothing was undone and no access was ended. The lost entries can no longer be "
     "replayed: a restore from a backup older than the lost decisions will be refused. Take a new backup now. "
-    "If this database came from a backup and reconcile-restore never ran on it, run reconcile-restore now "
-    "without the option."
+    "If this database is a restored backup, run the command again now without the option, before the Server "
+    "starts. Otherwise decisions can be missing, and its rooms can close at once."
 )
 _ALL_ENDED = (
     "All access was ended. BEFORE you reset any password, look at rooms_to_check. A public room among them may "

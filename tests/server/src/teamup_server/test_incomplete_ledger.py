@@ -464,6 +464,7 @@ def test_a_healthy_live_database_loses_nothing(world):
 
 BOOKKEEPING = {
     "reconciliation_ledger_heads", "reconciliation_ledger_losses", "access_decisions", "room_visible_to_decisions",
+    "reconciliation_attestations",
 }
 
 
@@ -589,6 +590,7 @@ def test_an_ordinary_run_afterwards_applies_what_the_database_lacks(world):
 
     assert accept_unchanged(world, world.db)
     core = Collaboration(world.db, {}, clock=lambda: world.now)
+    assert rows(core, "SELECT * FROM reconciliation_attestations") == []  # it lacks some
     assert core.get_member(world.lead) and core.get_member(world.agent)  # neither entry was carried out
     assert core.login("bobby", OLD)
     core, checks = world.reconcile(world.db)
@@ -735,13 +737,36 @@ ALL_WEIGHTS = WEIGHTS | {
 }
 
 
+def assert_held_rooms_stay_public(world, database):
+    """The strict way, without the witness. A lost note proves that the older entries were applied.
+
+    Returns the rooms that an entry which is left would have made private again.
+    """
+    witness(world).unlink()
+    left = {entry["digest"] for entry in world.entries()}
+    core = Collaboration(database, {}, clock=lambda: world.now)
+    public = {room for (room,) in rows(core, "SELECT room_id FROM rooms WHERE visibility = 'public'")}
+    held = {room for room, digest in rows(
+        core, "SELECT room_id, digest FROM access_decisions WHERE room_id IN (SELECT room_id FROM rooms) "
+        "AND access = 'room'",
+    ) if digest not in left}
+    core.close()
+    core, result, _ = accept(world, database)
+    assert not result["incomplete_ledger"]["applied_here"]
+    after = {room for (room,) in rows(core, "SELECT room_id FROM rooms WHERE visibility = 'public'")}
+    assert public & held <= after
+    return public & held & {
+        entry["payload"]["room_id"] for entry in world.entries() if entry["kind"] == "room_made_private"
+    }
+
+
 def decided(entry):
     return entry["payload"].get("access", entry["kind"])
 
 
 def test_a_proven_loss_changes_nothing_whatever_was_decided(tmp_path):
     """And an ordinary run afterwards undoes nothing: this database lacks no decision."""
-    lost_kinds, proven, after_a_restore = set(), 0, 0
+    lost_kinds, proven, after_a_restore, stayed_public = set(), 0, 0, 0
     for seed in range(10):
         path = tmp_path / str(seed)
         path.mkdir()
@@ -761,8 +786,14 @@ def test_a_proven_loss_changes_nothing_whatever_was_decided(tmp_path):
             for count in {1, last - first, random.randint(1, max(1, last - first))} - {0}:
                 if first > last - count:
                     continue
-                copy = world.backup()
+                copy, strict = world.backup(), world.backup()
+                for each in (copy, strict):
+                    with closing(sqlite3.connect(each)) as connection, connection:
+                        connection.execute("DELETE FROM room_log")  # as in a busy room
                 lose(world, count)
+                if count == 1 or random.random() < 0.3:
+                    stayed_public += len(assert_held_rooms_stay_public(world, strict))
+                    witness(world).write_bytes(seen)
                 assert accept_unchanged(world, copy), (seed, step, count)
                 before = access(copy)
                 world.reconcile(copy)[0].close()
@@ -773,12 +804,18 @@ def test_a_proven_loss_changes_nothing_whatever_was_decided(tmp_path):
                 world.ledger.write_bytes(whole)
                 witness(world).write_bytes(seen)
     assert proven > 100 and after_a_restore > 50, (proven, after_a_restore)
+    assert stayed_public > 5, stayed_public
     assert lost_kinds == set(DECISIONS), set(DECISIONS) - lost_kinds
 
 
-def test_a_member_who_came_back_stays_when_a_later_entry_is_lost(world):
+@pytest.mark.parametrize("restored", [False, True])
+def test_a_member_who_came_back_stays_when_a_later_entry_is_lost(world, restored):
     """The entries that are left were applied too: a second replay would remove the member again."""
     room = world.public_room()
+    if restored:  # its first own entry is not the first one of the ledger
+        world.core.reset_account_password("bobby", NEWER)
+        restore_and_serve(world)
+        assert heads(world.db) == [1]
     for _ in range(2):
         world.core.join_room(world.agent, room)
         world.core.leave_room(world.agent, room)
@@ -790,6 +827,8 @@ def test_a_member_who_came_back_stays_when_a_later_entry_is_lost(world):
     lose(world)
     _, result, _ = accept(world, world.db)
     assert result["incomplete_ledger"]["applied_here"] and access(world.db) == before
+    world.reconcile(world.db)  # nor does an ordinary restore afterwards
+    assert access(world.db) == before
 
 
 @pytest.mark.parametrize("doubt", ["witness gone", "older database", "foreign entry"])
@@ -1008,6 +1047,48 @@ def test_a_lost_ledger_with_no_copy_goes_on_from_an_empty_one(world):
     lose(world)
     with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):
         world.open()
+
+
+@pytest.mark.parametrize("disabled", [True, False])
+def test_a_room_that_was_public_again_keeps_its_history(world, disabled):
+    """The latest entry about the room is lost, and an older one that this database applied is left."""
+    room = world.public_room()
+    world.core.join_room(world.agent, room)
+    post(world, world.lead, room)
+    for _ in range(2):
+        world.set_visibility(room, "private")
+        world.set_visibility(room, "public")
+    child = child_of(world, room, "public")
+    post(world, world.lead, child)
+    if disabled:
+        world.core.disable_account("alice")
+    entries = [entry["payload"].get("room_id") for entry in world.entries()]
+    lose(world, len(entries) - 1)
+    witness(world).unlink()
+    core, result, _ = accept(world, world.db)
+    assert not result["incomplete_ledger"]["applied_here"]
+    public = {item["room_id"] for item in result["rooms_to_check"] if item["visibility"] == "public"}
+    assert public == {room, child}
+    for _ in range(80):
+        maintain(core)
+        world.now += timedelta(hours=1)
+    assert kept(core, room) and kept(core, child)
+
+
+@pytest.mark.parametrize("what", ["binding", *GRANTS])
+def test_what_was_given_again_ends_the_strict_way(world, what):
+    """No older entry is replayed for it, and it ends all the same."""
+    room = world.public_room()
+    for _ in range(2):
+        if what in GRANTS:
+            give_again(world, what, room)
+        end(world, what, room)
+        give_again(world, what, room)
+    lose(world)
+    witness(world).unlink()
+    core, result, _ = accept(world, world.db)
+    assert not result["incomplete_ledger"]["applied_here"]
+    assert_all_access_ended(core)
 
 
 # --- The commands --------------------------------------------------------------------------------------
