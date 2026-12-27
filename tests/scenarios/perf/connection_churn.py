@@ -14,7 +14,7 @@ import time
 from collections import Counter
 
 from tests.scenarios import _results, _stack
-from tests.scenarios._connection_move import Stand, Traffic, keys_of, kill
+from tests.scenarios._connection_move import Stand, Traffic, keys_of, kill, roster
 from tests.scenarios.perf.benchmarks import metric
 
 BENCHMARK = "NP-31"
@@ -106,6 +106,7 @@ async def exercise(stand, rounds, rng):
         traffic = await Traffic(stand, harness, agent).open()
         try:
             sessions, keys, original = await desk.report(), keys_of(desk.ledger()), desk.profile
+            held = roster(stand.server)
             async with traffic.flowing():
                 await traffic.progress()
                 for _ in range(rounds):
@@ -122,6 +123,7 @@ async def exercise(stand, rounds, rng):
                     await traffic.progress()
                     assert await desk.report() == sessions
                     assert keys_of(desk.ledger()) <= keys
+                    assert roster(stand.server) == held
             silent = await traffic.check(stops=rounds)
         finally:
             traffic.close()

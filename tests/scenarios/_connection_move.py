@@ -310,6 +310,10 @@ class Moving(Installation):
     def running(self):
         return self.proc is not None and self.proc.returncode() is None
 
+    def stopped(self):
+        """Nobody but the helper asked: the Client ends by itself."""
+        wait_for(lambda: not self.running(), None, allow(20), "the Client to stop")
+
     # The settings helper -----------------------------------------------------------
 
     def helper(self, op, **values):
@@ -388,6 +392,27 @@ class Moving(Installation):
                                 {str(row[0]) for row in db.execute(f"SELECT {column} FROM {table}")}
                             )
         return found
+
+
+def roster(server):
+    """The Server's members, and who holds each binding under which epoch.
+
+    A release or a takeover raises the epoch and leaves a displaced token. A change of
+    connection is neither, so nothing here may differ after it (#577).
+    """
+    import sqlite3
+
+    with closing(sqlite3.connect(f"file:{server.db}?mode=ro", uri=True)) as db:
+        def rows(query):
+            return db.execute(query).fetchall()
+
+        return {
+            "members": rows("SELECT count(*) FROM members")[0][0],
+            "bindings": rows(
+                "SELECT member_id, bound, binding_epoch FROM member_bindings ORDER BY member_id"
+            ),
+            "displaced": rows("SELECT count(*) FROM displaced_member_tokens")[0][0],
+        }
 
 
 def keys_of(ledger):
@@ -587,5 +612,5 @@ async def eventually(call, *, seconds=40):
 
 __all__ = [
     "FORWARD", "Https", "Moving", "Path", "Stand", "Traffic", "answer", "clean_env", "digest",
-    "eventually", "frozen", "keys_of", "kill", "login", "ssl",
+    "eventually", "frozen", "keys_of", "kill", "login", "roster", "ssl",
 ]

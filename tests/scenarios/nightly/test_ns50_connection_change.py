@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from tests.scenarios._connection_move import Stand, Traffic, keys_of
+from tests.scenarios._connection_move import Stand, Traffic, keys_of, roster
 from tests.scenarios._ssh_fixture import SSHFixture
 from tests.scenarios._stack import allow
 
@@ -19,6 +19,7 @@ def test_a_working_agent_keeps_its_place_through_a_move_and_the_way_back(ws):
             traffic = await Traffic(stand, harness, agent).open()
             try:
                 sessions, keys, original = await desk.report(), keys_of(desk.ledger()), desk.profile
+                held = roster(stand.server)
                 assert sessions and keys
                 async with traffic.flowing():
                     await traffic.progress()
@@ -31,6 +32,7 @@ def test_a_working_agent_keeps_its_place_through_a_move_and_the_way_back(ws):
                         # The same members, sessions and approvals, on the connection just chosen.
                         assert await desk.report() == sessions
                         assert keys_of(desk.ledger()) <= keys
+                        assert roster(stand.server) == held
                         assert bool(stand.https.saw(f"/v1/rooms/{traffic.room}")) == (provider == "https")
                 await traffic.check(stops=2)
                 now = desk.profile

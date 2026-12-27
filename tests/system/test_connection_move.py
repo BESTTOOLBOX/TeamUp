@@ -18,8 +18,10 @@ from tests.scenarios._connection_move import (
     answer,
     eventually,
     frozen,
+    keys_of,
     kill,
     login,
+    roster,
 )
 from tests.scenarios._scenario_browser import account_cli
 from tests.scenarios._ssh_fixture import SSHFixture
@@ -119,17 +121,27 @@ def test_a_move_and_the_way_back_keep_every_identity_and_a_running_agent(ws, sou
                 await woken("mention at first")
                 before, keys, original = await desk.report(), desk.ledger(), desk.profile
                 assert before and keys
+                held = roster(stand.server)
+                # The agent, the peer and the Server's own system member.
+                assert held["members"] == 3 and held["displaced"] == 0
+                assert sorted(held["bindings"]) == sorted([(member, 1, 1), (other.member_id, 1, 1)])
 
                 for way, expected in (("move", "https"), ("return", source)):
                     changed = await in_thread(stand.move if way == "move" else lambda: desk.change("return"))
                     assert (changed["state"], changed["provider"]) == ("changed", expected)
-                    assert not desk.running()
+                    # Its lock is free already; the process itself ends a moment later.
+                    await in_thread(desk.stopped)
                     await in_thread(desk.reopen)
                     assert await desk.report() == before
-                    assert desk.ledger() == keys
+                    now = desk.ledger()
+                    assert {name: now[name] for name in keys if keys[name]} == {
+                        name: found for name, found in keys.items() if found
+                    }
+                    assert keys_of(now) <= keys_of(keys)  # An empty table may fill meanwhile.
                     await eventually(lambda text=f"after {way}": say(agent, room, text))
                     # No new registration, no approval, and the same attachment process.
                     await woken(f"mention after {way}")
+                    assert roster(stand.server) == held
                     if way == "move":
                         assert https.saw(f"/v1/rooms/{room}")
                         assert desk.profile["expected_server"]["confirmed"] is True
@@ -221,7 +233,7 @@ def test_a_helper_killed_while_it_waits_for_the_client_leaves_the_old_connection
         helper = desk.helper("move", url=stand.https.url, ca_file=str(stand.ca_file))
         wait_for(request.exists, None, 40, "the stop request")
         kill(helper)
-    wait_for(lambda: not desk.running(), None, 20, "the Client to stop")
+    desk.stopped()
     assert desk.config_path.read_bytes() == before
     assert desk.change("resume")["state"] == "unchanged"
     desk.reopen()
@@ -325,7 +337,8 @@ def test_the_stop_request_is_repeated_until_the_client_is_gone(stand):
             request.unlink()
         wait_for(request.exists, None, 40, "the repeated stop request")
     assert answer(helper)["state"] == "changed"
-    assert not desk.running() and not request.exists()
+    desk.stopped()
+    assert not request.exists()
 
 
 # The way back ----------------------------------------------------------------------------------
