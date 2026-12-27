@@ -42,7 +42,7 @@ from ._reachability import (
     wake_readiness,
     with_polling,
 )
-from ._server_address import rooms_profile, server_address
+from ._server_address import names_personal, rooms_profile, server_address
 from ._upstream import NoTurn, console_account_owner, unavailable
 from .ipc import ClientError
 from .wake_driver import HARNESS_KINDS, owned_socket
@@ -181,6 +181,10 @@ def server_moved(notices, config, source: str | None) -> dict:
                 )
         else:
             raise ConfigError("Several addresses have that label. Pass the address instead.")
+    if names_personal(notices.server_label(source)) != names_personal(address.label):
+        raise ConfigError(
+            "A personal Server and a shared one are never the same Server. Nothing was moved."
+        )
     moved = notices.move_server(source, address, sessions, config.bindings)
     return {
         "server": address.label, "from": notices.server_label(source) or source,

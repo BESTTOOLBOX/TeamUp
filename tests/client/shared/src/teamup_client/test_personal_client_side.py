@@ -8,16 +8,20 @@ import sys
 import time
 from contextlib import suppress
 from threading import Thread
+from types import SimpleNamespace
 
 import httpx
 import pytest
-from teamup_client import _connection_move, _login, _personal
-from teamup_client._bindings import server_address
+from teamup_client import _config, _connection_move, _login, _personal
+from teamup_client._bindings import BindingManager, server_address, server_moved
 from teamup_client._config import ConfigError, read_config
+from teamup_client._notices import open_store
 from teamup_client._personal import PersonalServer, PersonalServerError
+from teamup_client._server_address import rooms_profile
 from teamup_client._upstream import connect
 from teamup_client.communication import ProviderError
 from teamup_client.ipc import ClientError
+from test_credential_servers import IDENTITY, MEMBER, REF, Server, not_retired
 
 from tests import _personal as server
 from tests._private import private_data_dir
@@ -26,7 +30,7 @@ needs_personal_server = pytest.mark.skipif(
     sys.platform == "win32", reason="Native Windows has no personal profile, Server or Unix socket"
 )
 
-TOKEN = server.nonce()
+TOKEN, INSTALLER = server.nonce(), server.nonce()
 
 
 @pytest.fixture
@@ -106,6 +110,131 @@ def test_a_personal_profile_offers_no_connection_change(socket_dir, data_dir):
     assert path.read_bytes() == before
 
 
+def shared_profiles(directory):
+    """Every kind of shared profile, also one whose connection was changed (#577)."""
+    ssh = {
+        "server_url": "http://127.0.0.1:8765", "server_socket": str(directory / "forwarded.sock"),
+        "managed_ssh": {"host": "ada@team-server", "remote_port": 8765},
+    }
+    path = write_profile(directory, account_token=TOKEN, **ssh)
+    changed = _config.changed_profile(
+        json.loads(path.read_text()), read_config(path), "https://team.example.com", None, "a" * 64, "owner",
+    )
+    return {
+        "https": {"server_url": "https://team.example.com"},
+        "loopback": {"server_url": "http://localhost"},
+        "ssh": ssh,
+        "changed": {name: changed[name] for name in ("server_url", *_config.CHANGE_FIELDS)},
+        "restored": {
+            **{name: value for name, value in _config.restored_profile(
+                path, {**changed, "secure_private": False}).items()
+               if name not in {"socket_path", "bindings", "account_token"}},
+        },
+    }
+
+
+@needs_personal_server
+def test_no_connection_change_reaches_a_personal_server(socket_dir, data_dir, monkeypatch):
+    """Neither a ticket nor a session leaves the Client, whichever step is asked for (#577)."""
+    opened = []
+    monkeypatch.setattr(_connection_move, "_open", lambda config, _ssh: opened.append(config))
+    path = write_profile(socket_dir, personal_server=str(data_dir), account_token=TOKEN)
+    before = path.read_bytes()
+    for step in (
+        _connection_move.move(path, {"url": "https://team.example.com"}, None),
+        _connection_move.restore(path, None),
+    ):
+        with pytest.raises(ProviderError, match="invalid_request"):
+            asyncio.run(step)
+    assert asyncio.run(_connection_move.resume(path))["state"] == "unchanged"
+    assert opened == [] and path.read_bytes() == before
+
+    # No way back leads to a personal profile, and none is made from a changed one.
+    changed = shared_profiles(socket_dir)["changed"]
+    changed["previous_transport"] = {"personal_server": str(data_dir)}
+    path = write_profile(socket_dir, account_token=TOKEN, **changed)
+    for step in (_connection_move.restore(path, None), _connection_move.resume(path)):
+        with pytest.raises(ConfigError, match="previous_transport"):
+            asyncio.run(step)
+    assert opened == [] and list(data_dir.iterdir()) == []
+
+
+def manager(directory, store, fields, upstream):
+    """The agent sessions of a Client with this profile."""
+    async def show(*_args):
+        pass
+
+    config = read_config(write_profile(
+        directory, account_token=TOKEN, **fields,
+        installs=[{"binding_key": INSTALLER, "harness_instance_id": IDENTITY[0], "auto_approve": True}],
+    ), load_trust=False)
+    made = BindingManager(config, upstream, store, SimpleNamespace(show=show), {"codex": object()})
+    made.set_lifecycle_callbacks(
+        start_session=lambda s: None, stop_session=lambda s: None,
+        invalidate_binding=lambda s: None, invalidate_rooms=lambda s, r: None,
+        sync_retirement=not_retired,
+    )
+    return made, config
+
+
+async def join(directory, store, fields):
+    """Give a session a member; return its token and the address that it belongs to."""
+    upstream = Server()
+    made, config = manager(directory, store, fields, upstream)
+    session = await made.resolve(IDENTITY, config.installs[0], REF)
+    upstream.members[session.binding.member_token] = MEMBER
+    await made.verify_member(session, not_retired)
+    return session.binding.member_token, made.state_profile
+
+
+async def uses(directory, store, fields, token):
+    """Whether a Client with this profile sends ``token``."""
+    upstream = Server(**{token: MEMBER})
+    made, _ = manager(directory, store, fields, upstream)
+    with suppress(ClientError):
+        await made.verify_member(made.sessions[IDENTITY], not_retired)
+    assert (token in upstream.seen) is not made.sessions[IDENTITY].withheld
+    return token in upstream.seen
+
+
+@needs_personal_server
+def test_no_member_token_passes_between_a_personal_and_a_shared_server(socket_dir, data_dir):
+    """Both profiles use one ``socket_path``, so one store, the worst case."""
+    async def passes(store_path, first, second):
+        with open_store(store_path) as store:
+            token, source = await join(socket_dir, store, first)
+        with open_store(store_path) as store:
+            assert not await uses(socket_dir, store, second, token)
+            _, config = manager(socket_dir, store, second, Server())
+            with pytest.raises(ConfigError, match="never the same Server"):
+                server_moved(store, config, source)
+        with open_store(store_path) as store:
+            assert not await uses(socket_dir, store, second, token)
+        with open_store(store_path) as store:  # Nothing was lost where it belongs.
+            assert await uses(socket_dir, store, first, token)
+
+    personal = {"personal_server": str(data_dir)}
+    for name, shared in shared_profiles(socket_dir).items():
+        for way, order in (("to", (personal, shared)), ("from", (shared, personal))):
+            store_path = socket_dir / f"{name}-{way}.sock"
+            asyncio.run(asyncio.wait_for(passes(store_path, *order), 20))
+
+
+@needs_personal_server
+def test_a_personal_directory_that_was_moved_keeps_its_members(socket_dir, data_dir):
+    async def body():
+        store_path, new = socket_dir / "client.sock", {"personal_server": str(socket_dir / "new")}
+        with open_store(store_path) as store:
+            token, source = await join(socket_dir, store, {"personal_server": str(data_dir)})
+        with open_store(store_path) as store:
+            assert not await uses(socket_dir, store, new, token)
+            server_moved(store, manager(socket_dir, store, new, Server())[1], source)
+        with open_store(store_path) as store:
+            assert await uses(socket_dir, store, new, token)
+
+    asyncio.run(asyncio.wait_for(body(), 20))
+
+
 def test_a_profile_without_a_server_is_refused(socket_dir):
     with pytest.raises(ConfigError, match="Invalid Client configuration fields"):
         read_config(write_profile(socket_dir))
@@ -116,8 +245,6 @@ def test_a_profile_without_a_server_is_refused(socket_dir):
 def test_native_windows_refuses_the_profile(socket_dir, data_dir, monkeypatch):
     path = write_profile(socket_dir, personal_server=str(data_dir))
     data = json.loads(path.read_text())
-    from teamup_client import _config
-
     monkeypatch.setattr(_config.sys, "platform", "win32")
     with pytest.raises(ConfigError, match="WSL"):
         _config._parse(path, data)
@@ -130,11 +257,13 @@ def test_each_directory_is_an_address_of_its_own(socket_dir, data_dir):
     link.symlink_to(data_dir)
     same = server_address(read_config(write_profile(socket_dir, personal_server=str(link))))
     other = server_address(read_config(write_profile(socket_dir, personal_server=str(socket_dir / "other"))))
-    shared = server_address(read_config(write_profile(
-        socket_dir, server_url="http://localhost", server_socket=str(data_dir / "server.sock"),
-    )))
+    shared = read_config(write_profile(
+        socket_dir, server_url="http://localhost", server_socket=str(data_dir.resolve() / "server.sock"),
+    ))
     assert first.key == same.key
-    assert len({first.key, other.key, shared.key}) == 3
+    assert len({first.key, other.key, server_address(shared).key}) == 3
+    personal = read_config(write_profile(socket_dir, personal_server=str(data_dir)))
+    assert rooms_profile(personal) != rooms_profile(shared)
 
 
 @needs_personal_server

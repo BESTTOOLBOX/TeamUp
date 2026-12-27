@@ -186,7 +186,7 @@ The desktop opens the [Admin Console](admin-console.md) in its own window, which
 
 ### Switching to a shared Server
 
-Switching selects another profile, as in [Settings](client-console.md#settings-and-connection-profiles-359). The shared profile has its own socket, bindings and sign-in form. Nothing is copied from the personal one, and `owner.key` is not opened. A profile that somebody edits by hand from personal to shared keeps its `account_token`, and one-shot commands then send it to the shared address. The token is of no use there, because it opens only a personal Server behind its owner-only socket. Remove the field when you edit a profile by hand.
+Switching selects another profile, as in [Settings](client-console.md#settings-and-connection-profiles-359). The shared profile has its own socket, bindings and sign-in form. Nothing is copied from the personal one, and `owner.key` is not opened. If both profiles use one `socket_path`, the member credentials of each stay withheld from the other, and [`server-moved`](mcp-client-v1.md#owner-commands) refuses to move them. It still accepts another personal directory, for a data directory that was moved. A profile that somebody edits by hand from personal to shared keeps its `account_token`, and one-shot commands then send it to the shared address. The token is of no use there, because it opens only a personal Server behind its owner-only socket. Remove the field when you edit a profile by hand.
 
 ## Desktop
 
