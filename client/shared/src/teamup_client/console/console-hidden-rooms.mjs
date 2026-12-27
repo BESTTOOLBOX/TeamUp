@@ -536,7 +536,7 @@ const opening = {
     unauthorized: "Sign in with your TeamUp account in this Client to stop hiding the room.",
     sign_in_required: "Sign in with your TeamUp account in this Client to stop hiding the room.",
     forbidden: "Only a person whose trusted agent leads this room, or is its deputy, can stop hiding it.",
-    invalid_request: "The Server did not accept this request. Nothing was changed.",
+    invalid_request: "This TeamUp Server does not let people stop hiding a room. Nothing was changed.",
     conflict: "The Server refused to stop hiding this room. If the label Hidden is gone, somebody else did it already. " +
       "A change to the trusted accounts a moment ago can also be the cause.",
     room_archived: "The room is closed. Revive it first. Then you can stop hiding the new room.",
@@ -559,11 +559,8 @@ export function roomHiding(context) {
       : "This Server does not let you stop hiding the room later.";
     return true;
   });
-  const open = visibilityQuestion(context, opening, ({session, history}) => {
+  const open = visibilityQuestion(context, opening, ({history}) => {
     get("unhide-room-history").textContent = newMembersRead[history] ?? "";
-    get("unhide-room-again").textContent = session.room_hiding === true
-      ? "You can hide the room again, but not what others have read by then."
-      : "This Server does not let you hide it again.";
     return history in newMembersRead;  // Nobody is asked before the page can say what others will read.
   });
   const both = (name) => (...values) => { hide[name](...values); open[name](...values); };

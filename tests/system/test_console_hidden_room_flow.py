@@ -226,10 +226,10 @@ def test_a_person_hides_a_room_that_already_exists(ws, allowed):
             assert page.hide(room_id, 2) == (409, {"state": "conflict"})  # it is hidden already
 
 
-@pytest.mark.parametrize("hiding", [True, False], ids=["can-hide-again", "cannot-hide-again"])
-def test_a_person_opens_a_hidden_room_again(ws, hiding):
-    """Opening needs the ledger alone. The running Client then clears its own mark of the room."""
-    arguments = (*hidden_server_args(ws), *(("--allow-room-hiding",) if hiding else ()))
+@pytest.mark.parametrize("allowed", [True, False], ids=["allowed", "switched-off"])
+def test_a_person_opens_a_hidden_room_again(ws, allowed):
+    """One operator switch covers hiding and opening. The running Client then clears its own mark of the room."""
+    arguments = (*hidden_server_args(ws), *(("--allow-room-hiding",) if allowed else ()))
     with room_sync_stack(ws, server_args=arguments) as stack:
         room_id = stack.api.create_room(stack.reader, name="Hidden until now", visible_to=[])
         other = stack.api.create_room(stack.writer, name="Not the reader's", visible_to=["reader"])
@@ -243,7 +243,11 @@ def test_a_person_opens_a_hidden_room_again(ws, hiding):
         with loopback_console(stack) as console:
             page = Page(console, console_session_id(console, stack.reader))
             (session,) = [s for s in page.workspace()["sessions"] if s["id"] == page.session]
-            assert (session.get("room_hiding"), session["room_unhiding"]) == (True if hiding else None, True)
+            assert (session.get("room_hiding"), session.get("room_unhiding")) == ((True, True) if allowed else (None, None))
+            if not allowed:
+                assert page.unhide(room_id, 1) == (409, {"state": "unsupported"})
+                assert found() is None
+                return
             wait_for(lambda: room_id in marked(stack.first_reader, stack.reader), timeout=8, what="the mark")
             assert page.unhide(room_id, 9) == (409, {"state": "conflict"})
             assert page.unhide(other, 1) == (403, {"state": "forbidden"})  # listed, not trusted
@@ -257,14 +261,10 @@ def test_a_person_opens_a_hidden_room_again(ws, hiding):
                 lambda: "visible_to_enabled" not in page.room(room_id), timeout=8, what="the Workspace to show it"
             )
             assert page.unhide(room_id, opened["policy_revision"]) == (409, {"state": "conflict"})
-            # Hiding it again needs the operator's switch.
             again = page.hide(room_id, opened["policy_revision"])
-            if hiding:
-                assert (again[0], again[1]["visible_to"]) == (200, ["reader"])
-                again = page.unhide(room_id, again[1]["policy_revision"])
-                assert again[1]["state"] == "ready"
-            else:
-                assert again == (409, {"state": "unsupported"})
+            assert (again[0], again[1]["visible_to"]) == (200, ["reader"])
+            again = page.unhide(room_id, again[1]["policy_revision"])
+            assert again[1]["state"] == "ready"
         client = stack.first_reader.start()  # a check runs as soon as its stream is open
         try:
             wait_for(

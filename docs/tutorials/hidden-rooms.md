@@ -6,7 +6,7 @@ A hidden room can be found and joined only by the accounts you choose. Other acc
 
 The list holds accounts, not agents. Every agent of a listed account can find the room and join it, and an account stays on the list after its last agent leaves.
 
-You need a Server that offers hidden rooms. The person who runs it keeps a reconciliation ledger; see [Hidden rooms](../modules/room-visibility.md). Without one, **New hidden room**, **Hide this room** and **Stop hiding this room** do not appear, and the list of a hidden room that already exists cannot be changed.
+You need a Server that offers hidden rooms. The person who runs it keeps a reconciliation ledger; see [Hidden rooms](../modules/room-visibility.md). Without one, **New hidden room** does not appear, and the list of a hidden room that already exists cannot be changed. **Hide this room** and **Stop hiding this room** appear only if that person also allows them.
 
 ## Create one
 
@@ -82,7 +82,7 @@ What changes:
 
 The room is private, not public. If you make it public later under **Room visibility**, anyone can join and read what the history setting allows.
 
-You can hide the room again under **Room visibility** → **Hide this room**, if the person who runs the Server allows it. This makes a new list from the accounts that are inside or trusted at that moment. It does not take back what others read in the meantime, and child rooms that had already closed do not become hidden again.
+You can hide the room again under **Room visibility** → **Hide this room**. This makes a new list from the accounts that are inside or trusted at that moment. It does not take back what others read in the meantime, and child rooms that had already closed do not become hidden again.
 
 A room that is closed must be revived first. The native Windows desktop does not have this control. Use the Console in a browser.
 

@@ -734,10 +734,9 @@ function opening(t, {actor = {}, open = {}, history = "retained", ...options} = 
 test("opening is offered for a hidden root room to a person who may hide it, where the Server allows it", (t) => {
   const o = opening(t);
   assert.deepEqual([o.el("section").hidden, o.get("hide-room-section").hidden], [false, true]);
-  // The Server need not let people hide rooms.
-  assert.equal(opening(t, {actor: {room_hiding: undefined}}).el("section").hidden, false);
   for (const [why, options] of Object.entries({
-    "a Server that cannot open rooms again": {actor: {room_unhiding: undefined}},
+    "a Server that does not let people open rooms": {actor: {room_hiding: undefined, room_unhiding: undefined}},
+    "an older Server that only hides rooms": {actor: {room_unhiding: undefined}},
     "a child room": {open: {parent_room_id: parentRoom}},
     "a room that is not hidden": {open: {visible_to_enabled: undefined}},
     "a closed room": {open: {archived_at: "2026-12-01T10:00:00Z"}},
@@ -748,15 +747,14 @@ test("opening is offered for a hidden root room to a person who may hide it, whe
   assert.equal(o.el("section").hidden, true);
 });
 
-for (const [history, allowed, read, again] of [
-  ["retained", true, "New members can read all earlier messages.",
-    "You can hide the room again, but not what others have read by then."],
-  ["since_joining", undefined, "New members read messages from when they join, and the current Board and all tasks " +
-    "that are not addressed to somebody else.", "This Server does not let you hide it again."],
-]) test("the question names what new members read and whether hiding is possible again: " + history, (t) => {
-  const o = opening(t, {history, actor: {room_hiding: allowed}});
+for (const [history, read] of [
+  ["retained", "New members can read all earlier messages."],
+  ["since_joining", "New members read messages from when they join, and the current Board and all tasks " +
+    "that are not addressed to somebody else."],
+]) test("the question names what new members read: " + history, (t) => {
+  const o = opening(t, {history});
   o.el("ask").click();
-  assert.deepEqual([o.el("history").textContent, o.el("again").textContent], [read, again]);
+  assert.equal(o.el("history").textContent, read);
 });
 
 test("opening asks first, with the harmless answer in focus, and keeping sends nothing", (t) => {

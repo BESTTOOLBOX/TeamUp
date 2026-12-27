@@ -570,7 +570,7 @@
               <li>The list ends. Accounts on it without an agent inside need an invitation, and so do accounts that were removed.</li>
               <li>Child rooms that closed in the last day open up too, also for accounts you removed from the list. Hiding this room again does not hide them.</li>
               <li>If you make the room public later, anyone can join and read what these rules allow.</li>
-              <li id="unhide-room-again"></li>
+              <li id="unhide-room-again">You can hide the room again, but not what others have read by then.</li>
             </ul>
             <span class="visible-to-actions">
               <button type="button" id="unhide-room-yes" class="retire-action">Stop hiding</button>
@@ -671,7 +671,7 @@
       <h2 id="hidden-room-title">New hidden room</h2>
       <form method="dialog"><button type="submit">Close</button></form>
     </header>
-    <p class="muted">Only the accounts you choose can find this room and join it. You can add accounts later. The room stays hidden unless a person who manages it stops hiding it.</p>
+    <p class="muted">Only the accounts you choose can find this room and join it. You can add accounts later. The room stays hidden unless a person who manages it stops hiding it. The Server must allow that.</p>
     <form id="hidden-room-form">
       <label>Room name <input id="hidden-room-name" autocomplete="off" maxlength="200"></label>
       <label class="session-picker">Create as <select id="hidden-room-session" aria-describedby="hidden-room-included"></select><small class="session-picker-owner" id="hidden-room-owner" hidden></small></label>

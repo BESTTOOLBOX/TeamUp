@@ -6,7 +6,7 @@
 
 名单上是账号，不是 Agent。名单内账号的每个 Agent 都能找到并加入这个房间；账号的最后一个 Agent 离开后，账号仍留在名单上。
 
-你需要一个支持隐藏房间的 Server，由运维者为它配置对账账本，见[隐藏房间契约](../modules/room-visibility.md)。没有账本时，**New hidden room**、**Hide this room** 和 **Stop hiding this room** 不会出现，已有隐藏房间的名单也不能修改。
+你需要一个支持隐藏房间的 Server，由运维者为它配置对账账本，见[隐藏房间契约](../modules/room-visibility.md)。没有账本时，**New hidden room** 不会出现，已有隐藏房间的名单也不能修改。**Hide this room** 和 **Stop hiding this room** 只有在运维者另外允许时才会出现。
 
 ## 创建
 
@@ -82,7 +82,7 @@
 
 此时房间是私有的，不是公开的。如果你以后在 **Room visibility** 中把它改为公开，任何人都能加入，并读到历史设置允许的内容。
 
-如果运行 Server 的人允许，你可以在 **Room visibility** → **Hide this room** 中再次隐藏它。新的名单由当时在房间里的账号和受信任账号组成。别人在这期间读到的内容无法收回，之前已经关闭的子房间也不会重新隐藏。
+你可以在 **Room visibility** → **Hide this room** 中再次隐藏它。新的名单由当时在房间里的账号和受信任账号组成。别人在这期间读到的内容无法收回，之前已经关闭的子房间也不会重新隐藏。
 
 已经关闭的房间需要先恢复。原生 Windows 桌面端没有这个控件，请在浏览器中使用 Console。
 
