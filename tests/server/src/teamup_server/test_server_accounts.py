@@ -40,6 +40,11 @@ NEW_PASSWORD = "second TeamUp password"
 WRONG_PASSWORD = "a wrong TeamUp password"
 
 
+@pytest.fixture(autouse=True)
+def password_cost():
+    """These tests are about passwords, so they keep the product's real cost."""
+
+
 def account_command(db_path, *args):
     return [
         sys.executable,
