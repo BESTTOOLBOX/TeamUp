@@ -892,6 +892,8 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .settings-primary { color: #10231c; font-weight: 620; background: var(--accent); }
 .settings-primary:hover { background: #c1e7d8; }
 #app-settings[aria-busy=true] button { opacity: .6; pointer-events: none; }
+/* Closing withdraws a connection that is being saved and opened (#575). */
+#app-settings[data-opening] #settings-close { opacity: 1; pointer-events: auto; }
 
 
 
