@@ -6,6 +6,7 @@ answer names it with its accounts.
 """
 
 import random
+import sqlite3
 from datetime import timedelta
 from uuid import UUID, uuid4
 
@@ -28,19 +29,33 @@ OPEN = """
 class History:
     """One random history of a Server; an operation that its rules refuse changes nothing."""
 
-    def __init__(self, path, seed, *, recording):
+    def __init__(self, first_world, path, seed, *, recording):
         self.random = random.Random(seed)
         ids = random.Random(seed)  # so that every run sorts the same rooms and members alike
-        self.world = world = World(
+        self.world = world = first_world.copy(
             path, recording=recording, id_factory=lambda purpose: UUID(int=ids.getrandbits(128), version=4)
         )
         world.ledger.touch()
         self.core = world.core
         self.agents = {name: [token] for name, token in (("alice", world.lead), ("bobby", world.agent))}
-        self.rooms, self.away, self.done = [], set(), {}
+        self.members = {world.lead: world.lead_id, world.agent: world.agent_id}
+        self.rooms, self.away, self.done, self.confirmed, self.reader = [], set(), {}, set(), None
+        self.read()
         self.account("carol")
         for visibility in ("public", "private", "private"):
             self.room(visibility)
+
+    def read(self):
+        """Keep one connection, as a running Server does: without it each call would open the database anew."""
+        self.stop_reading()
+        self.reader = sqlite3.connect(self.world.db)
+
+    def stop_reading(self):
+        if self.reader is not None:
+            self.reader.close()
+
+    def rows(self, sql, *values):
+        return self.reader.execute(sql, values).fetchall()
 
     # What it knows
 
@@ -49,27 +64,27 @@ class History:
 
     def led(self):
         """A room that is open and has a leader, so that something can happen in it."""
-        ready = {room for (room,) in rows(
-            self.core, "SELECT room_id FROM rooms JOIN room_leadership USING (room_id) "
+        ready = {room for (room,) in self.rows(
+            "SELECT room_id FROM rooms JOIN room_leadership USING (room_id) "
             "WHERE archived_at IS NULL AND leader_member_id IS NOT NULL",
         )}
         return self.one([room for room in self.rooms if room in ready] or self.rooms)
 
     def revision(self, room):
-        return rows(self.core, "SELECT policy_revision FROM rooms WHERE room_id = ?", room)[0][0]
+        return self.rows("SELECT policy_revision FROM rooms WHERE room_id = ?", room)[0][0]
 
     def trusted(self, room):
-        return {name for (name,) in rows(
-            self.core, "SELECT username FROM room_trusted_pool JOIN accounts USING (owner_id) WHERE room_id = ?",
+        return {name for (name,) in self.rows(
+            "SELECT username FROM room_trusted_pool JOIN accounts USING (owner_id) WHERE room_id = ?",
             room,
         )}
 
     def leading(self, room):
         """The account and the token of the leader."""
-        ((member,),) = rows(self.core, "SELECT leader_member_id FROM room_leadership WHERE room_id = ?", room)
+        ((member,),) = self.rows("SELECT leader_member_id FROM room_leadership WHERE room_id = ?", room)
         for name, tokens in self.agents.items():
             for token in tokens:
-                if self.core.get_member(token)["member_id"] == member:
+                if self.members[token] == member:
                     return name, token
         raise CollaborationError("not_found")
 
@@ -89,7 +104,9 @@ class History:
 
     def agent(self, name=None):
         name = name or self.one(self.agents)
-        self.agents[name].append(self.world.enroll(name, f"agent-{self.random.random()}")[0])
+        token, member = self.world.enroll(name, f"agent-{self.random.random()}")
+        self.agents[name].append(token)
+        self.members[token] = member
 
     def room(self, visibility=None):
         token = self.one(self.agents[self.one(self.agents)])
@@ -136,7 +153,7 @@ class History:
 
     def visibility(self):
         room = self.led()
-        ((before,),) = rows(self.core, "SELECT visibility FROM rooms WHERE room_id = ?", room)
+        ((before,),) = self.rows("SELECT visibility FROM rooms WHERE room_id = ?", room)
         self.core.update_room_visibility(
             self.world.session[self.leading(room)[0]], room, self.revision(room),
             "private" if before == "public" else "public",
@@ -173,20 +190,31 @@ class History:
 
     def pass_time(self):
         self.world.now += timedelta(hours=self.random.choice([0.2, 1, 3]))
+        inside = set(self.rows(
+            "SELECT member_id, room_id FROM room_members JOIN rooms USING (room_id) WHERE archived_at IS NULL"
+        ))
         for name in self.agents:
             if name not in self.away:
                 for token in self.agents[name]:
                     self.core.record_leadership_heartbeat(token)
                     for room in self.rooms:
-                        self.post(token, room)
+                        if (self.members[token], room) in inside:
+                            self.post(token, room)
         maintain(self.core)
 
     def post(self, token, room):
+        if (token, room) in self.confirmed:
+            try:
+                self.core.send_message(token, room, str(uuid4()), "at work")
+                return
+            except CollaborationError:
+                self.confirmed.remove((token, room))  # they may have left and joined again
         try:
             self.core.confirm_board(token, room, self.core.read_board(token, room)["version"])
             self.core.send_message(token, room, str(uuid4()), "at work")
+            self.confirmed.add((token, room))
         except CollaborationError:
-            pass  # not inside, or closed
+            pass  # closed
 
     def step(self):
         (operation,) = self.random.choices(list(WEIGHTS), WEIGHTS.values())
@@ -218,14 +246,14 @@ def last_trusted(world, room):
 
 
 @pytest.mark.parametrize("recording", [True, False])
-def test_no_room_is_lost_in_silence(tmp_path, monkeypatch, recording):
+def test_no_room_is_lost_in_silence(first_world, tmp_path, monkeypatch, recording):
     # Dozens of accounts sign in; the cost of a real hash is not what is tested.
     monkeypatch.setattr(collaboration, "_PASSWORD_HASHER", PasswordHasher(1, 8, 1))
     done, restored = {}, 0
     for seed in range(13 if recording else 3):
         path = tmp_path / str(seed)
         path.mkdir()
-        history = History(path, seed, recording=recording)
+        history = History(first_world, path, seed, recording=recording)
         backups = []
         due = set(history.random.sample(range(STEPS), BACKUPS))
         for step in range(STEPS):
@@ -234,7 +262,8 @@ def test_no_room_is_lost_in_silence(tmp_path, monkeypatch, recording):
             history.step()
         for name, count in history.done.items():
             done[name] = done.get(name, 0) + count
-        live = dict(rows(history.core, OPEN))
+        live = dict(history.rows(OPEN))
+        history.stop_reading()
         history.world.now += timedelta(hours=history.random.choice([0, 3, 30]))
         for step, backup in backups:
             core = Collaboration(backup, {}, clock=lambda now=history.world.now: now)
