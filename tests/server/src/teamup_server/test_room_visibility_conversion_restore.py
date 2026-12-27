@@ -525,6 +525,22 @@ def test_an_account_removed_after_the_conversion_stays_out_beside_others(live: D
     assert code(lambda: svc.join_room(dave["token"], root)) == "forbidden"
 
 
+def test_a_closed_room_with_a_child_that_is_open_again_is_still_named(live: Deployment) -> None:
+    """A public child writes no entry when it closes, so the restored one is open."""
+    root = live.room()
+    child = live.child(root, "public")
+    backup = live.backup()
+    live.svc.archive_room(live.lead["token"], child)
+    live.convert(root)
+    live.svc.archive_room(live.lead["token"], root)
+
+    _, database, summary = live.restore(backup)
+
+    assert rows(database, "SELECT archived_at FROM rooms WHERE room_id = ?", child) == [(None,)]
+    assert flags(database, child) == [(1, "private")]
+    assert summary["hidden_rooms_to_check"] == [root]
+
+
 def test_a_room_that_was_closed_after_the_conversion_needs_no_check(live: Deployment) -> None:
     root = live.room("private")
     backup = live.backup()
@@ -537,32 +553,45 @@ def test_a_room_that_was_closed_after_the_conversion_needs_no_check(live: Deploy
     assert (summary["hidden_rooms_to_check"], summary["trust_to_check"]) == ([], [])
 
 
-def test_the_operator_steps_hand_a_restored_room_over(live: Deployment) -> None:
-    """Exactly the steps of server-backup.md, in their order."""
+@pytest.mark.parametrize("named", ["alice", "dave"])
+def test_the_operator_steps_hand_a_restored_room_over(live: Deployment, named: str) -> None:
+    """Exactly the steps of server-backup.md, in their order. alice led the room, dave did not."""
     root = live.room("private")
+    agent = live.lead
+    if named == "dave":
+        live.trust(root, add=("dave",))
+        agent = live.enroll("dave", "Dave")
     backup = live.backup()
     _bobby_takes_over(live, root)
-    svc, database, _ = live.restore(backup)
+    svc, database, summary = live.restore(backup)
+    assert summary["trust_to_check"] == [{"room_id": root, "accounts": [named]}]
     revision = lambda: rows(database, "SELECT policy_revision FROM rooms WHERE room_id = ?", root)[0][0]
     membership = lambda member: rows(
         database, "SELECT membership_id FROM room_members WHERE room_id = ? AND member_id = ?", root, member)[0][0]
     ready = lambda token: svc.confirm_board(token, root, svc.read_board(token, root)["version"])
-    alice, bobby = live.sessions["alice"], live.sessions["bobby"]
-    svc.join_room(live.lead["token"], root)
-    ready(live.lead["token"])
-    svc.update_trusted_pool_directly(alice, root, revision(), [live.owners["bobby"]], [])
+    account, bobby = live.sessions[named], live.sessions["bobby"]
+    svc.join_room(agent["token"], root)
+    ready(agent["token"])
+    if named == "dave":
+        svc.recover_room_leadership(account, root, agent["member_id"])
+    svc.update_trusted_pool_directly(account, root, revision(), [live.owners["bobby"]], [])
     token = token_urlsafe(32)
     bob = svc.enroll(bobby, harness_instance_id="new", session_key="new", member_token=token, name="B", description="b")
     svc.join_room(token, root)
     ready(token)
     epoch = rows(database, "SELECT leadership_epoch FROM room_leadership WHERE room_id = ?", root)[0][0]
-    svc.appoint_room_deputy(live.lead["token"], root, epoch, bob["member_id"], membership(bob["member_id"]))
-    svc.update_trusted_pool_directly(bobby, root, revision(), [], [live.owners["alice"]])
+    svc.appoint_room_deputy(agent["token"], root, epoch, bob["member_id"], membership(bob["member_id"]))
+    svc.update_trusted_pool_directly(bobby, root, revision(), [], [live.owners[named]])
     svc.recover_room_leadership(bobby, root, bob["member_id"])
-    svc.remove_room_member(token, root, live.lead["member_id"], membership(live.lead["member_id"]))
+    svc.remove_room_member(token, root, agent["member_id"], membership(agent["member_id"]))
 
     assert names(database, "room_trusted_pool", root) == {"bobby"}
     assert inside(database, root) == {bob["member_id"]}
+    if named == "dave":
+        svc.revoke_room_visibility(bobby, root, "dave")
+        assert names(database, "room_visible_to", root) == {"bobby"}
+        absent(svc, agent, root)
+        return
     with pytest.raises(CollaborationError) as refused:
         svc.revoke_room_visibility(bobby, root, "alice")
     assert (refused.value.code, refused.value.reason) == ("conflict", "creator")

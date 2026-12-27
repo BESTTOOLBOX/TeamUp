@@ -343,7 +343,7 @@ A backup from before a conversion holds the room as an open one. `reconcile-rest
 - **Fences** of the entry are set, and those that follow from forced removals in the snapshot.
 - **Later entries apply as usual**: a revoke, a fence, a disabled account or a closure after the conversion is replayed in the hidden room. A later grant is in no entry, so a trusted person grants it again.
 - **It may hide a room that nobody hid.** If the Server stopped after the entry and before the commit, a restore hides the room although it was open. This cannot be undone, but it shows nobody anything. Nothing about it is guessed from the order of the entries.
-- **What to check.** The answer lists every room hidden this way in `hidden_rooms_to_check`. Both lists describe the end of the replay. A room that a `private_room_closed` entry closes is in neither, because its accounts come from that entry. A trusted person looks at its accounts and at the trusted pool, and grants again who is missing.
+- **What to check.** The answer lists every room hidden this way in `hidden_rooms_to_check`. Both lists describe the end of the replay. A room that a `private_room_closed` entry closes is in neither, because its accounts come from that entry. Only a root with a child that is still open stays in `hidden_rooms_to_check`: a child that was public when it closed has no entry of its own, so it is open again and hidden. A trusted person looks at its accounts and at the trusted pool, and grants again who is missing.
 - A room that is closed or purged in the snapshot is left as it is. An entry that the snapshot has applied is skipped, so a list that a snapshot holds is never changed by it.
 
 ### A Server without the ledger

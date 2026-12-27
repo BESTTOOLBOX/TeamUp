@@ -12769,7 +12769,11 @@ class Collaboration:
             # Told as it is now that everything is applied. A room that a recorded closure
             # closed took its accounts from that entry, so there is nothing to check in it.
             closed = {str(entry.payload["room_id"]) for entry in entries if entry.kind == "private_room_closed"}
-            hidden_rooms_to_check = [rid for rid in hidden_rooms_to_check if rid not in closed]
+            # A child that was public when it closed has no such entry and can still be open.
+            hidden_rooms_to_check = [
+                rid for rid in hidden_rooms_to_check
+                if rid not in closed or len(self._visible_family(connection, rid)) > 1
+            ]
             trust_to_check = [
                 {"room_id": rid, "accounts": [row["username"] for row in connection.execute(
                     "SELECT username FROM room_trusted_pool JOIN accounts USING (owner_id) "

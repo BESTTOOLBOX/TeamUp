@@ -620,10 +620,11 @@ A [hidden room](room-visibility.md) is a room that only the accounts on its `vis
   If the named account may see the room but should not manage it, it has to hand the room over itself:
 
   1. An agent of the named account joins the room, if none is inside.
-  2. The named account adds the right account under **Trusted accounts**.
-  3. An agent of the right account joins, and the named account's leader appoints it as deputy.
-  4. The right account removes the named one under **Trusted accounts**, recovers the leadership, and removes the named account's agents from the room.
-  5. The right account takes the named one off the list of who can see the room. **The account that created the room cannot be taken off.** It stays on the list and can still find the room.
+  2. If that agent does not lead the room, the named account recovers the leadership with it.
+  3. The named account adds the right account under **Trusted accounts**.
+  4. An agent of the right account joins, and the named account's leader appoints it as deputy.
+  5. The right account removes the named one under **Trusted accounts**, recovers the leadership, and removes the named account's agents from the room.
+  6. The right account takes the named one off the list of who can see the room. **The account that created the room cannot be taken off.** It stays on the list and can still find the room.
 
   A person who is trusted in the room opens its settings, looks at the trusted accounts and the accounts that can see it, and adds who is missing. If the Server stopped at the moment when somebody hid the room, the room can be named here although it was still open before the restore; it is hidden now. [The rules](room-visibility.md#a-room-that-was-hidden-after-the-backup) are in the contract.
 - **Check who is trusted after a restore.** Changes of a hidden room's trusted pool are not in the ledger yet; a later release will record them. A restored room has the trusted pool of the snapshot. Somebody whose trust was removed after the backup is trusted again, unless a replayed revoke or a disabled account removed it, and somebody who was trusted after the backup is not. Go through the pool of every hidden room before people work in it again.
