@@ -198,6 +198,14 @@ TEAMUP_PRIVATE_PRESSURE_SEED=20260323 uv run --no-sync python -m tests.scenarios
 
 On 2026-12-15, local runs on macOS arm64 with Python 3.13.13 passed for seeds 20260323, 7 and 991 in 5.6–5.8 seconds each. Each run verified 116 grace closures, three permanent pool losses, 119 purges and five public reconnects. The runs verified 31, 31 and 34 handoffs respectively. Adding `--quick` with the default seed verified 101 grace closures and 104 purges in 5.1 seconds.
 
+### Hidden room histories
+
+Weekly NP-30 plays 60 seeded histories of 40 random steps, with one planned sequence each, in which one room is hidden, opened and hidden again, and restores the Server's database from after every step with the final reconciliation ledger. It uses no model: `tests/server/src/teamup_server/visibility_histories.py` compares each restored database with the ledger, the copy and the live Server. A failure reports the seed and every step. Three of these histories run on every pull request.
+
+```sh
+TEAMUP_HIDDEN_HISTORY_SEED=1000 uv run --no-sync python -m tests.scenarios.perf --suite weekly --only NP-30
+```
+
 ### Deployment scenarios
 
 Automated CI runs on Linux and excludes tests specific to macOS, including checks of the macOS Client executed on Linux. Contributors can still run these tests locally. Shared Client behavior, release-feed contracts, and Linux Server tests remain in CI. Tests specific to macOS in a mixed pytest suite carry the `macos` marker. The CI jobs deselect them. A test is not specific to macOS because it names that platform: one that passes `"darwin"` to shared code, or checks a macOS archive as data, runs on every runner and carries no marker. The directories, files and single tests this leaves outside every job are listed in `manual_tests` ([Test files no job runs](#test-files-no-job-runs)). Shared Client offline recovery (NS-21 and NP-18) runs on Linux through the shared desktop listener.
