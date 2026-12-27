@@ -2,9 +2,16 @@
 
 Nobody has to remember this test. It reads the schema of a new database and all SQL in the
 core. A new table or column has to be classified here. A statement that can end access has to
-be in a function that records a fitting ledger kind, or whose callers all do. Anything else
-fails until it is recorded or listed under ``EXCEPTIONS`` with what a restore does to it
+be in a function that records a fitting ledger kind, and for an ``access`` the fitting value,
+or whose callers all do. Otherwise it fails until it is recorded or listed under
+``EXCEPTIONS`` with what a restore does to it
 (docs/modules/server-backup.md#what-a-restore-undoes-821).
+
+It reads the code and does not run it, so it cannot see whether a condition skips the record.
+The behaviour tests cover both sides of each such condition
+(tests/server/src/teamup_server/test_access_decisions_restore.py): the option and the ledger,
+a member that is bound or not, a grant given or revoked, a room made private or public, and a
+member that is already retired.
 """
 
 import ast
@@ -15,27 +22,38 @@ from pathlib import Path
 
 import pytest
 import teamup_core
-from teamup_core.collaboration import Collaboration
-from teamup_core.reconciliation_ledger import VALID_DECISION_KINDS
+from teamup_core.collaboration import _GRANT_ENDS, _MAINTENANCE_SCOPES, Collaboration
+from teamup_core.reconciliation_ledger import _ENDED_ACCESS, VALID_DECISION_KINDS
 
 SOURCES = sorted(Path(teamup_core.__file__).parent.glob("**/*.py"))
 
-DISABLED, ACCOUNT, MEMBER = "account_disabled", "account_access_ended", "member_access_ended"
+DISABLED = "account_disabled"
+# These kinds count only with the access that they name.
+PASSWORD, ADMIN, DEPLOY = (
+    f"account_access_ended:{access}" for access in ("password", "account_admin", "server_deploy")
+)
+BINDING, MEMBER = "member_access_ended:binding", "member_access_ended:member"
+# A table whose rows are different grants: the entry has to name the scope that ends.
+SCOPES = {
+    "operator_grants": ("console_read", "transcript_read"),
+    "operator_maintenance_grants": ("maintenance_read", "logs_read"),
+}
+SCOPED = "account_access_ended:<scope>"
 HIDDEN = {"visible_to_enabled", "visible_to_revoked", "visible_to_fenced"}
 CLOSED = "private_room_closed"
 
 # For each table that decides about access: the ledger kinds that keep the end of it, by the
 # column whose change can end it. "-" stands for removing a row, "+" for adding one.
 ENDS = {
-    "accounts": {"-": {DISABLED}, "disabled": {DISABLED}, "password_digest": {ACCOUNT}, "owner_id": {DISABLED}},
-    "account_sessions": {"-": {DISABLED, ACCOUNT}, "expires_at": {DISABLED, ACCOUNT}, "owner_id": {DISABLED}},
-    "account_session_renewals": {"-": {DISABLED, ACCOUNT}, "secret_digest": {ACCOUNT}},
-    "account_admin_grants": {"-": {ACCOUNT}, "owner_id": {ACCOUNT}},
-    "server_deploy_grants": {"-": {ACCOUNT}, "owner_id": {ACCOUNT}},
-    "operator_grants": {"-": {ACCOUNT}, "owner_id": {ACCOUNT}, "scope": {ACCOUNT}, "room_id": {ACCOUNT}},
-    "operator_maintenance_grants": {"-": {ACCOUNT}, "owner_id": {ACCOUNT}, "scope": {ACCOUNT}},
-    "members": {"-": {MEMBER}, "token_digest": {MEMBER, DISABLED}, "retired": {MEMBER}, "owner_id": {MEMBER}},
-    "member_bindings": {"-": {MEMBER, DISABLED}, "bound": {MEMBER}},
+    "accounts": {"-": {DISABLED}, "disabled": {DISABLED}, "password_digest": {PASSWORD}, "owner_id": {DISABLED}},
+    "account_sessions": {"-": {DISABLED, PASSWORD}, "expires_at": {DISABLED, PASSWORD}, "owner_id": {DISABLED}},
+    "account_session_renewals": {"-": {DISABLED, PASSWORD}, "secret_digest": {PASSWORD}},
+    "account_admin_grants": {"-": {ADMIN}, "owner_id": {ADMIN}},
+    "server_deploy_grants": {"-": {DEPLOY}, "owner_id": {DEPLOY}},
+    "operator_grants": {"-": {SCOPED}, "owner_id": {SCOPED}, "scope": {SCOPED}, "room_id": {SCOPED}},
+    "operator_maintenance_grants": {"-": {SCOPED}, "owner_id": {SCOPED}, "scope": {SCOPED}},
+    "members": {"-": {MEMBER}, "token_digest": {BINDING, MEMBER, DISABLED}, "retired": {MEMBER}, "owner_id": {MEMBER}},
+    "member_bindings": {"-": {MEMBER, DISABLED}, "bound": {BINDING, MEMBER}},
     "room_members": {
         "-": {"membership_revoked", MEMBER, DISABLED, *HIDDEN},
         "member_id": {"membership_revoked"}, "membership_id": {"membership_revoked"},
@@ -56,7 +74,7 @@ ENDS = {
     },
     "revoked_accounts": {"+": {DISABLED}},
     "revoked_session_digests": {"+": {DISABLED}},
-    "displaced_member_tokens": {"+": {MEMBER}},
+    "displaced_member_tokens": {"+": {BINDING}},
 }
 
 # Columns of the tables above that end nobody's access.
@@ -118,7 +136,7 @@ EXCEPTIONS = {
     ("update_trusted_pool_directly", "room_trusted_pool", "-"):
         "Known gap: an account removed from the trusted accounts is trusted again.",
     ("renew_account_session", "account_sessions", "expires_at"): "It only prolongs a live session.",
-    ("module level", "room_members", "membership_id"): "A migration that gives every membership an ID.",
+    ("_LIFECYCLE_SCHEMA", "room_members", "membership_id"): "A migration that gives every membership an ID.",
     ("_revive_private_room_tx", "room_visible_to_fences", "+"): "The successor room is new.",
     ("_revive_private_room_tx", "rooms", "visible_to_enabled"): "The successor room is new.",
     ("_purge_private_room_batch", "rooms", "production_expires_us"):
@@ -133,32 +151,53 @@ REPLAY = "reconcile_restored_database"
 
 def _statements(sql):
     """The (table, change) pairs of one SQL text; a table or column named at run time is "?"."""
-    word = r"(\w+|\?)"
-    for table in re.findall(rf"\bDELETE\s+FROM\s+{word}", sql):
-        yield table, "-"
-    for replace, table in re.findall(rf"\b(REPLACE\s+|INSERT\s+(?:OR\s+\w+\s+)?)INTO\s+{word}", sql):
-        yield table, "+"
-        if "REPLACE" in replace:
-            yield table, "-"
+    sql = re.sub(r"""["`\[](\w+)["`\]]""", r"\1", sql)
+    sql = re.sub(r"\bmain\s*\.\s*", "", sql, flags=re.IGNORECASE)
+    if re.match(
+        r"\s*(?:DELETE\s+FROM|(?:REPLACE|INSERT(?:\s+OR\s+\w+)?)\s+INTO|UPDATE(?:\s+OR\s+\w+)?(?=\s))\s*\Z",
+        sql, re.IGNORECASE,
+    ):
+        yield "?", "-"  # The table comes from somewhere else.
+    word, flags = r"([\w?]+)", re.DOTALL | re.IGNORECASE
+    found = [(table, "-") for table in re.findall(rf"\bDELETE\s+FROM\s+{word}", sql, flags)]
+    for replace, table in re.findall(rf"\b(REPLACE\s+|INSERT\s+(?:OR\s+\w+\s+)?)INTO\s+{word}", sql, flags):
+        found.append((table, "+"))
+        if "REPLACE" in replace.upper():
+            found.append((table, "-"))
     flat, before = sql, None
     while flat != before:  # A subquery has a WHERE of its own.
         flat, before = re.sub(r"\([^()]*\)", " ", flat), flat
     updates = re.findall(
         rf"\bUPDATE\s+(?:OR\s+\w+\s+)?{word}(?:\s+AS\s+\w+)?\s+SET\b(.*?)(?=\bWHERE\b|\bRETURNING\b|;|\Z)",
-        flat, re.DOTALL,
+        flat, flags,
     ) + re.findall(
         rf"\bINTO\s+{word}\b(?:(?!\bINTO\b).)*?\bDO\s+UPDATE\s+SET\b(.*?)(?=\bWHERE\b|\bRETURNING\b|;|\Z)",
-        flat, re.DOTALL,
+        flat, flags,
     )
     for table, assignments in updates:
-        for column in re.findall(rf"(?:^|,)\s*{word}\s*=", assignments):
-            yield table, column
+        columns = re.findall(rf"(?:^|,)\s*{word}\s*=", assignments)
+        found += [(table, column) for column in columns or ["?"]]
+    for table, change in found:
+        table, change = ("?" if "?" in name else name.lower() for name in (table, change))
+        # Without a scope in its text, a statement can end the grants of every scope.
+        named = [scope for scope in SCOPES.get(table, ()) if f"'{scope}'" in sql]
+        for scope in named or SCOPES.get(table, ("",)):
+            yield table, f"{change}:{scope}" if scope else change
 
 
 def _text(node):
+    """The text that an expression builds, with "?" for what is known only at run time."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else "?"
     if isinstance(node, ast.JoinedStr):
-        return "".join(part.value if isinstance(part, ast.Constant) else "?" for part in node.values)
-    return node.value
+        return "".join(_text(part) for part in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _text(node.left) + _text(node.right)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        return re.sub(r"%(?:\(\w+\))?[a-z]", "?", _text(node.left))
+    if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "format":
+        return re.sub(r"\{[^{}]*\}", "?", _text(node.func.value))
+    return "?"
 
 
 class Code:
@@ -166,38 +205,57 @@ class Code:
 
     def __init__(self, texts):
         self.changes, self.kinds, self.uses = {}, {}, {}
+        self.ended, self.passed = {}, {}  # which access goes to _end_grant, and to the record
         for text in texts:
             self._read(ast.parse(text), "module level")
+        for name, passed in self.passed.items():
+            # The same access ends and is recorded, whichever of the grants it is.
+            if self.ended.get(name) == passed:
+                self.kinds[name] |= {f"account_access_ended:{access}" for access in _GRANT_ENDS}
         self.kinds_of = {name: self._recorded(name, set()) for name in self.uses}
 
     def _read(self, node, owner):
         for child in ast.iter_child_nodes(node):
             name = owner
-            if owner == "module level" and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                name = child.name  # A function inside a function belongs to the outer one.
+            if owner == "module level":
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    name = child.name  # A function inside a function belongs to the outer one.
+                elif isinstance(child, ast.Assign) and isinstance(child.targets[0], ast.Name):
+                    name = child.targets[0].id  # SQL in a constant belongs to whoever uses it.
             changes = self.changes.setdefault(name, set())
             kinds, uses = self.kinds.setdefault(name, set()), self.uses.setdefault(name, set())
-            if isinstance(child, ast.JoinedStr) or (
-                isinstance(child, ast.Constant) and isinstance(child.value, str)
-            ):
+            if isinstance(child, (ast.Constant, ast.JoinedStr, ast.BinOp, ast.Call)):
                 changes.update(_statements(_text(child)))
-                if isinstance(child, ast.JoinedStr):
-                    for part in child.values:
-                        if isinstance(part, ast.FormattedValue):
-                            self._read(part, name)
-                continue
             if isinstance(child, ast.Attribute):
                 uses.add(child.attr)
             elif isinstance(child, ast.Name):
                 uses.add(child.id)
             elif isinstance(child, ast.Call):
-                called = getattr(child.func, "attr", getattr(child.func, "id", ""))
-                if called.startswith("_record"):
-                    kinds.update(
-                        each.value for each in child.args
-                        if isinstance(each, ast.Constant) and each.value in VALID_DECISION_KINDS
-                    )
+                kinds.update(self._kinds(child, name))
             self._read(child, name)
+
+    def _kinds(self, call, name):
+        """The ledger kinds of one ``_record…`` call, with the access if a kind has one."""
+        called = getattr(call.func, "attr", getattr(call.func, "id", ""))
+        if called == "_end_grant":
+            self.ended.setdefault(name, set()).add(ast.dump(call.args[2]))
+        if called == "_record_account_access":
+            access = call.args[2]
+            if isinstance(access, ast.Constant):
+                yield f"account_access_ended:{access.value}"
+            else:
+                self.passed.setdefault(name, set()).add(ast.dump(access))
+        elif called.startswith("_record"):
+            for each in call.args:
+                if not isinstance(each, ast.Constant) or each.value not in VALID_DECISION_KINDS:
+                    continue
+                if each.value not in _ENDED_ACCESS:
+                    yield each.value
+                for payload in call.args:
+                    if isinstance(payload, ast.Dict):
+                        for key, value in zip(payload.keys, payload.values, strict=True):
+                            if getattr(key, "value", None) == "access" and isinstance(value, ast.Constant):
+                                yield f"{each.value}:{value.value}"
 
     def _recorded(self, name, seen):
         """The kinds a function writes itself or through helpers named ``_record…``."""
@@ -214,10 +272,11 @@ class Code:
         found, used = set(), set()
         for function, changes in self.changes.items():
             for table, change in changes:
-                if table == "?" or change == "?" and table in ENDS:
+                what, _, scope = change.partition(":")
+                if table == "?" or what == "?" and table in ENDS:
                     kinds = set()
-                elif change in ENDS.get(table, ()):
-                    kinds = ENDS[table][change]
+                elif what in ENDS.get(table, ()):
+                    kinds = {kind.replace("<scope>", scope) for kind in ENDS[table][what]}
                 else:
                     continue
                 self._follow(function, (table, change), kinds, exceptions, found, used, set())
@@ -254,7 +313,20 @@ def test_every_table_and_column_is_classified(tmp_path):
     assert not set(ENDS) & OTHER_TABLES
     for table, ends in ENDS.items():
         assert schema[table] == (set(ends) - {"-", "+"}) | HARMLESS.get(table, set()), table
-        assert set().union(*ends.values()) <= VALID_DECISION_KINDS
+        assert {kind.partition(":")[0] for kind in set().union(*ends.values())} <= VALID_DECISION_KINDS
+
+
+def test_every_grant_has_its_own_access_in_the_ledger():
+    """A new grant or scope needs an access of its own, and the statement that ends it."""
+    assert set(_GRANT_ENDS) | {"password"} == _ENDED_ACCESS["account_access_ended"]
+    assert set(SCOPES["operator_maintenance_grants"]) == set(_MAINTENANCE_SCOPES)
+    assert {scope for scopes in SCOPES.values() for scope in scopes} < set(_GRANT_ENDS)
+    for access, sql in _GRANT_ENDS.items():
+        ((table, change),) = _statements(sql)
+        what, _, scope = change.partition(":")
+        assert {kind.replace("<scope>", scope) for kind in ENDS[table][what]} == {
+            f"account_access_ended:{access}"
+        }
 
 
 def test_every_operation_that_ends_access_is_recorded_or_an_exception(sources):
@@ -277,7 +349,10 @@ def test_every_operation_that_ends_access_is_recorded_or_an_exception(sources):
         )''',
     '''self._record_access_ended(
                     connection, "room_made_private",
-                    {"room_id": room_id, "policy_revision": new_revision},
+                    {
+                        "room_id": room_id, "policy_revision": new_revision,
+                        "trusted": self._trusted_owners(connection, room_id),
+                    },
                 )''',
 ])
 def test_a_record_that_is_taken_out_is_noticed(sources, record):
@@ -290,6 +365,28 @@ def test_a_record_that_is_taken_out_is_noticed(sources, record):
     ('connection.execute("DELETE FROM operator_grants WHERE owner_id = ?", (owner,))', True),
     ('connection.execute(f"DELETE FROM {name} WHERE owner_id = ?", (owner,))', True),
     ('connection.execute("UPDATE rooms SET name = (SELECT 1 WHERE 1), visibility = ?", (new,))', True),
+    ('connection.execute("delete from operator_grants where owner_id = ?", (owner,))', True),
+    ("connection.execute('DELETE FROM \"operator_grants\" WHERE owner_id = ?', (owner,))", True),
+    ('connection.execute("DELETE FROM main.[members]")', True),
+    ('connection.execute("update `accounts` set password_digest = ?", (new,))', True),
+    ('connection.execute("DELETE FROM {} WHERE owner_id = ?".format(name), (owner,))', True),
+    ('connection.execute("DELETE FROM %s" % name)', True),
+    ('connection.execute("DELETE FROM " + name)', True),
+    ('connection.execute("UPDATE rooms SET " + name)', True),
+    ('sql = "DELETE FROM "\n    connection.execute(sql + name)', True),
+    (('connection.execute("DELETE FROM server_deploy_grants")\n'
+     '    self._record_account_access(connection, owner, "console_read")'), True),
+    (('connection.execute("DELETE FROM server_deploy_grants")\n'
+     '    self._record_account_access(connection, owner, "server_deploy")'), False),
+    (("connection.execute(\"DELETE FROM operator_grants WHERE scope = 'transcript_read'\")\n"
+     '    self._record_account_access(connection, owner, "console_read")'), True),
+    (("connection.execute(\"DELETE FROM operator_grants WHERE scope = 'console_read'\")\n"
+     '    self._record_account_access(connection, owner, "console_read")'), False),
+    (('connection.execute("DELETE FROM operator_grants")\n'
+     '    self._record_account_access(connection, owner, "console_read")'), True),
+    ('self._end_grant(connection, owner, name)\n    self._record_account_access(connection, owner, new)', True),
+    (('connection.execute("UPDATE members SET retired = 1")\n'
+     '    self._record_binding_ended(connection, owner, 1)'), True),
     ('self._end_grant(connection, owner, "console_read")', True),
     ('self._end_grant(connection, owner, "logs_read")\n    self._record_ledger("private_room_closed", {}, now)', True),
     ('self._revoke_grant(connection, owner, "console_read")', False),

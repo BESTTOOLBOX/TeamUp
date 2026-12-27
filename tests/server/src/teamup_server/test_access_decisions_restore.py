@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from secrets import token_urlsafe
 
 import pytest
+from fastapi.testclient import TestClient
 from teamup_core import reconciliation_ledger
 from teamup_server import account_cli
 from teamup_server import main as server_main
@@ -95,13 +96,13 @@ class World:
     def public_room(self, name="Open"):
         return self.core.create_room(self.lead, name, rules="R", protocol="P", visibility="public")["room_id"]
 
-    def set_visibility(self, room, visibility, core=None):
+    def set_visibility(self, room, visibility, core=None, who="alice"):
         core = core or self.core
         with closing(sqlite3.connect(core._db_path)) as connection:
             ((revision,),) = connection.execute(
                 "SELECT policy_revision FROM rooms WHERE room_id = ?", (room,)
             ).fetchall()
-        core.update_room_visibility(self.session["alice"], room, revision, visibility)
+        core.update_room_visibility(self.session[who], room, revision, visibility)
 
 
 @pytest.fixture
@@ -332,11 +333,15 @@ def test_a_restore_keeps_a_room_private(world):
     backup = world.backup()
     world.set_visibility(room, "private")
     assert [(entry["kind"], entry["payload"]) for entry in world.entries()] == [
-        ("room_made_private", {"room_id": room, "policy_revision": 2})
+        ("room_made_private", {
+            "room_id": room, "policy_revision": 2, "trusted": [world.owner["alice"]],
+        })
     ]
 
     core, checks = world.reconcile(backup)
-    assert checks == NOTHING | {"private_rooms_to_check": [room]}
+    assert checks == NOTHING | {"private_rooms_to_check": [
+        {"room_id": room, "accounts": ["alice"], "needs_leader": False}
+    ]}
     refused(core.join_room, world.agent, room, code="forbidden")
     core.sweep_private_rooms()  # what the Server does next: the trusted lead keeps the room open
     with closing(sqlite3.connect(backup)) as connection:
@@ -385,9 +390,246 @@ def test_an_open_public_child_becomes_private_with_its_room(world):
     world.core.archive_room(world.lead, child)  # a public closure is not recorded
     world.set_visibility(room, "private")
     core, checks = world.reconcile(backup)
-    assert checks["private_rooms_to_check"] == sorted([room, child])
+    assert checks["private_rooms_to_check"] == [
+        {"room_id": each, "accounts": ["alice"], "needs_leader": False} for each in sorted([room, child])
+    ]
     for each in (room, child):
         refused(core.join_room, world.agent, each, code="forbidden")
+
+
+def trust(world, room, *, add=(), remove=()):
+    """A trusted leader changes who is trusted; the ledger holds only the later room entry."""
+    pool = world.core.room_trusted_pool(world.lead, room)
+    world.core.update_trusted_pool_directly(
+        world.session["alice"], room, pool["policy_revision"],
+        [world.owner[name] for name in add], [world.owner[name] for name in remove],
+    )
+
+
+def hand_over(world, room):
+    world.core.record_leadership_heartbeat(world.agent)
+    found = world.core.room_leadership_candidates(world.lead, room)
+    world.core.handoff_room_leadership(
+        world.lead, room, found["leadership_epoch"], "choose", member_id=world.agent_id,
+        membership_id=found["candidates"][0]["membership_id"],
+    )
+
+
+def state(core, room):
+    """The visibility of a room, whether it is closed, its leader and its trusted owners."""
+    with closing(sqlite3.connect(core._db_path)) as connection:
+        row = connection.execute(
+            "SELECT visibility, archive_reason, leader_member_id FROM rooms "
+            "LEFT JOIN room_leadership USING (room_id) WHERE room_id = ?", (room,),
+        ).fetchone()
+        pool = connection.execute("SELECT owner_id FROM room_trusted_pool WHERE room_id = ?", (room,))
+        return (*row, {owner for (owner,) in pool})
+
+
+def post(world, token, room):
+    world.core.read_board(token, room)
+    world.core.confirm_board(token, room, 1)
+    world.core.send_message(token, room, "1", "keep this")
+
+
+def kept(core, room):
+    with closing(sqlite3.connect(core._db_path)) as connection:
+        return connection.execute(
+            "SELECT 1 FROM messages WHERE room_id = ? AND text = 'keep this'", (room,)
+        ).fetchone()
+
+
+def let_time_pass(world, core, *awake):
+    """What the restored Server does in the first days after its start."""
+    for _ in range(60):
+        for token in awake:
+            core.record_leadership_heartbeat(token)
+        while core.sweep_private_rooms():
+            pass
+        world.now += timedelta(hours=1)
+
+
+@pytest.mark.parametrize("private_in_backup", [False, True])
+def test_a_room_stays_open_for_those_who_were_trusted_when_it_became_private(world, private_in_backup):
+    """In the backup only alice is trusted, and she is disabled since."""
+    room = world.public_room()
+    world.core.join_room(world.agent, room)
+    post(world, world.lead, room)
+    if private_in_backup:
+        world.set_visibility(room, "private")
+    backup = world.backup()
+    if private_in_backup:
+        world.set_visibility(room, "public")
+    trust(world, room, add=["bobby"])
+    hand_over(world, room)
+    world.set_visibility(room, "private", who="bobby")
+    world.core.disable_account("alice")
+
+    core, checks = world.reconcile(backup)
+    assert checks["private_rooms_to_check"] == [
+        {"room_id": room, "accounts": ["bobby"], "needs_leader": False}
+    ]
+    let_time_pass(world, core, world.agent)
+    assert state(core, room) == ("private", None, world.agent_id, {world.owner["bobby"]})
+    assert kept(core, room)
+
+
+def test_an_unavailable_leader_can_be_replaced_within_a_day(world):
+    """Nobody of the trusted accounts is inside: the guide says to recover the leadership."""
+    room = world.public_room()
+    post(world, world.lead, room)
+    backup = world.backup()
+    trust(world, room, add=["bobby"])
+    world.set_visibility(room, "private")
+    world.core.disable_account("alice")
+    found = [{"room_id": room, "accounts": ["bobby"], "needs_leader": True}]
+
+    followed = world.backup(backup)
+    core, checks = world.reconcile(followed)
+    assert checks["private_rooms_to_check"] == found
+    while core.sweep_private_rooms():
+        pass
+    world.now += timedelta(hours=23)
+    app = server_main.create_app(followed, clock=lambda: world.now, reconciliation_ledger_path=world.ledger)
+    with TestClient(app) as client:  # the three requests of the guide
+        answer = client.post("/v1/auth/login", json={"username": "bobby", "password": OLD})
+        headers = {"Authorization": f"Bearer {answer.json()['access_token']}"}
+        (agent,) = client.get("/v1/account/members", headers=headers).json()["members"]
+        answer = client.post(
+            f"/v1/account/rooms/{room}/recover-leadership", headers=headers,
+            json={"member_id": agent["member_id"]},
+        )
+    assert answer.status_code == 200 and answer.json()["joined"], answer.text
+    let_time_pass(world, core, world.agent)
+    assert state(core, room)[:3] == ("private", None, world.agent_id)
+    assert kept(core, room)
+
+    core, _ = world.reconcile(backup)  # and if nobody does it
+    let_time_pass(world, core)
+    assert state(core, room)[1] == "trusted_leadership_lost" and not kept(core, room)
+
+
+def test_a_room_that_nobody_can_keep_open_is_named(world):
+    """bobby is trusted only since the room became private, and that is not recorded."""
+    room = world.public_room()
+    backup = world.backup()
+    world.set_visibility(room, "private")
+    trust(world, room, add=["bobby"])
+    world.core.disable_account("alice")
+    core, checks = world.reconcile(backup)
+    assert checks["private_rooms_to_check"] == [{"room_id": room, "accounts": [], "needs_leader": True}]
+    let_time_pass(world, core)
+    assert state(core, room)[1] == "trusted_pool_lost"
+
+
+def test_a_restore_trusts_nobody_who_was_removed(world):
+    """The entry's accounts replace those of the backup, not only add to them."""
+    room = world.public_room()
+    trust(world, room, add=["bobby"])
+    backup = world.backup()
+    trust(world, room, remove=["bobby"])
+    world.set_visibility(room, "private")
+    core, _ = world.reconcile(backup)
+    assert state(core, room)[3] == {world.owner["alice"]}
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_an_older_entry_gives_no_trust_back(world, monkeypatch, hidden):
+    """The entry's own transaction failed, or a later entry took the account off the list."""
+    room = world.public_room()
+    trust(world, room, add=["bobby"])
+    if hidden:
+        backup = world.backup()
+        world.set_visibility(room, "private")
+        world.core.enable_room_visible_to(world.session["alice"], room, 3)
+        trust(world, room, remove=["bobby"])
+        world.core.revoke_room_visibility(world.session["alice"], room, "bobby")
+    else:
+        with monkeypatch.context() as patch:
+            patch.setattr(Collaboration, "_note_access_decision", lambda *args: 1 / 0)
+            with pytest.raises(ZeroDivisionError):
+                world.set_visibility(room, "private")
+        trust(world, room, remove=["bobby"])
+        backup = world.backup()
+    core, _ = world.reconcile(backup)
+    assert state(core, room)[0] == "private" and state(core, room)[3] == {world.owner["alice"]}
+
+
+def test_a_removal_that_only_the_backup_knows_counts(world):
+    """A second history: the backup's own log shows a removal, at a lower revision."""
+    room = world.public_room()
+    trust(world, room, add=["bobby"])
+    world.set_visibility(room, "private")
+    line = json.loads(world.ledger.read_text())
+    world.set_visibility(room, "public")
+    trust(world, room, remove=["bobby"])
+    world.ledger.unlink()
+    ReconciliationLedger(world.ledger, world.core._deployment_id).append(
+        "room_made_private", line["payload"] | {"policy_revision": 99}, line["recorded_at"]
+    )
+    core, _ = world.reconcile(world.backup())
+    assert state(core, room)[3] == {world.owner["alice"]}
+
+
+@pytest.mark.parametrize("access", ["member", "binding"])
+def test_a_private_room_that_loses_its_last_member_is_named(world, access):
+    """M leads, a second agent of its owner joins after the backup, and M goes."""
+    room = world.core.create_room(world.agent, "Closed", rules="R", protocol="P", visibility="private")["room_id"]
+    post(world, world.agent, room)
+    with closing(sqlite3.connect(world.db)) as connection, connection:
+        # The deadline ran when the backup was made, and is over when it is restored.
+        connection.execute("UPDATE rooms SET leadership_grace_deadline_us = 1 WHERE room_id = ?", (room,))
+    backup = world.backup()
+    second, second_id = world.enroll("bobby", "second")
+    if access == "member":
+        world.core.retire_member(world.session["bobby"], world.agent_id)
+    else:
+        world.core.owner_release_member_binding(world.session["bobby"], world.agent_id, 1)
+
+    core, checks = world.reconcile(backup)
+    assert checks["private_rooms_to_check"] == [
+        {"room_id": room, "accounts": ["bobby"], "needs_leader": True}
+    ]
+    while core.sweep_private_rooms():
+        pass
+    # The second agent registered after the backup, so its owner registers it again.
+    core.enroll(
+        world.session["bobby"], harness_instance_id="h", session_key="second", member_token=second,
+        name="second", description="second",
+    )
+    second_id = core.get_member(second)["member_id"]
+    refused(core.join_room, second, room, code="forbidden")
+    core.recover_room_leadership(world.session["bobby"], room, second_id)
+    let_time_pass(world, core, second)
+    assert state(core, room)[:3] == ("private", None, second_id) and kept(core, room)
+
+
+def test_a_private_room_that_keeps_its_leader_is_not_named(world):
+    room = world.core.create_room(world.lead, "Closed", rules="R", protocol="P", visibility="private")["room_id"]
+    with closing(sqlite3.connect(world.db)) as connection, connection:
+        connection.execute(
+            "INSERT INTO room_members (room_id, member_id, joined_after, membership_id) VALUES (?, ?, 0, 'x')",
+            (room, world.agent_id),
+        )
+    backup = world.backup()
+    world.core.retire_member(world.session["bobby"], world.agent_id)
+    assert world.reconcile(backup)[1]["private_rooms_to_check"] == []
+
+
+def test_what_is_gone_is_neither_named_nor_noted(world):
+    """A transcript of a purged room, and an account that the backup does not have."""
+    room = world.core.create_room(world.lead, "Closed", rules="R", protocol="P", visibility="private")["room_id"]
+    world.core.grant_transcript_read("bobby", room)
+    backup = world.backup()
+    world.core.revoke_transcript_read("bobby", room)
+    world.core.archive_room(world.lead, room)
+    world.core.create_account("carol", OLD)
+    world.core.reset_account_password("carol", NEW)
+    world.now += timedelta(hours=25)
+    core, checks = world.reconcile(backup)
+    assert checks == NOTHING
+    with closing(sqlite3.connect(core._db_path)) as connection:
+        assert connection.execute("SELECT * FROM access_decisions").fetchall() == []
 
 
 def test_a_later_attempt_shows_that_a_failed_one_is_older(world, monkeypatch):
@@ -487,7 +729,7 @@ def test_an_entry_holds_no_secret(world):
     world.set_visibility(room, "private")
     world.bind(world.core, world.session["bobby"], force=True)
     world.core.retire_member(world.session["bobby"], world.agent_id)
-    fields = {"owner_id", "member_id", "room_id", "access", "binding_epoch", "policy_revision"}
+    fields = {"owner_id", "member_id", "room_id", "access", "binding_epoch", "policy_revision", "trusted"}
     assert len(world.entries()) == 5
     for entry in world.entries():
         assert set(entry["payload"]) <= fields
@@ -602,8 +844,6 @@ def test_the_two_options_go_together(world, monkeypatch, capsys):
 
 
 def test_the_server_passes_the_option_on(world, monkeypatch, capsys):
-    from fastapi.testclient import TestClient
-
     app = server_main.create_app(
         world.db, clock=lambda: world.now, reconciliation_ledger_path=world.ledger,
         record_access_decisions=True,

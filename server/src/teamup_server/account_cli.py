@@ -33,7 +33,7 @@ def parser() -> argparse.ArgumentParser:
     accounts.add_argument(
         "--record-access-decisions", action="store_true",
         help="With 'reset-password' and the 'revoke-' commands: record the decision in the ledger. "
-        "Use it if, and only if, the Server runs with this option",
+        "Use it if the Server runs with this option, or if the command asks for it",
     )
     commands = accounts.add_subparsers(dest="command", required=True)
     for name in (
@@ -66,8 +66,9 @@ def check_ledger(args: argparse.Namespace) -> None:
         if args.ledger is not None and not args.record_access_decisions:
             raise ValueError(
                 "--ledger applies only to disable, unless --record-access-decisions is given too. "
-                f"Nothing was changed. Use both for {args.command} if, and only if, the Server runs "
-                "with --record-access-decisions; earlier releases refuse a ledger with such an entry."
+                f"Nothing was changed. Use both for {args.command} if the Server runs with "
+                "--record-access-decisions, or if the command without them asks for both. Otherwise "
+                "leave --ledger out; earlier releases refuse a ledger with such an entry."
             )
         if args.record_access_decisions and args.ledger is None:
             raise ValueError("--record-access-decisions needs --ledger. Nothing was changed.")
