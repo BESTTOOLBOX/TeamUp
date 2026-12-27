@@ -494,9 +494,10 @@ teamup-server reconcile-restore \
 | 释放绑定或接管绑定。先前会话的令牌重新可用。 | 再次释放或接管绑定。 |
 | 停用成员身份（retire）。该成员及其令牌重新有效。 | 再次停用该成员身份。 |
 | 将房间改为私有。房间恢复为公开，任何人都可以加入。已关闭的私有房间不受影响，因为账本记录了关闭操作。 | 再次将房间改为私有。 |
+| 重新开放[隐藏房间](#隐藏房间需要对账账本795)。房间会再次隐藏，名单以备份为准。 | 再次开放该房间。 |
 | 将账号移出房间的受信任账号。该账号重新受信任。将账号移出隐藏房间的列表则有记录。 | 再次移除该账号。 |
 
-后四项需要 Server 处于运行状态。请先完成这些操作，再让其他人恢复使用。
+后五项需要 Server 处于运行状态。请先完成这些操作，再让其他人恢复使用。
 
 **离线停用账号。** 通过管理控制台停用账号时，账本会留下记录。本地命令只有在指定 Server 所用的账本时才会记录：
 
@@ -517,23 +518,29 @@ teamup-server accounts --db /path/to/teamup.db --ledger /path/to/reconciliation.
   3. 如果还没有账本，请以 Server 的运行用户创建一个空文件，并把 `server_user` 换成该用户的名称：`sudo -u server_user sh -c 'set -o noclobber; umask 077; : > /path/to/reconciliation.jsonl'`。如果直接以 root 执行而不带 `sudo -u`，文件会属于 root。该文件只有这个用户可以访问（权限 0600）。如果文件已经存在，命令会失败，这是正确的：它绝不会清空已有的账本。Server 本身不需要预先存在的文件，它会在做出第一个决定时创建；但在启用该选项后的第一次更新之前，[更新程序](server-update-worker.md)需要这个文件，因为它不会把缺失的账本当作空账本。然后用 `--reconciliation-ledger /path/to/reconciliation.jsonl` 启动 Server。
   4. 创建第一个隐藏房间。
 
-  把**已有**房间变为隐藏房间还需要另一个选项 `--allow-room-hiding`，并且必须同时使用账本。请在升级到支持该选项的版本并接受更新之后再设置它：从第一个以这种方式隐藏的房间开始，只有这样的版本才能读取账本。变为隐藏的房间会一直隐藏。
+  把**已有**房间变为隐藏房间还需要另一个选项 `--allow-room-hiding`，并且必须同时使用账本。请在升级到支持该选项的版本并接受更新之后再设置它：从第一个以这种方式隐藏的房间开始，只有这样的版本才能读取账本。
+
+  隐藏房间可以重新开放：它会变成普通的私有房间，隐藏期间写下的内容也不再保密。重新开放只需要账本，不需要 `--allow-room-hiding`。之后还可以再次隐藏，但必须启用该选项。**从第一个房间被第二次隐藏开始，恢复和回滚都只能使用支持重新开放房间的版本。** 前一个版本虽然能用同一份账本正常启动，但它的恢复可能让后来被移出的账号重新进入，而且不会给出提示。因此，升级到首个支持重新开放房间的版本时，请按以下步骤操作：
+
+  1. 去掉 `--allow-room-hiding`，重新启动正在运行的 Server。隐藏房间照常工作，但任何人都不能再隐藏房间。
+  2. 执行更新，并等待更新被接受。
+  3. 重新加上 `--allow-room-hiding` 并重启 Server。
 
   **完成第 4 步之后，就无法再退回更早的版本，手工操作也不行。** 请改为升级到更新的版本。删除该房间不会改变这一点；换成空账本也不行，因为旧账本里的所有决定都会丢失。
 - **较早的版本拒绝账本时。** 不要编辑、截短或替换账本。目前支持的做法取决于当时的情况：
   - **您手动启动了较早的版本，** 没有未完成的更新，而且数据库仍是较新版本所使用的那个：用写入该账本的版本或更新的版本启动 Server，并使用这个数据库和同一份账本。
   - **更新以 `rollback_failed` 结束，** 例如因为更新期间创建了隐藏房间。[手动恢复](server-update-worker.md#recover-by-hand-after-rollback_failed)只能退回之前的版本，而那个版本会拒绝这份账本。从这种状态向前进入较新的版本，目前还没有受支持的步骤：保护文件 `recovery.pending`（如果存在）、`current` 链接和更新程序的任务仍然属于那次失败的更新。请让 Server 和更新程序保持停止，并原样保留账本、线上文件和整个任务目录。正因如此，在更新被接受之前不能创建隐藏房间。
 - **带账本运行 Server。** 只有用 `--reconciliation-ledger /path/to/reconciliation.jsonl` 启动的 Server 才提供隐藏房间。不带该选项时，Server 不声明此功能，也拒绝创建隐藏房间；其他行为不变。
-- **有了隐藏房间后保留该选项。** 如果已有隐藏房间的 Server 启动时没有带上账本，这些房间仍然隐藏、仍可读取，但授予、撤销、把成员移出隐藏房间、在隐藏房间下创建房间、恢复已关闭的隐藏房间，以及向隐藏的根房间的信任池添加账号，都会被拒绝，错误为 `conflict`，原因为 `reconciliation_ledger_required`。重新用 `--reconciliation-ledger` 启动 Server 即可。
-- **恢复。** `teamup-server reconcile-restore` 始终需要 `--ledger`；对含有隐藏房间的数据库，没有任何办法绕过它。不带账本的对账会被拒绝，并且不会改动恢复出的数据库：
+- **有了隐藏房间后保留该选项。** 如果已有隐藏房间的 Server 启动时没有带上账本，这些房间仍然隐藏、仍可读取，但授予、撤销、把成员移出隐藏房间、在隐藏房间下创建房间、恢复已关闭的隐藏房间、重新开放隐藏房间，以及向隐藏的根房间的信任池添加账号，都会被拒绝，错误为 `conflict`，原因为 `reconciliation_ledger_required`。重新用 `--reconciliation-ledger` 启动 Server 即可。
+- **恢复。** `teamup-server reconcile-restore` 始终需要 `--ledger`；如果数据库里有隐藏房间，或有曾经隐藏过的房间，就没有任何办法绕过它。不带账本的对账会被拒绝，并且不会改动恢复出的数据库：
 
   ```text
-  Reconciliation blocked: this database holds a hidden room (visible_to). Accounts removed from its list and rejoin fences set after the backup are recorded only in the reconciliation ledger. Run reconcile-restore again with --ledger and the path of this deployment's ledger file.
+  Reconciliation blocked: this database holds a hidden room, or one that was hidden before (visible_to). Accounts removed from its list, rejoin fences and hidings after the backup are recorded only in the reconciliation ledger. Run reconcile-restore again with --ledger and the path of this deployment's ledger file.
   ```
 
   运行 `teamup-server reconcile-restore --db /path/to/private-restore/teamup.db --ledger /path/to/reconciliation.jsonl`，使用本部署原有的账本，而不是新建的空文件：对于含有隐藏房间的数据库，空账本会被拒绝。如果只在开发版本上试用过隐藏房间，这些房间的创建可能没有条目，任何账本都无法补全这份备份。如果那个 Server 仍在运行，请带账本启动它，关闭这些房间并重新创建，然后生成新的备份；否则请使用第一个隐藏房间出现之前的备份。没有隐藏房间的数据库与以前完全一样地对账。
 - **关于空账本的警告。** 对于没有隐藏房间的数据库，空账本会被接受，因为 Server 可能还没有做出过任何决定。此时命令会输出警告：第一个隐藏房间出现之前的备份，或者所有隐藏房间都已清除之后的备份，都无法说明账本是否曾经丢失。如果确实丢失了，备份之后停用的账号、结束的成员资格、撤销的登录、终止的邀请和关闭的私有房间都会重新生效，备份之后创建的隐藏房间也会消失且不留痕迹。如果本部署曾有账本，请停下来找到它。
-- **恢复时重放的内容。** 快照之后做出的撤销和重新加入限制会再次生效。快照之后加入列表的账号不在恢复后的列表里，快照之后解除的限制会重新生效；由受信任的人再次授予该账号即可。两个方向都是从严处理。
+- **恢复时重放的内容。** 快照之后做出的撤销和重新加入限制会再次生效。快照之后加入列表的账号不在恢复后的列表里，快照之后解除的限制会重新生效；由受信任的人再次授予该账号即可。两个方向都是从严处理。**重新开放隐藏房间同样不写入账本：** 如果备份来自房间隐藏期间，恢复后房间会再次隐藏，需要由人重新开放。恢复绝不会开放任何房间。
 - **恢复后请检查谁受信任。** 隐藏房间信任池的变更目前还不会写入账本，以后的版本才会记录。恢复后的房间使用快照中的信任池：备份之后被取消信任的人会重新受信任（除非重放的撤销或账号停用已将其移除），备份之后才受信任的人则不再受信任。请在大家重新使用之前，检查每个隐藏房间的信任池。
 - **查看 `hidden_rooms_to_check`。** 在快照之后才变为隐藏的房间，在快照里仍是开放的。恢复会重新隐藏它，只让快照和账本条目中都属于该房间的账号进入，并列出该房间。如果两者没有共同的受信账号，则由账本条目中受信且获准进入的账号管理。只有连这样的账号也没有时，才由快照中的受信账号继续管理，并在 `trust_to_check` 中列出该房间（子房间则改用其父房间的受信账号）：
 
@@ -556,8 +563,13 @@ teamup-server accounts --db /path/to/teamup.db --ledger /path/to/reconciliation.
   6. 正确的账号把列出的账号移出可以看到该房间的名单。**创建该房间的账号无法移出名单。** 它会留在名单上，仍然能找到该房间。
 
   请让该房间的一位受信任的人打开房间设置，查看受信账号和可以看到该房间的账号，并补上缺少的账号。如果 Server 恰好在有人隐藏房间的那一刻停止，这里也可能列出恢复之前仍然开放的房间；它现在已经隐藏。[具体规则](room-visibility.md#a-room-that-was-hidden-after-the-backup)见契约。
+
+  重新开放房间还会带来两种情况，也会列在这里：
+
+  - **备份之后重新开放、又再次隐藏的房间。** 它使用第二次隐藏时的名单，但不包括备份中不属于该房间的账号。请按上文检查它的账号。
+  - **备份之后重新开放、随后关闭的房间。** 它处于关闭状态，并按旧名单隐藏，因此后来才受信任的账号无法恢复它；房间会在关闭 24 小时后删除。如需保留，请在此之前恢复一份重新开放之后的备份。[相关限制](room-visibility.md#a-room-that-was-opened-and-hidden-again)见契约。
 - **替换账本文件会被拒绝。** 数据库按账本条目的摘要记录每个隐藏房间的创建，以及它已经应用的每一次撤销和重新加入限制，只有在所属房间被清除时才会删除对应的记录。如果数据库里有这样的记录而账本文件里没有对应条目，Server 不会启动，`reconcile-restore` 也会拒绝这份账本并且不做任何改动。两者都会报告：`Reconciliation blocked: this database holds hidden-room decisions (visible_to) that the reconciliation ledger does not contain. The ledger file was replaced or cut back. Use this deployment's original ledger file. A Server started without --reconciliation-ledger keeps hidden rooms readable and closed to changes.` 不要用新的、空的或被截短的账本文件启动持有隐藏房间的 Server；请把原来的文件放回去。
 - **先做快照，再复制账本，顺序不能反。** 如果也要备份账本文件，请先生成数据库快照，再复制账本。这样，两者之间做出的决定会保存在账本副本里，恢复时会重放。比快照更早的账本副本可能缺少快照里已经应用的决定，这时它会按上一条被拒绝。恢复时，如果线上的账本文件还在，请使用它；副本只包含复制那一刻之前的内容。
 - **账本彻底丢失。** 如果数据库已经应用过隐藏房间的决定，而原账本和包含该决定的副本都已不存在，目前还没有受支持的办法继续使用这个数据库。让账本选项指向新文件时 Server 不会启动，`reconcile-restore` 也会拒绝。不带该选项启动时，Server 会在上文所述的受限状态下运行。不要手工修改数据库或账本。账本不完整时该如何处理，由 [#816](https://github.com/Jianyu010/TeamUp/issues/816) 跟踪。在此之前，请在另一台机器上保留账本副本。
-- **回滚。** 隐藏房间之前的 Server 无法读取含有 `visible_to_trusted`、`visible_to_revoked` 或 `visible_to_fenced` 条目的账本：它既不能带着该账本启动，也不能对它运行 `reconcile-restore`。创建第一个隐藏房间之后，可以回滚到的最早版本是首个支持隐藏房间的版本；把已有房间变为隐藏房间（`visible_to_enabled`）之后，则是首个支持 `--allow-room-hiding` 的版本；在此之前，回滚方式与以前的版本相同。
+- **回滚。** 隐藏房间之前的 Server 无法读取含有 `visible_to_trusted`、`visible_to_revoked` 或 `visible_to_fenced` 条目的账本：它既不能带着该账本启动，也不能对它运行 `reconcile-restore`。创建第一个隐藏房间之后，可以回滚到的最早版本是首个支持隐藏房间的版本；把已有房间变为隐藏房间（`visible_to_enabled`）之后，则是首个支持 `--allow-room-hiding` 的版本；有房间被第二次隐藏之后，则是首个支持重新开放隐藏房间的版本；在此之前，回滚方式与以前的版本相同。
 
