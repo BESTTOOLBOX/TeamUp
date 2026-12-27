@@ -4,8 +4,11 @@ import hmac
 import ipaddress
 import json
 import os
+import secrets
 import ssl
+import stat
 import sys
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,13 +19,58 @@ if sys.platform != "win32":
     import fcntl
 
 from ._connection import SSHSettings
-from ._local import LocalError, lock_endpoint, private_file
+from ._local import (
+    LocalError,
+    SocketPathError,
+    lock_endpoint,
+    private_file,
+    require_socket_path,
+)
 from ._protocol import decode_json, is_secret, is_string, is_uuid
 from .wake_driver import HARNESS_KINDS
 
 
 class ConfigError(Exception):
     """Invalid TeamUp Client configuration."""
+
+
+class ProfilePathTooLong(ConfigError):
+    """The ``client`` or ``server`` socket of a new profile would be ``over`` bytes too long."""
+
+    def __init__(self, message, socket, over):
+        super().__init__(message)
+        self.socket = socket
+        self.over = over
+
+
+class ProfileLocationError(ConfigError):
+    """The original profile cannot be created where it belongs."""
+
+
+class ProfileDestinationChanged(ConfigError):
+    """The profile now names another Server than the Workspace this Client holds (#573)."""
+
+
+def require_workspace_destination(config, held, held_key=None):
+    """Refuse a sign-in profile that names another Server than a held Workspace.
+
+    ``held`` is None when the Console holds no Workspace, else a one-item tuple
+    with that Workspace's destination. The comparison is of what
+    ``ClientConfig.destination`` reports, so a change the panel cannot show (an
+    SSH user or key, a CA file) is not a change of destination.
+
+    A destination that is not fit to show is None, and two different Servers
+    can both be None. Those are told apart by ``held_key``, the held profile's
+    ``destination_key``, which stays inside the Client. Without a key, an
+    unshowable held destination matches nothing.
+    """
+    if held is None:
+        return
+    same = config.destination == held[0]
+    if same and held[0] is None:
+        same = held_key is not None and config.destination_key == held_key
+    if not same:
+        raise ProfileDestinationChanged("Server destination changed under a held Workspace")
 
 
 @dataclass(frozen=True)
@@ -80,6 +128,58 @@ class ClientConfig:
             if self.managed_ssh.ssh_port or self.managed_ssh.identity_file:
                 transport += f"\0{self.managed_ssh.ssh_port}\0{self.managed_ssh.identity_file}"
         return hashlib.sha256(transport.encode()).hexdigest()
+
+    @property
+    def destination(self) -> dict | None:
+        """Display-safe transport and destination of this profile (#573).
+
+        The one place that turns a profile into text a person may be shown.
+        It reports the origin, or the SSH host and TeamUp port, and never a
+        path, an SSH user, a credential or URL userinfo. None means that no
+        value is fit to show.
+        """
+        if self.managed_ssh is not None:
+            host = self.managed_ssh.host.rpartition("@")[2]
+            port = self.managed_ssh.remote_port
+            if not _display_text(host) or type(port) is not int or not 1 <= port <= 65535:
+                return None
+            return {"transport": "ssh", "host": host, "port": port}
+        try:
+            origin = server_origin(self.server_url)
+        except ConfigError:
+            return None
+        if not _display_text(origin):
+            return None
+        if origin.startswith("https://"):
+            return {"transport": "https", "origin": origin}
+        result: dict = {"transport": "http", "origin": origin}
+        if self.server_socket is not None:
+            result["private_socket"] = True
+        return result
+
+
+    @property
+    def destination_key(self) -> tuple:
+        """What ``destination`` is derived from, for comparison only (#573).
+
+        It tells apart two profiles whose destination is not fit to show. It
+        holds the configured URL as written, so it is private: never send it
+        to a Console, a host or a log.
+        """
+        if self.managed_ssh is not None:
+            return ("ssh", self.managed_ssh.host.rpartition("@")[2], self.managed_ssh.remote_port)
+        return ("url", self.server_url, self.server_socket is not None)
+
+
+DESTINATION_TEXT_LIMIT = 300
+
+
+def _display_text(value):
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= DESTINATION_TEXT_LIMIT
+        and not any(unicodedata.category(char) in {"Cc", "Cf"} for char in value)
+    )
 
 
 def server_origin(value):
@@ -343,17 +443,86 @@ def _parse(path, data, *, load_trust=True):
     )
 
 
+def _require_new_socket_path(path, socket="client"):
+    """Refuse to create a profile whose Client could not open its socket."""
+    try:
+        require_socket_path(path)
+    except SocketPathError as error:
+        raise ProfilePathTooLong(str(error), socket, error.over) from None
+
+
+def require_connection_paths(path, *, ssh):
+    """Refuse a named connection whose sockets beside ``path`` would be too long.
+
+    ``_parse`` resolves the socket of an SSH forward, so behind a link its path
+    can be longer than that of the Client socket.
+    """
+    _require_new_socket_path(path.parent / "client.sock")
+    if ssh:
+        try:
+            folder = path.parent.resolve()
+        except (OSError, RuntimeError):
+            raise ConfigError("The TeamUp profile directory could not be resolved") from None
+        _require_new_socket_path(folder / "server.sock", "server")
+
+
+def new_private_directory(path):
+    """Name an unused private directory for an original profile about to be created at ``path``.
+
+    Every call gives another name, so a new profile never adopts what an earlier
+    one at the same path left behind (#762). The directory of a profile that
+    exists is the one its ``socket_path`` names; it cannot be found from here.
+
+    Nothing is created: the launcher or the Client makes the directory, private
+    to the user, on first start. The name has a fixed length, because a socket
+    path has little room (#776), so whether a location fits does not vary.
+    """
+    folder = path.parent.resolve()
+    directory = folder / f".teamup-{secrets.token_hex(8)}"
+    while os.path.lexists(directory):
+        directory = folder / f".teamup-{secrets.token_hex(8)}"
+    if ":" in str(directory):
+        raise ConfigError("Choose a TeamUp profile path without colons")
+    _require_new_socket_path(directory / "client.sock")
+    return directory
+
+
+def require_profile_location(path):
+    """Refuse a place where the original profile could not be created. Creates nothing.
+
+    The profile's directory, or the nearest existing one above it when it is
+    missing, must be a directory this user can create entries in. The path must
+    also leave room for the profile's sockets.
+
+    ``os.access`` is advice, not a promise: it does not see a full disk or a
+    quota, and on Windows it reads only the read-only attribute, not the access
+    list. ``create_original_profile`` therefore reports a failed write with the
+    same error.
+    """
+    new_private_directory(path)
+    try:
+        folder = path.parent
+        while not os.path.lexists(folder) and folder != folder.parent:
+            folder = folder.parent
+        usable = _can_create_in(folder)
+    except OSError:
+        usable = False
+    if not usable:
+        raise ProfileLocationError("The TeamUp profile cannot be created at this location")
+
+
+def _can_create_in(folder):
+    # stat follows a link and raises for a dangling one, which mkdir cannot pass.
+    return stat.S_ISDIR(os.stat(folder).st_mode) and os.access(folder, os.W_OK | os.X_OK)
+
+
 def managed_profile(path, host, port):
     try:
         settings = SSHSettings.parse({"host": host, "remote_port": port})
     except ValueError as error:
         raise ConfigError(str(error)) from None
-    canonical_path = path.parent.resolve() / path.name
-    digest = hashlib.sha256(os.fsencode(canonical_path)).hexdigest()[:16]
-    directory = canonical_path.parent / f".teamup-{digest}"
+    directory = new_private_directory(path)
     socket_path = directory / "client.sock"
-    if len(os.fsencode(socket_path)) >= 104 or ":" in str(directory):
-        raise ConfigError("Choose a shorter TeamUp profile path without colons")
     return {
         "server_url": f"http://127.0.0.1:{settings.remote_port}",
         "socket_path": str(socket_path),
@@ -375,16 +544,41 @@ def create_managed_profile(path, host, port):
 
 def create_connection_profile(path: Path, origin: str, ssh: dict | None = None, ca_file=None):
     """Publish a separate native profile. Never migrate credentials across destinations."""
+    require_connection_paths(path, ssh=ssh is not None)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     data: dict = {"server_url": server_origin(origin), "socket_path": str(path.parent / "client.sock"), "bindings": []}
-    if sys.platform != "win32" and len(os.fsencode(data["socket_path"])) >= 104:
-        raise ConfigError("Use a shorter Client directory")
     if ssh:
         data.update(managed_ssh=ssh, server_socket=str(path.parent / "server.sock"))
     if ca_file:
         data["ca_file"] = ca_file
     _parse(path, data)
     _write_config(path, data, create=True)
+
+
+def create_original_profile(path: Path, origin: str, ssh: dict | None = None, ca_file=None):
+    """Publish the original profile on first run (#571). Never replace a file.
+
+    Every transport keeps its sockets in a new private directory, as
+    connection-setup does, because the profile's own directory may be shared
+    with other files and other users' read access.
+    """
+    directory = new_private_directory(path)
+    data: dict = {"server_url": server_origin(origin), "socket_path": str(directory / "client.sock"), "bindings": []}
+    if ssh:
+        data.update(managed_ssh=ssh, server_socket=str(directory / "server.sock"))
+    if ca_file:
+        data["ca_file"] = ca_file
+    _parse(path, data)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError:
+        # FileExistsError included: here it means that a directory's place is
+        # taken by something else, not that the profile exists.
+        raise ProfileLocationError("The TeamUp profile directory cannot be created") from None
+    try:
+        _write_config(path, data, create=True)
+    except ConfigError as error:
+        raise ProfileLocationError(str(error)) from None
 
 
 def _argv(data, name):
@@ -417,9 +611,27 @@ def owner_key(config):
     Agents hold only binding or install secrets, so they cannot derive it.
     """
     secret = config.account_token or config.enrollment_key
-    if secret is None:
+    # An empty secret would make the credential computable by anyone.
+    if not secret:
         return None
     digest = hmac.new(secret.encode(), b"teamup-owner-v1", hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+
+def ticket_grant(config, harness_instance_id):
+    """One installation's Antigravity ticket-issuing credential, or None.
+
+    It shares the owner's secret but not the owner credential: neither can be
+    computed from the other, and an installation key cannot produce it.
+    """
+    secret = config.account_token or config.enrollment_key
+    # An empty secret would make the grant computable by anyone.
+    if not secret or not any(
+        install.harness_instance_id == harness_instance_id for install in config.installs
+    ):
+        return None
+    message = b"teamup-antigravity-ticket-v1\0" + harness_instance_id.encode()
+    digest = hmac.new(secret.encode(), message, hashlib.sha256).digest()
     return base64.urlsafe_b64encode(digest).decode().rstrip("=")
 
 

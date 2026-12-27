@@ -13,9 +13,11 @@ const assets = new Map([
   ["/console-settings.mjs", ["console-settings.mjs", "text/javascript; charset=utf-8"]],
   ["/console.js", ["console.js", "text/javascript; charset=utf-8"]],
   ["/console-maintenance-notice.mjs", ["console-maintenance-notice.mjs", "text/javascript; charset=utf-8"]],
+  ["/console-destination.mjs", ["console-destination.mjs", "text/javascript; charset=utf-8"]],
   ["/console-updates.mjs", ["console-updates.mjs", "text/javascript; charset=utf-8"]],
   ["/console-history.mjs", ["console-history.mjs", "text/javascript; charset=utf-8"]],
   ["/console-sessions.mjs", ["console-sessions.mjs", "text/javascript; charset=utf-8"]],
+  ["/console-hidden-rooms.mjs", ["console-hidden-rooms.mjs", "text/javascript; charset=utf-8"]],
   ["/console-room-share.mjs", ["console-room-share.mjs", "text/javascript; charset=utf-8"]],
   ["/console-dms.mjs", ["console-dms.mjs", "text/javascript; charset=utf-8"]],
   ["/console-members.js", ["console-members.js", "text/javascript; charset=utf-8"]],
@@ -29,7 +31,7 @@ const reads = new Set([
   "/api/room-share-tokens",
   "/api/workspace", "/api/maintenance-notice", "/api/access", "/api/login", "/api/wake-settings", "/api/versions", "/api/retired", "/api/team", "/api/room", "/api/room-members",
   "/api/room-board", "/api/room-archive", "/api/tasks", "/api/task-events", "/api/task-count",
-  "/api/room-leadership", "/api/child-rooms", "/api/room-previews", "/api/room-trusted-pool",
+  "/api/room-leadership", "/api/child-rooms", "/api/room-previews", "/api/room-trusted-pool", "/api/room-visible-to",
   "/api/room-invitations", "/api/my-invitations", "/api/private-retention-policy",
   "/api/dms", "/api/dm-messages",
 ]);
@@ -41,6 +43,7 @@ const actions = new Set([
   "/api/room-trusted-pool/proposals", "/api/room-trusted-pool/confirm",
   "/api/room-trusted-pool/reject", "/api/room-trusted-pool/update", "/api/room-visibility", "/api/room-recover-leadership",
   "/api/room-revive", "/api/private-retention-approvals",
+  "/api/hidden-rooms", "/api/room-visible-to/grant", "/api/room-visible-to/revoke", "/api/room-visible-to/enable",
 ]);
 const requestLimit = 128 * 1024;
 const headers = {
@@ -327,6 +330,20 @@ function createConsoleHandler(directory, getEndpoint, resetEndpoint = () => {}, 
       return failure(404, "not_found");
     }
     if (settings && target.pathname === "/api/settings") return settings.handle(request);
+    if (settings?.destination && request.method === "GET" && target.pathname === "/api/destination") {
+      if (request.initiatorOrigin !== CONSOLE_ORIGIN) return failure(403, "forbidden");
+      if (request.url.includes("?")) return failure(400, "invalid_request");
+      // Ask the Client attached to this profile each time: the endpoint can be
+      // replaced while the app runs, so nothing is kept between requests.
+      return Response.json(await settings.destination(async () => {
+        const endpoint = await getEndpoint();
+        if (endpoint?.setupStatus) return {reason: "setup_required"};
+        if (!endpoint) return {reason: "client_unavailable"};
+        return forward(
+          new Request(target, {signal: request.signal}), target, endpoint, Boolean(endpoint.loginSocket),
+        );
+      }), {headers});
+    }
     const asset = assets.get(target.pathname);
     if (request.method === "GET" && asset && !target.search) {
       const [filename, contentType] = asset;

@@ -3,13 +3,39 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import NamedTuple
 
+from ._catch_up import KIND as CATCH_UP
+from ._catch_up import without_room
 from ._local import private_file
 from ._protocol import frame
 
 _GRANT_EVENTS_KEPT = 500  # Per member; see grant_room_wake.
 _WITHHELD_KEPT = 1000  # Withheld rows per scope; see withhold_outside.
+
+# Every table that keeps rows per Server address in a ``server_url`` column.
+_SERVER_TABLES = (
+    "credential_servers", "retired_sessions", "member_canonical_scopes",
+    "session_member_bindings", "pending_member_binds", "member_wake_permissions",
+    "member_wake_owner_marks", "member_wake_grant_events",
+)
+
+
+# The address of credentials that an earlier Client confirmed without naming where (#854).
+UNKNOWN_SERVER = "unknown"
+_SAVED_BINDING = (
+    "harness_instance_id, session_key, member_id, member_token, scope, binding_epoch, "
+    "wake_connected, state, displaced_by"
+)
+
+
+_OF_SESSION = "harness_instance_id = ? AND session_key = ?"
+
+
+def _credential_id(member_token):
+    return hashlib.sha256(member_token.encode()).hexdigest()
+
 
 def binding_scope(server_profile, binding):
     # The stable binding survives rotation of its local handle, but a new member
@@ -77,6 +103,13 @@ def _decode_manifest(text: str | None) -> BatchManifest | None:
         return None
     events, digest = json.loads(text)
     return tuple(events), digest
+
+
+# The rooms that something is stored about for one member.
+_ROOMS_STORED = " UNION ".join(
+    f"SELECT lower(room_id) AS room_id FROM {table} WHERE binding_scope = :scope"
+    for table in ("notices", "room_control_notices", "room_arrival_notices", "room_names")
+)
 
 
 class DispatchSlot(NamedTuple):
@@ -237,6 +270,17 @@ class NoticeStore:
                     PRIMARY KEY (binding_scope, room_id)
                 ) WITHOUT ROWID
             """)
+            # Rooms the Server marked as hidden, so the Client can check whether the
+            # account still sees them (room-visibility.md#callers). Never authorizes.
+            # 0: looked up, and no answer said that it is hidden.
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS room_kinds (
+                    binding_scope TEXT NOT NULL,
+                    room_id TEXT NOT NULL,
+                    hidden INTEGER NOT NULL,
+                    PRIMARY KEY (binding_scope, room_id)
+                ) WITHOUT ROWID
+            """)
             db.execute("""
                 CREATE TABLE IF NOT EXISTS sessions (
                     harness_instance_id TEXT NOT NULL,
@@ -245,12 +289,23 @@ class NoticeStore:
                     state TEXT NOT NULL
                         CHECK (state IN ('pending', 'approved', 'rejected')),
                     harness TEXT,
+                    server_release TEXT,
                     PRIMARY KEY (harness_instance_id, session_key)
                 ) WITHOUT ROWID
             """)
             columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
             if "harness" not in columns:
                 db.execute("ALTER TABLE sessions ADD COLUMN harness TEXT")
+            if "server_release" not in columns:
+                # A rejection owes the Server a release of the session's member
+                # binding (mcp-client-v1.md#session-attachment). Sessions an older
+                # Client rejected never had theirs released, so they owe it too.
+                db.execute("ALTER TABLE sessions ADD COLUMN server_release TEXT")
+                # Which of them can hold a binding depends on the Server profile,
+                # so the release worker decides when it starts (resolve_upgraded_releases).
+                db.execute(
+                    "UPDATE sessions SET server_release = 'upgrade' WHERE state = 'rejected'"
+                )
             db.execute("""
                 CREATE TABLE IF NOT EXISTS wake_permissions (
                     harness_instance_id TEXT NOT NULL,
@@ -371,6 +426,27 @@ class NoticeStore:
                         CHECK (state IN ('bound', 'unbound', 'displaced')),
                     displaced_by TEXT,
                     PRIMARY KEY (server_url, harness_instance_id, session_key)
+                ) WITHOUT ROWID
+            """)
+            # The Server addresses a session's own credential may be sent to (#854).
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS credential_servers (
+                    credential TEXT NOT NULL,
+                    server_url TEXT NOT NULL,
+                    -- Since when the Server there refuses it, or NULL. For the owner to read;
+                    -- an older Client can have used the credential since.
+                    refused_since TEXT,
+                    PRIMARY KEY (credential, server_url)
+                ) WITHOUT ROWID
+            """)
+            # Each address this Client started with: a name the owner can read, and the Server
+            # it names (one Server can have several digests). The row '' says that
+            # _settle_earlier_credentials ran.
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS server_addresses (
+                    server_url TEXT PRIMARY KEY,
+                    label TEXT,
+                    server TEXT
                 ) WITHOUT ROWID
             """)
             db.execute("""
@@ -501,6 +577,12 @@ class NoticeStore:
         if source_scope == target_scope:
             return
         with self._db:
+            # A hidden room stays hidden, also when the target scope knew it as another kind.
+            self._db.execute(
+                "UPDATE room_kinds SET hidden = 1 WHERE binding_scope = ? AND room_id IN"
+                " (SELECT room_id FROM room_kinds WHERE binding_scope = ? AND hidden = 1)",
+                (target_scope, source_scope),
+            )
             for table in (
                 "notices",
                 "dm_notices",
@@ -512,6 +594,7 @@ class NoticeStore:
                 "late_notices",
                 "withheld_notices",
                 "room_names",
+                "room_kinds",
                 "member_roles",
             ):
                 self._db.execute(
@@ -1493,14 +1576,282 @@ class NoticeStore:
             "harness": row[2],
         }
 
-    def add_session(self, harness_instance_id, session_key, member_token, state, harness=None):
+    def _assign_credential(self, member_token, server_url):
+        """Inside the caller's transaction."""
+        self._db.execute(
+            "INSERT OR IGNORE INTO credential_servers (credential, server_url) VALUES (?, ?)",
+            (_credential_id(member_token), server_url),
+        )
+
+    def refused_since(self, member_token, server_url):
+        row = self._db.execute(
+            "SELECT refused_since FROM credential_servers WHERE credential = ? AND server_url = ?",
+            (_credential_id(member_token), server_url),
+        ).fetchone()
+        return row and row[0]
+
+    def mark_refused(self, member_token, server_url, since):
+        """``None`` once the Server accepts it again."""
         with self._db:
+            self._assign_credential(member_token, server_url)
             self._db.execute(
+                "UPDATE credential_servers SET refused_since = ? WHERE credential = ? AND server_url = ?",
+                (since, _credential_id(member_token), server_url),
+            )
+
+    def credential_belongs(self, binding, server_url):
+        return self._db.execute(
+            "SELECT 1 FROM credential_servers WHERE credential = ? AND server_url = ? "
+            # The scope is a digest of the address and the credential, and its row is
+            # written only after the Server there named this credential's member.
+            "UNION ALL SELECT 1 FROM binding_members WHERE binding_scope = ?",
+            (_credential_id(binding.member_token), server_url, binding_scope(server_url, binding)),
+        ).fetchone() is not None
+
+    def known_servers(self):
+        """Every Server address this store holds records of."""
+        return {
+            row[0]
+            for table in _SERVER_TABLES
+            for row in self._db.execute(f"SELECT DISTINCT server_url FROM {table}")
+            if not row[0].startswith("static:")
+        }
+
+    def use_credential(self, binding, server_url, *, aliases=(), configured=False):
+        """The session's own credential if it may be sent to this address, else None.
+
+        The one way from a stored session credential to a request
+        (mcp-client-v1.md#session-attachment, #854). ``aliases`` are other names of
+        the same address. ``configured`` is a static binding, whose credential the
+        owner wrote beside the address.
+        """
+        same = {server_url, *aliases}
+        if not any(self.credential_belongs(binding, address) for address in same):
+            others = self.known_servers() - same
+            if others and (
+                not configured
+                or any(self.credential_belongs(binding, address) for address in others)
+            ):
+                return None
+        with self._db:
+            self._assign_credential(binding.member_token, server_url)
+        return binding.member_token
+
+    def start_at(self, address, bindings):
+        """Prepare for a Client at ``address``; return the other addresses of that Server."""
+        with self._db:
+            same = self._same_server(address)
+            if self._db.execute(
+                "SELECT 1 FROM server_addresses WHERE server_url = ''"
+            ).fetchone() is None:
+                self._settle_earlier_credentials(same, bindings)
+                self._db.execute("INSERT INTO server_addresses VALUES ('', NULL, NULL)")
+            self._db.execute(
+                "INSERT OR REPLACE INTO server_addresses VALUES (?, ?, ?)",
+                (address.key, address.label, address.server),
+            )
+        return same - {address.key}
+
+    def _same_server(self, address):
+        return {address.key, *address.spellings, *(row[0] for row in self._db.execute(
+            "SELECT server_url FROM server_addresses WHERE server = ?", (address.server,)
+        ))}
+
+    def _settle_earlier_credentials(self, same, bindings):
+        """Once: a store that had members, none of them here, was used elsewhere."""
+        others = self.known_servers() - same
+        if (
+            self._db.execute("SELECT 1 FROM binding_members").fetchone() is None
+            or self.known_servers() & same
+            or any(self.credential_belongs(b, address) for b in bindings for address in same)
+        ):
+            return
+        for binding in bindings:
+            if not any(self.credential_belongs(binding, address) for address in others):
+                self._assign_credential(binding.member_token, UNKNOWN_SERVER)
+
+    def server_label(self, server_url):
+        if server_url == UNKNOWN_SERVER:
+            return "an earlier address this Client did not record"
+        row = self._db.execute(
+            "SELECT label FROM server_addresses WHERE server_url = ?", (server_url,)
+        ).fetchone()
+        if row is not None:
+            return row[0]
+        return server_url if "://" in server_url else None
+
+    def credential_servers(self, binding, static=False):
+        """The addresses that hold a credential of this session."""
+        identity = (binding.harness_instance_id, binding.session_key)
+        return {
+            address for address in self.known_servers()
+            if self.credential_belongs(binding, address)
+            or self.session_member_binding(
+                self._record(address, binding, static), identity
+            ) is not None
+        }
+
+    @staticmethod
+    def _record(address, binding, static):
+        return "static:" + binding_scope(address, binding) if static else address
+
+    def binding_confirmed(self, saved):
+        """Whether a Server ever named the member of this saved binding."""
+        return saved["member_id"] is not None or self.binding_member(saved["scope"]) is not None
+
+    def move_server(self, source, address, bindings, static_bindings):
+        """Let what belongs to ``source`` also be used at ``address``, in one transaction.
+
+        It fills empty places only: a session that has any record at the target keeps it.
+        Returns how many sessions changed.
+        """
+        moved, target = 0, address.key
+        with self._db:
+            names = self._same_server(address) - {source}
+            retired, retired_here = self.retired_sessions(source), self.retired_sessions(target)
+            for binding, static in [
+                *((b, False) for b in bindings), *((b, True) for b in static_bindings)
+            ]:
+                identity = (binding.harness_instance_id, binding.session_key)
+                old, new = (self._record(a, binding, static) for a in (source, target))
+                here = self.session_member_binding(new, identity)  # Unbound holds nothing.
+                if (
+                    identity in retired_here
+                    or here is not None and here["state"] != "unbound"
+                    or self.pending_bind(new, identity) is not None
+                    or here is None and any(
+                        self._uses_own_credential(name, binding, static) for name in names
+                    )
+                ):
+                    continue
+                if identity in retired:
+                    self._copy_server_rows("retired_sessions", source, target, _OF_SESSION, identity)
+                elif (theirs := self._binding_at(source, old, binding)) is not None and (
+                    here is None or theirs["state"] != "unbound"
+                ):
+                    self._bring(source, target, old, new, binding, theirs)
+                else:
+                    continue
+                moved += 1
+        return moved
+
+    def _uses_own_credential(self, address, binding, static):
+        """Whether the session has a member there with its own credential, or may have one.
+
+        No record says that a credential was never sent: an older Client writes none.
+        """
+        saved = self.session_member_binding(
+            self._record(address, binding, static), (binding.harness_instance_id, binding.session_key)
+        )
+        return (
+            saved is None or (saved["state"], saved["member_token"]) == ("bound", binding.member_token)
+        ) and self.credential_belongs(binding, address)
+
+    def _binding_at(self, address, record, binding):
+        """What a session is bound with at an address, or None."""
+        saved = self.session_member_binding(record, (binding.harness_instance_id, binding.session_key))
+        if saved is not None or not self.credential_belongs(binding, address):
+            return saved
+        scope = binding_scope(address, binding)
+        member = self.binding_member(scope)
+        return {
+            "member_id": member and member[0], "member_token": binding.member_token,
+            "scope": scope, "binding_epoch": 1, "wake_connected": True, "state": "bound",
+            "displaced_by": None,
+        }
+
+    def _bring(self, source, target, old, new, binding, saved):
+        identity = (binding.harness_instance_id, binding.session_key)
+        self._assign_credential(saved["member_token"], target)
+        if self.credential_belongs(binding, source):
+            self._assign_credential(binding.member_token, target)
+        self._copy_server_rows("pending_member_binds", old, new, _OF_SESSION, identity)
+        member = saved["member_id"] or (self.binding_member(saved["scope"]) or (None,))[0]
+        if member is None:
+            # Nobody's yet. A scope for both addresses would record one Server's member at both.
+            binding = replace(binding, member_token=saved["member_token"])
+            saved = {**saved, "scope": binding_scope(target, binding)}
+        self._save_binding_row(new, identity, saved)
+        if member is not None:
+            self._bring_member(source, target, member)
+
+    def session_members(self, binding, static=False):
+        """The members recorded for this session at any address, each with its notice scope."""
+        identity = (binding.harness_instance_id, binding.session_key)
+        found = {}
+        for source in sorted(self.known_servers()):
+            saved = self.session_member_binding(self._record(source, binding, static), identity)
+            scopes = [binding_scope(source, binding), *([saved["scope"]] if saved else [])]
+            for scope in dict.fromkeys(scopes):
+                if (member := (self.binding_member(scope) or (None,))[0]) is not None:
+                    found[member] = self.canonical_member_scope(source, member, scope)
+        return found
+
+    def bring_member(self, target, member):
+        """Keep what is stored for a member under other addresses, now that it is bound here."""
+        with self._db:
+            for source in sorted(self.known_servers() - {target}):
+                self._bring_member(source, target, member)
+
+    def _bring_member(self, source, target, member):
+        """Its unread notices, which the canonical scope names, and its wake grants."""
+        member = (member.lower(),)
+        self._copy_server_rows("member_canonical_scopes", source, target, "member_id = ?", member)
+        grants = (
+            "member_wake_permissions", "member_wake_owner_marks", "member_wake_grant_events",
+        )
+        if not any(
+            self._db.execute(
+                f"SELECT 1 FROM {table} WHERE server_url = ? AND member_id = ?", (target, *member)
+            ).fetchone()
+            for table in grants
+        ):
+            for table in grants:
+                self._copy_server_rows(table, source, target, "member_id = ?", member)
+
+    def refuse_binding(self, record, identity):
+        """Forget a new credential that the Server does not take; return whether one was saved."""
+        with self._db:
+            return self._db.execute(
+                f"DELETE FROM session_member_bindings WHERE server_url = ? AND {_OF_SESSION}",
+                (record, *identity),
+            ).rowcount > 0
+
+    def _save_binding_row(self, record, identity, row):
+        """Inside the caller's transaction."""
+        self._db.execute(
+            f"INSERT OR REPLACE INTO session_member_bindings (server_url, {_SAVED_BINDING}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (record, *identity, *(row[name] for name in (
+                "member_id", "member_token", "scope", "binding_epoch", "wake_connected",
+                "state", "displaced_by",
+            ))),
+        )
+
+    def _copy_server_rows(self, table, source, target, condition, values):
+        columns = ", ".join(
+            row[1] for row in self._db.execute(f"PRAGMA table_info({table})")
+            if row[1] != "server_url"
+        )
+        self._db.execute(
+            f"INSERT OR IGNORE INTO {table} (server_url, {columns}) "
+            f"SELECT ?, {columns} FROM {table} WHERE server_url = ? AND {condition}",
+            (target, source, *values),
+        )
+
+    def add_session(
+        self, harness_instance_id, session_key, member_token, state, harness=None, *, server_url=None
+    ):
+        """``server_url`` is the address a newly generated credential belongs to."""
+        with self._db:
+            added = self._db.execute(
                 "INSERT INTO sessions (harness_instance_id, session_key, member_token, state, harness) "
                 "VALUES (?, ?, ?, ?, ?) "
                 "ON CONFLICT (harness_instance_id, session_key) DO NOTHING",
                 (harness_instance_id, session_key, member_token, state, harness),
             )
+            if server_url is not None and added.rowcount:
+                self._assign_credential(member_token, server_url)
         return self.session(harness_instance_id, session_key)
 
     def set_session_harness(self, harness_instance_id, session_key, harness):
@@ -1511,14 +1862,103 @@ class NoticeStore:
                 (harness, harness_instance_id, session_key),
             )
 
-    def decide_session(self, harness_instance_id, session_key, state):
+    def decide_session(self, harness_instance_id, session_key, state, *, server_url=None):
         with self._db:
+            pending = self._db.execute(
+                "SELECT member_token FROM sessions WHERE harness_instance_id = ? "
+                "AND session_key = ? AND state = 'pending'",
+                (harness_instance_id, session_key),
+            ).fetchone()
+            if pending is not None and state == "approved" and server_url is not None:
+                # Never used before its approval, so it belongs to this address alone.
+                self._db.execute(
+                    "DELETE FROM credential_servers WHERE credential = ?",
+                    (_credential_id(pending[0]),),
+                )
+                self._assign_credential(pending[0], server_url)
+            # Rejecting an approved session owes the Server a release of its member
+            # binding, and an approval cancels that, in the same transaction as the
+            # decision (mcp-client-v1.md#session-attachment). A session that was
+            # never approved never reached the Server and owes nothing.
             result = self._db.execute(
-                "UPDATE sessions SET state = ? "
-                "WHERE harness_instance_id = ? AND session_key = ?",
+                "UPDATE sessions SET server_release = CASE "
+                "WHEN ?1 != 'rejected' THEN NULL "
+                "WHEN state = 'approved' THEN 'pending' "
+                "ELSE server_release END, state = ?1 "
+                "WHERE harness_instance_id = ?2 AND session_key = ?3",
                 (state, harness_instance_id, session_key),
             )
         return result.rowcount == 1
+
+    def sessions_owing_release(self):
+        """Rejected sessions whose member binding the Server may still hold."""
+        cursor = self._db.execute(
+            "SELECT harness_instance_id, session_key, member_token, state, harness "
+            "FROM sessions WHERE state = 'rejected' AND server_release = 'pending' "
+            "ORDER BY harness_instance_id, session_key"
+        )
+        fields = ("harness_instance_id", "session_key", "member_token", "state", "harness")
+        return [dict(zip(fields, row, strict=True)) for row in cursor]
+
+    def resolve_upgraded_releases(self, may_hold_binding):
+        """Once after the upgrade: which sessions an older Client rejected owe a release."""
+        cursor = self._db.execute(
+            "SELECT harness_instance_id, session_key, member_token, state, harness "
+            "FROM sessions WHERE server_release = 'upgrade'"
+        )
+        fields = ("harness_instance_id", "session_key", "member_token", "state", "harness")
+        rows = [dict(zip(fields, row, strict=True)) for row in cursor]
+        with self._db:
+            for row in rows:
+                self._db.execute(
+                    "UPDATE sessions SET server_release = ? WHERE harness_instance_id = ? "
+                    "AND session_key = ? AND server_release = 'upgrade'",
+                    (
+                        "pending" if may_hold_binding(row) else None,
+                        row["harness_instance_id"],
+                        row["session_key"],
+                    ),
+                )
+
+    def settle_session_release(self, server_url, identity, token, released=None, *, owed=False):
+        """Record a release, and clear the owed flag unless ``owed``, for a session
+        whose rejection still owes it. Any other session is left untouched.
+
+        ``released`` is ``(member_id, scope, binding_epoch, credential)`` from the
+        Server's receipt. It is stored as the session's unbound binding in the same
+        transaction, so a later approval cannot resume the released member. An
+        unresolved bind is dropped only when its own credential was the one released.
+        """
+        with self._db:
+            condition = (
+                "WHERE harness_instance_id = ? AND session_key = ? "
+                "AND state = 'rejected' AND server_release = 'pending'"
+            )
+            if owed:
+                settled = self._db.execute(
+                    f"SELECT 1 FROM sessions {condition}", identity
+                ).fetchone() is not None
+            else:
+                settled = self._db.execute(
+                    f"UPDATE sessions SET server_release = NULL {condition}", identity
+                ).rowcount == 1
+            if settled and released is not None:
+                member_id, scope, binding_epoch, credential = released
+                self._db.execute(
+                    """
+                    INSERT OR REPLACE INTO session_member_bindings (
+                        server_url, harness_instance_id, session_key, member_id,
+                        member_token, scope, binding_epoch, wake_connected, state, displaced_by
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'unbound', NULL)
+                    """,
+                    (server_url, *identity, member_id, token, scope, int(binding_epoch)),
+                )
+                self._db.execute(
+                    "DELETE FROM pending_member_binds WHERE server_url = ? AND "
+                    "harness_instance_id = ? AND session_key = ? AND member_token = ?",
+                    (server_url, *identity, credential),
+                )
+        return settled
 
     def sessions(self):
         cursor = self._db.execute(
@@ -1758,6 +2198,139 @@ class NoticeStore:
                 "INSERT OR REPLACE INTO room_names VALUES (?, ?, ?)",
                 (scope, room_id, name),
             )
+
+    def remember_hidden_rooms(self, scope, room_ids):
+        self._remember_kind(scope, room_ids, 1)
+
+    def remember_looked_up_rooms(self, scope, room_ids):
+        """No answer said that these are hidden. A later one still can."""
+        self._remember_kind(scope, room_ids, 0)
+
+    def _remember_kind(self, scope, room_ids, hidden):
+        if room_ids:
+            with self._db:
+                self._db.executemany(
+                    "INSERT INTO room_kinds VALUES (?, ?, ?) ON CONFLICT DO UPDATE"
+                    " SET hidden = 1 WHERE excluded.hidden > hidden",  # hiding is never undone
+                    [(scope, room_id.lower(), hidden) for room_id in room_ids],
+                )
+
+    def hidden_rooms(self, scope) -> set[str]:
+        return {room_id for (room_id,) in self._db.execute(
+            "SELECT room_id FROM room_kinds WHERE binding_scope = ? AND hidden = 1", (scope,)
+        )}
+
+    def remembers_hidden_room(self, room_id) -> bool:
+        return self._db.execute(
+            "SELECT 1 FROM room_kinds WHERE room_id = ? AND hidden = 1", (room_id.lower(),)
+        ).fetchone() is not None
+
+    def ended_hidden_rooms(self, live_scopes, owner_id) -> dict[str, list[tuple[str, str]]]:
+        """The hidden rooms whose session has ended, for one account.
+
+        Each room comes with the scopes that remember it and their members. Without an
+        account, the rooms of every member whose account was never confirmed.
+        """
+        rooms: dict[str, list[tuple[str, str]]] = {}
+        for room_id, scope, member_id, owner in self._db.execute(
+            "SELECT room_id, binding_scope, member_id, owner_id FROM room_kinds"
+            " LEFT JOIN binding_members USING (binding_scope) WHERE hidden = 1"
+        ):
+            if scope not in live_scopes and owner == owner_id:
+                rooms.setdefault(room_id, []).append((scope, member_id))
+        return rooms
+
+    def hidden_room_owners(self) -> set[str | None]:
+        """The accounts of the members that remember a hidden room."""
+        return {owner for (owner,) in self._db.execute(
+            "SELECT DISTINCT owner_id FROM room_kinds"
+            " LEFT JOIN binding_members USING (binding_scope) WHERE hidden = 1"
+        )}
+
+    def unplaced_rooms(self, scope) -> set[str]:
+        """Rooms something is stored about that were not looked up yet.
+
+        An older Client did not keep which are hidden, and an event can arrive before any answer.
+        """
+        return {room_id for (room_id,) in self._db.execute(
+            f"SELECT room_id FROM ({_ROOMS_STORED}) WHERE room_id IS NOT NULL AND room_id NOT IN"
+            " (SELECT room_id FROM room_kinds WHERE binding_scope = :scope)", {"scope": scope}
+        )}
+
+    def forget_idle_room_kind(self, scope, room_id):
+        """Drop the mark of an ended session's room, unless something stored still needs it.
+
+        What is stored about a hidden room can only be deleted later while it is marked.
+        """
+        with self._db:
+            self._db.execute(
+                "DELETE FROM room_kinds WHERE binding_scope = :scope AND room_id = :room"
+                f" AND room_id NOT IN (SELECT room_id FROM ({_ROOMS_STORED}) WHERE room_id IS NOT NULL)"
+                " AND NOT EXISTS (SELECT 1 FROM local_notices WHERE binding_scope = :scope"
+                " AND instr(lower(payload), :room) > 0)",
+                {"scope": scope, "room": room_id},
+            )
+
+    def forget_room_kind(self, scope, room_id):
+        with self._db:
+            self._db.execute(
+                "DELETE FROM room_kinds WHERE binding_scope = ? AND room_id = ?", (scope, room_id.lower())
+            )
+
+    def forget_room(self, scope, room_id, *, server_url, member_id, identity) -> bool:
+        """Delete what is stored about a hidden room its member's account no longer sees.
+
+        False while a wake for this member is in progress: its record names notices that
+        must exist until it ends. The departure notice stays; it holds only the room ID. So
+        does the mark that the room is hidden: ``forget_room_kind`` ends the work.
+        """
+        room_id = room_id.lower()
+        with self._db:
+            if self._db.execute(
+                "SELECT 1 FROM codex_dispatch_slots WHERE binding_scope = ?", (scope,)
+            ).fetchone():
+                return False
+            for table in ("notices", "room_control_notices", "room_arrival_notices"):
+                events = self._db.execute(
+                    f"DELETE FROM {table} WHERE binding_scope = ? AND lower(room_id) = ? RETURNING event_id",
+                    (scope, room_id),
+                ).fetchall()
+                for listing in ("late_notices", "withheld_notices"):
+                    self._db.executemany(
+                        f"DELETE FROM {listing} WHERE binding_scope = ? AND event_id = ?",
+                        [(scope, event_id) for (event_id,) in events],
+                    )
+            for event_id, payload in self._db.execute(
+                "SELECT event_id, payload FROM local_notices WHERE binding_scope = ? AND kind = ?",
+                (scope, CATCH_UP),
+            ).fetchall():
+                notice = json.loads(payload)
+                kept_notice = without_room(notice, room_id)
+                if kept_notice is None:
+                    self._db.execute(
+                        "DELETE FROM local_notices WHERE binding_scope = ? AND event_id = ?", (scope, event_id)
+                    )
+                elif kept_notice["rooms"] != notice["rooms"]:
+                    self._db.execute(
+                        "UPDATE local_notices SET payload = ? WHERE binding_scope = ? AND event_id = ?",
+                        (json.dumps(kept_notice), scope, event_id),
+                    )
+            self._db.execute(
+                "DELETE FROM room_names WHERE binding_scope = ? AND lower(room_id) = ?", (scope, room_id)
+            )
+            # An empty list of rooms allows none, so this never widens a permission.
+            for table, keys, values in (
+                ("member_wake_permissions", "server_url = ? AND member_id = ?",
+                 (server_url, (member_id or "").lower())),
+                ("wake_permissions", "harness_instance_id = ? AND session_key = ?", identity),
+            ):
+                row = self._db.execute(f"SELECT rooms FROM {table} WHERE {keys}", values).fetchone()
+                if row is not None:
+                    kept = [room for room in json.loads(row[0]) if room.lower() != room_id]
+                    self._db.execute(
+                        f"UPDATE {table} SET rooms = ? WHERE {keys}", (json.dumps(kept), *values)
+                    )
+        return True
 
     def room_name(self, scope, room_id):
         row = self._db.execute(

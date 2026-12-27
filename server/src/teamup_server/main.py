@@ -6,21 +6,23 @@ import logging
 import os
 import socket
 import sys
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Generator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import timedelta
 from ipaddress import ip_address
 from pathlib import Path
 from threading import Thread
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
 
-from . import account_cli
+from . import account_cli, ledger_repair
 from .admin_updates import ServerUpdateSocket
 from .collaboration import Collaboration, CollaborationError
 from .gateway import Gateway
 from .host_observations import HostObservations
+from .http_limits import IDLE_CONNECTION_SECONDS
 from .liveness import LivenessPolicy
 from .maintenance import MAINTENANCE_CADENCE, Maintenance
 from .maintenance_notices import MaintenanceNotices
@@ -39,12 +41,21 @@ from .private_paths import (
     verify_private_tree,
 )
 
+_LOGGER = logging.getLogger(__name__)
 _TRACER_MAX_PERIOD_SECONDS = 60
 _MAX_LEGACY_RETENTION_HOURS = 876_000
 # The core drains running work for this long; the release itself has no limit.
 _STORAGE_CLOSE_TIMEOUT_SECONDS = 30.0
 # How long the stop waits for that close before it lets the process exit.
 _STORAGE_CLOSE_WAIT_SECONDS = 35.0
+_STORAGE_NOT_RELEASED = 5  # The exit code, fixed by windows-server-storage-proposal.md.
+_EMPTY_LEDGER_WARNING = (
+    "Warning: the reconciliation ledger is empty. This database holds no hidden room, because none was "
+    "made yet or all were purged, so it cannot show whether a ledger was lost. If it was, the decisions made after the backup are lost too: accounts "
+    "that were disabled, memberships that ended, invitations that were revoked, and "
+    "private rooms that were closed are back, and hidden rooms made since are missing. If this deployment "
+    "had a ledger, find it and restore the backup again before the Server starts."
+)
 
 
 def create_app(
@@ -58,10 +69,12 @@ def create_app(
     maintenance_cadence: timedelta | None = MAINTENANCE_CADENCE,
     liveness: LivenessPolicy | None = None,
     allow_private_room_creation: bool = True,
+    allow_room_hiding: bool = False,
     private_archive_dir: str | Path | None = None,
     private_archive_destination: str | None = None,
     private_archive_policy_summary: str | None = None,
     ordinary_backup_summary: str | None = None,
+    reconciliation_ledger_path: Path | None = None,
 ) -> FastAPI:
     archive = Path(private_archive_dir) if private_archive_dir is not None else None
     setup = _require_windows_database(Path(db_path), archive, allow_create=True)
@@ -75,10 +88,12 @@ def create_app(
         maintenance_cadence=maintenance_cadence,
         liveness=liveness,
         allow_private_room_creation=allow_private_room_creation,
+        allow_room_hiding=allow_room_hiding,
         private_archive_dir=private_archive_dir,
         private_archive_destination=private_archive_destination,
         private_archive_policy_summary=private_archive_policy_summary,
         ordinary_backup_summary=ordinary_backup_summary,
+        reconciliation_ledger_path=reconciliation_ledger_path,
         setup=setup,
     ).app
 
@@ -101,6 +116,7 @@ def _compose(
     maintenance_cadence: timedelta | None = MAINTENANCE_CADENCE,
     liveness: LivenessPolicy | None = None,
     allow_private_room_creation: bool = True,
+    allow_room_hiding: bool = False,
     private_archive_dir: str | Path | None = None,
     private_archive_destination: str | None = None,
     private_archive_policy_summary: str | None = None,
@@ -122,6 +138,7 @@ def _compose(
         clock=clock,
         liveness=liveness,
         allow_private_room_creation=allow_private_room_creation,
+        allow_room_hiding=allow_room_hiding,
         private_archive_dir=private_archive_dir,
         private_archive_destination=private_archive_destination,
         private_archive_policy_summary=private_archive_policy_summary,
@@ -159,7 +176,9 @@ def _compose(
             collaboration.hold_database_open()
             # None leaves maintenance out, for tests that move the clock themselves.
             with (
-                Maintenance(collaboration.maintain_rooms, maintenance_cadence)
+                Maintenance(
+                    collaboration.maintain_rooms, maintenance_cadence, collaboration.write_turn
+                )
                 if maintenance_cadence is not None
                 else nullcontext()
             ):
@@ -189,13 +208,19 @@ class _Server(uvicorn.Server):
     ):
         super().__init__(config)
         self._gateway = gateway
-        self._collaboration = getattr(gateway, "_collaboration", None)
+        self._collaboration: Any = getattr(gateway, "_collaboration", None)
         self._storage_close = storage_close
 
-    def run(self, *args, **kwargs):
-        super().run(*args, **kwargs)
-        if self._storage_close.started and not self._collaboration.storage_released():
-            raise SystemExit(5)
+    @contextmanager
+    def capture_signals(self) -> Generator[None, None, None]:
+        with super().capture_signals():
+            yield
+            # Here, because uvicorn raises the stop signal again when this block ends,
+            # and the default handler would end the process with the signal instead.
+            if self._storage_close.started and not self._collaboration.storage_released():
+                _LOGGER.error("The storage was not released, so the Server exits with code %d",
+                              _STORAGE_NOT_RELEASED)
+                raise SystemExit(_STORAGE_NOT_RELEASED)
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         self._gateway.stop_streams()
@@ -291,12 +316,15 @@ def _storage_guard(setup: dict):
 
 
 @contextmanager
-def _offline_core(db_path: Path, setup: dict) -> Iterator[Collaboration]:
+def _offline_core(
+    db_path: Path, setup: dict, *, ledger: Path | None = None
+) -> Iterator[Collaboration]:
     """Open the database for one command, which exits with 5 if it cannot be released."""
     core = Collaboration(
         db_path, {},
         storage_guard=_storage_guard(setup),
         allow_create=bool(setup.get("allow_create")),
+        reconciliation_ledger_path=ledger,
     )
     try:
         yield core
@@ -328,7 +356,7 @@ def main() -> None:
             else:
                 verify_private_tree(args.path)
         except PrivatePathError as exc:
-            parser.error(exc.category)
+            parser.error(exc.describe())
         print("ok")
         return
 
@@ -374,7 +402,21 @@ def main() -> None:
                     require_ledger=True,
                 )
                 print(json.dumps(summary))
+                if not summary["ledger_entries_applied"]:
+                    print(_EMPTY_LEDGER_WARNING, file=sys.stderr)
         except (ValueError, CollaborationError, PrivatePathError) as exc:
+            parser.error(str(exc))
+        return
+
+    if sys.argv[1:2] == ["repair-ledger"]:
+        parser = ledger_repair.parser()
+        args = parser.parse_args(sys.argv[2:])
+        if not args.db.is_file():
+            parser.error("--db must point to the existing database")
+        try:
+            setup = _require_windows_database(args.db)
+            ledger_repair.run(args, _storage_guard(setup))
+        except (OSError, ValueError, CollaborationError, PrivatePathError) as exc:
             parser.error(str(exc))
         return
 
@@ -382,10 +424,11 @@ def main() -> None:
         parser = account_cli.parser()
         args = parser.parse_args(sys.argv[2:])
         try:
+            account_cli.check_ledger(args)
             setup = _require_windows_database(
                 args.db, allow_create=args.command == "create"
             )
-            with _offline_core(args.db, setup) as core:
+            with _offline_core(args.db, setup, ledger=args.ledger) as core:
                 account_cli.run(args, core)
         except (ValueError, CollaborationError, PrivatePathError) as exc:
             parser.error(str(exc))
@@ -420,6 +463,12 @@ def main() -> None:
         action="store_true",
         default=True,
         help="Allow creating invite-only private rooms (enabled by default)",
+    )
+    parser.add_argument(
+        "--allow-room-hiding",
+        action="store_true",
+        help="Let people hide a room that already exists. Needs --reconciliation-ledger. Turn it on only "
+        "after the update to this release is accepted: the release before cannot read what it writes",
     )
     parser.add_argument(
         "--private-archive-dir",
@@ -481,6 +530,7 @@ def main() -> None:
             ),
             leadership_deaf_grace=args.leadership_deaf_grace,
             allow_private_room_creation=args.allow_private_rooms,
+            allow_room_hiding=args.allow_room_hiding,
             private_archive_dir=args.private_archive_dir,
             reconciliation_ledger_path=args.reconciliation_ledger,
             setup=setup,
@@ -494,11 +544,19 @@ def main() -> None:
         port=args.port,
         ssl_certfile=args.tls_cert,
         ssl_keyfile=args.tls_key,
+        timeout_keep_alive=IDLE_CONNECTION_SECONDS,
         timeout_graceful_shutdown=5,
         # Polling Clients would fill the host's disk with one line per request (#719).
         access_log=False,
     )
-    _Server(config, gateway, storage_close=storage_close).run()
+    try:
+        _Server(config, gateway, storage_close=storage_close).run()
+    except SystemExit as stop:
+        if stop.code == _STORAGE_NOT_RELEASED:
+            # An ordinary exit would first wait for the request thread that is still
+            # stuck in the storage. The signal did not wait for it either.
+            os._exit(_STORAGE_NOT_RELEASED)
+        raise
 
 
 if __name__ == "__main__":

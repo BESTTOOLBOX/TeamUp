@@ -19,6 +19,38 @@ const commandErrors = {
   retirement_pending: "TeamUp has yet to confirm this session’s retirement.",
 };
 
+// Refusals of a finish that says how the task ended, in the reader's words
+// (client-console.md#finishing-with-an-outcome).
+const closeErrors = {
+  conflict: "The task changed before it could be closed. Its current state is shown; read it again before closing.",
+  unsupported_capability: "The Server does not record how tasks ended. Nothing was changed.",
+  invalid_request: "Check the reason and try again.",
+};
+// A refused finish that names no cause is worded by what a fresh read of the tasks shows.
+const closeRefused = {
+  unread: "The Server refused this, and the tasks could not be read again to say why. Nothing was changed.",
+  gone: "This task is no longer open, or the selected session can no longer see it. Nothing was changed.",
+  leadership: "The room’s leadership changed, so the selected session can no longer close a task "
+    + "it has not joined. Nothing was changed.",
+  authority: "The task is still open, but the Server refused to close it: only the room’s acting leader "
+    + "or deputy, with an account in the room’s trusted pool, can close a task they have not joined. "
+    + "Nothing was changed.",
+  owner: "The task is still open, but this operation is unavailable to the selected session. "
+    + "Nothing was changed.",
+  conflictUnread: "The task changed before it could be closed, and its current state could not be "
+    + "loaded. Nothing was changed; read the tasks again before closing.",
+  filtered: "The task changed before it could be closed and no longer matches the Quiet for filter, "
+    + "so its card is hidden. Nothing was changed; choose Any time to see its current state.",
+};
+
+// How a `conflict` on a finish is worded once the tasks were read again: `read` is false when
+// that read failed, `task` is the task as now loaded, `hidden` whether the Quiet for filter hides it.
+export function conflictRefusal(read, task, hidden) {
+  if (!read) return closeRefused.conflictUnread;
+  if (!task || task.status !== "open") return closeRefused.gone;
+  return hidden ? closeRefused.filtered : closeErrors.conflict;
+}
+
 export function roomCommandError(state) {
   return Object.hasOwn(commandErrors, state) ? commandErrors[state] : undefined;
 }
@@ -53,6 +85,99 @@ export function openTaskLanes(items, actor) {
       && task.participant_member_ids.includes(actor.member_id))
     : [];
   return [["Available", available], ["Taken", taken], ["Ongoing", ongoing]];
+}
+
+// How a finished task ended (room-tasks.md#task-outcomes). A finished task with no
+// recorded outcome, or one this Console does not know, is only ever called finished.
+const outcomeLabels = {
+  completed: "Completed",
+  stale: "Closed as stale",
+  superseded: "Superseded",
+};
+
+export function taskOutcome(task) {
+  const label = Object.hasOwn(outcomeLabels, task.outcome) ? outcomeLabels[task.outcome] : null;
+  return label ? {label, reason: task.outcome_reason || null} : null;
+}
+
+// Outcome controls are drawn only for a task whose record carries the outcome field,
+// which a Server that does not record outcomes never sends.
+export function recordsOutcome(task) {
+  return Object.hasOwn(task, "outcome");
+}
+
+// The member the room's leadership projection shows holding the leader's authority now:
+// the leader while available, otherwise the deputy while available, otherwise the leader.
+// The emergency deputy never does. The projection does not say whether that member is
+// trusted, so the Server still decides each close (leadership.md#authority).
+export function closingLeader(leadership) {
+  const leader = leadership?.leader;
+  const deputy = leadership?.deputy;
+  if (leader?.available) return leader.member_id;
+  if (deputy?.available) return deputy.member_id;
+  return leader?.member_id ?? null;
+}
+
+// Which finish controls a task card offers the acting session: "owner" for the creator
+// or a participant, "leader" for a leader closing a task it has not joined, "plain" for
+// the bodiless finish, or null for none.
+export function finishRole(task, actor, leadership) {
+  if (!actor || task.status !== "open" || !task.visible_to.includes(actor.id)) return null;
+  const owner = task.participant_member_ids.includes(actor.member_id)
+    || task.creator_member_id === actor.member_id;
+  if (!recordsOutcome(task)) return owner ? "plain" : null;
+  if (owner) return "owner";
+  return closingLeader(leadership) === actor.member_id ? "leader" : null;
+}
+
+// The finish body for a choice, or the reason nothing can be sent yet.
+export function finishBody(task, outcome, reason) {
+  const text = (reason ?? "").trim();
+  if (!Object.hasOwn(outcomeLabels, outcome)) return {problem: "Choose how the task ended."};
+  if (text.length > 500) return {problem: "Keep the reason to 500 characters."};
+  if (outcome === "completed") return {body: text ? {outcome, outcome_reason: text} : {outcome}};
+  if (!text) return {problem: "Enter a reason: say why the task is closed without being completed."};
+  return {body: {outcome, outcome_reason: text, expected_version: task.version}};
+}
+
+export function finishError(state) {
+  return Object.hasOwn(closeErrors, state) ? closeErrors[state] : undefined;
+}
+
+// Why a finish answered `not_found`, from the tasks and leadership read after the refusal:
+// `read` is false when that read failed, `task` is the task as now listed, if it still is.
+export function finishRefusal(role, read, task, actor, leadership) {
+  if (!read) return closeRefused.unread;
+  if (!task || task.status !== "open" || !actor || !task.visible_to.includes(actor.id)) {
+    return closeRefused.gone;
+  }
+  const now = finishRole(task, actor, leadership);
+  if (role === "leader" && now === "leader") return closeRefused.authority;
+  if (role === "leader" && now === null) return closeRefused.leadership;
+  return closeRefused.owner;
+}
+
+// When the task last moved: its latest progress, else its first join, else its creation.
+// A Server without `last_activity_at` sends the three timestamps it is derived from.
+export function taskLastActivity(task) {
+  return task.last_activity_at || task.last_progress_at || task.started_at || task.created_at || null;
+}
+
+export const quietChoices = [
+  ["Any time", 0],
+  ["1 day", 86_400],
+  ["3 days", 259_200],
+  ["7 days", 604_800],
+];
+
+// Open tasks with no activity for at least `seconds`. Only narrows what is shown.
+export function quietTasks(items, seconds, now) {
+  if (!seconds) return items;
+  const cutoff = now - seconds * 1000;
+  return items.filter((task) => {
+    const at = Date.parse(taskLastActivity(task));
+    return Number.isFinite(at) && at <= cutoff;
+  });
 }
 
 // Reconciling an unexplained count change refetches the loaded prefix. Keep that within
@@ -131,6 +256,31 @@ export function taskPanel(context) {
   // Exact union count from /api/task-count, keyed by the room and the lower bound it upgraded.
   let exactCount = null;
   let exactCountInFlight = false;
+  let quietFor = 0;
+  let painted = [];
+  let quietBar = null;
+
+  // The filter sits beside the Finished button and is built with the first task list.
+  function showQuietFilter(visible) {
+    if (!quietBar) {
+      quietBar = element("label", "Quiet for ", "task-quiet");
+      const choice = element("select");
+      choice.id = "task-quiet-for";
+      choice.title = "Show only open tasks with no progress for at least this long";
+      for (const [label, seconds] of quietChoices) {
+        const option = element("option", label);
+        option.value = String(seconds);
+        choice.append(option);
+      }
+      choice.addEventListener("change", () => {
+        quietFor = Number(choice.value) || 0;
+        if (!finished) paint(painted, true);
+      });
+      quietBar.append(choice);
+      archive.before(quietBar);
+    }
+    quietBar.hidden = !visible;
+  }
 
   function clearFinishedState() {
     finishedItems = [];
@@ -591,13 +741,19 @@ export function taskPanel(context) {
 
   function paintKey(data, sessions, actor) {
     const sessionMembers = finished ? [] : sessions.map(({id, member_id}) => [id, member_id]);
+    // A quiet filter depends on the clock, so repaint when the minute changes.
+    const quiet = finished || !quietFor ? 0 : [quietFor, Math.floor(Date.now() / 60_000)];
+    // Who may close a task follows the room's leadership, which changes without the tasks.
+    const leader = finished ? null : closingLeader(context.leadership?.());
     return JSON.stringify([
       finished, finishedTotal, finishedTotalExact, actor?.id, actor?.member_id, sessionMembers, data,
+      quiet, leader,
     ]);
   }
 
   function paint(items, force = false) {
     const data = Array.from(new Map(items.map((task) => [task.task_id, task])).values());
+    painted = data;
     const actor = context.actor();
     const sessions = context.sessions();
     const key = paintKey(data, sessions, actor);
@@ -621,7 +777,11 @@ export function taskPanel(context) {
     const active = document.activeElement;
     const focusKey = active?.dataset.taskKey;
     archive.setAttribute("aria-pressed", String(finished));
-    const groups = finished ? [["Finished", items]] : openTaskLanes(items, actor);
+    const filtering = !finished && quietFor > 0;
+    const groups = finished ? [["Finished", items]]
+      : openTaskLanes(quietTasks(items, quietFor, Date.now()), actor);
+    const totals = new Map(filtering ? openTaskLanes(items, actor).map(([name, all]) => [name, all.length]) : []);
+    showQuietFilter(!finished);
     tabs.hidden = finished;
     tabs.replaceChildren(...laneNames.map((name) => {
       const tab = button(name, () => {
@@ -658,7 +818,7 @@ export function taskPanel(context) {
       } else {
         for (const task of tasks) list.append(card(task, name));
       }
-      if (!tasks.length) list.append(element("p", "No tasks", "muted"));
+      if (!tasks.length) list.append(element("p", filtering ? "No quiet tasks" : "No tasks", "muted"));
       if (name === "Finished") {
         list.addEventListener("scroll", () => {
           if (list.scrollHeight - list.scrollTop - list.clientHeight < 200) {
@@ -666,7 +826,8 @@ export function taskPanel(context) {
           }
         });
       }
-      const titleText = name === "Finished" ? finishedHeading() : name + " (" + tasks.length + ")";
+      const titleText = name === "Finished" ? finishedHeading()
+        : name + " (" + tasks.length + (filtering ? " of " + totals.get(name) : "") + ")";
       lane.append(element("h3", titleText), list);
       return lane;
     }));
@@ -733,6 +894,14 @@ export function taskPanel(context) {
     title.dataset.taskKey = key;
     item.append(title);
     if (task.stalled_since) item.append(element("p", "Stalled since " + time(task.stalled_since), "stalled"));
+    const outcome = task.status === "finished" ? taskOutcome(task) : null;
+    if (outcome) {
+      const ended = element("p", "", "task-outcome");
+      ended.dataset.outcome = task.outcome;
+      ended.append(element("strong", outcome.label));
+      if (outcome.reason) ended.append(" · " + outcome.reason);
+      item.append(ended);
+    }
     if (task.addressed_member_ids.length) {
       const addressed = element("p", "", "muted");
       appendNames(addressed, task.addressed_member_ids, "@");
@@ -756,7 +925,15 @@ export function taskPanel(context) {
     else people.append("None yet");
     body.append(people);
     if (task.last_progress_at) body.append(element("p", "Last progress · " + time(task.last_progress_at), "muted"));
-    if (task.finished_at) body.append(element("p", "Finished · " + time(task.finished_at), "muted"));
+    else if (task.status === "open" && taskLastActivity(task)) {
+      body.append(element("p", "No progress yet · Last activity " + time(taskLastActivity(task)), "muted"));
+    }
+    if (task.status === "finished") {
+      // "Finished" says only that the task is closed; the outcome line says how.
+      const closed = element("p", "Finished" + (task.finished_at ? " · " + time(task.finished_at) : ""), "muted");
+      if (task.finished_by_member_id) closed.append(" · by ", memberName(task.finished_by_member_id));
+      body.append(closed);
+    }
 
     const actor = context.actor();
     const authorized = actor && task.visible_to.includes(actor.id);
@@ -790,10 +967,11 @@ export function taskPanel(context) {
           change(task, actor, "progress", {client_progress_id: draft.id, note: draft.note}, draftKey);
         }));
       }
-      if (participant || task.creator_member_id === actor.member_id) {
-        actions.append(button("Finish task", () => change(task, actor, "finish")));
-      }
+      const role = finishRole(task, actor, context.leadership?.());
+      // Against a Server that records no outcomes the finish stays a single button.
+      if (role === "plain") actions.append(button("Finish task", () => change(task, actor, "finish")));
       if (actions.childElementCount) body.append(actions);
+      if (role === "owner" || role === "leader") body.append(finishForm(task, actor, role, key));
     }
     const historyActor = authorized ? actor.id : task.visible_to[0];
     if (historyActor) {
@@ -807,6 +985,64 @@ export function taskPanel(context) {
     return item;
   }
 
+  // How the task ended, a reason, and the button that sends them.
+  function finishForm(task, actor, role, cardKey) {
+    const leader = role === "leader";
+    const draftKey = ["finish", context.room(), task.task_id, actor.id].join(":");
+    const choices = leader ? ["stale", "superseded"] : ["completed", "stale", "superseded"];
+    const draft = () => {
+      const kept = drafts.get(draftKey);
+      return kept && choices.includes(kept.outcome) ? kept : {outcome: choices[0], reason: ""};
+    };
+    const form = element("div", "", "task-finish");
+    form.dataset.role = role;
+    const how = element("label", "How it ended");
+    const choice = element("select");
+    choice.dataset.taskKey = cardKey + ":outcome";
+    for (const outcome of choices) {
+      const option = element("option", outcomeLabels[outcome]);
+      option.value = outcome;
+      choice.append(option);
+    }
+    choice.value = draft().outcome;
+    how.append(choice);
+    const why = element("label");
+    const entry = element("textarea");
+    entry.maxLength = 500;
+    entry.rows = 2;
+    entry.value = draft().reason;
+    entry.dataset.taskKey = cardKey + ":reason";
+    const caption = element("span", "Reason");
+    const describe = () => {
+      const required = choice.value !== "completed";
+      caption.textContent = required ? "Reason (required)" : "Reason (optional)";
+      entry.required = required;
+    };
+    why.append(caption, entry);
+    describe();
+    choice.addEventListener("change", () => {
+      drafts.set(draftKey, {outcome: choice.value, reason: entry.value});
+      describe();
+    });
+    entry.addEventListener("input", () => {
+      drafts.set(draftKey, {outcome: choice.value, reason: entry.value});
+    });
+    const send = button(leader ? "Close task" : "Finish task", () => {
+      const {body, problem} = finishBody(task, choice.value, entry.value);
+      if (problem) {
+        status.textContent = problem;
+        entry.focus();
+        return undefined;
+      }
+      return change(task, actor, "finish", body, draftKey, role);
+    });
+    send.dataset.taskKey = cardKey + ":finish";
+    const actions = element("div", "", "task-actions");
+    actions.append(send);
+    form.append(how, why, actions);
+    return form;
+  }
+
   async function history(task, session, room, region, after = null) {
     const loading = element("p", "Loading task history…", "muted");
     region.append(loading);
@@ -817,8 +1053,10 @@ export function taskPanel(context) {
       if (result.state !== "ready") throw new Error();
       for (const entry of result.events) {
         const event = element("p", "", "muted");
+        const ended = entry.kind === "finished" ? taskOutcome(entry) : null;
         event.append(memberName(entry.actor_member_id), " · " + entry.kind + " · " +
-          time(entry.created_at) + (entry.note ? " · " + entry.note : ""));
+          time(entry.created_at) + (entry.note ? " · " + entry.note : "") +
+          (ended ? " · " + ended.label + (ended.reason ? " · " + ended.reason : "") : ""));
         region.append(event);
       }
       if (result.next_after) region.append(button("More history", async (click) => {
@@ -831,7 +1069,7 @@ export function taskPanel(context) {
     }
   }
 
-  async function change(task, actor, action, body, draftKey) {
+  async function change(task, actor, action, body, draftKey, role) {
     const room = context.room();
     const current = () => context.active() && room === context.room() &&
       actor.id === context.actor()?.id && actor.member_id === context.actor()?.member_id;
@@ -846,11 +1084,34 @@ export function taskPanel(context) {
         if (action === "join") selectedLane = "Ongoing";
         await refresh({force: true});
         if (!current()) return;
-        status.textContent = {join: "Task joined.", progress: "Progress recorded.", finish: "Task finished."}[action];
+        status.textContent = role === "leader" ? "Task closed."
+          : {join: "Task joined.", progress: "Progress recorded.", finish: "Task finished."}[action];
       } else {
-        if (result.state === "conflict") await refresh({force: true});
+        const reread = result.state === "conflict" || (role && result.state === "not_found");
+        const read = reread ? await refresh({force: true}) === true : false;
         if (!current()) return;
-        status.textContent = roomCommandError(result.state) ?? errors[result.state] ?? errors.unavailable;
+        const now = painted.find((item) => item.task_id === task.task_id);
+        // Word a leader's refusal by the leadership the Client reports now, not the
+        // projection this page last drew, which is only as fresh as its Workspace poll.
+        let leadership = context.leadership?.();
+        if (role === "leader" && result.state === "not_found" && read && now) {
+          try {
+            const snapshot = await context.request("/api/workspace");
+            const fresh = snapshot?.rooms?.find((item) => item.id === room);
+            if (fresh) leadership = fresh.leadership ?? null;
+          } catch {
+            // Keep the projection already held.
+          }
+          if (!current()) return;
+        }
+        status.textContent = roomCommandError(result.state)
+          ?? (role && result.state === "not_found" ? finishRefusal(role, read, now, context.actor(),
+            leadership) : undefined)
+          // `painted` holds every loaded open task; the Quiet for filter is applied when drawing.
+          ?? (role && result.state === "conflict" ? conflictRefusal(read, now,
+            Boolean(now) && quietTasks([now], quietFor, Date.now()).length === 0) : undefined)
+          ?? (role ? finishError(result.state) : undefined)
+          ?? errors[result.state] ?? errors.unavailable;
       }
     } catch {
       if (current()) status.textContent = errors.unavailable;

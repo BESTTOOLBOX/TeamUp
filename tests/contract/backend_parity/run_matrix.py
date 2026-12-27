@@ -80,6 +80,9 @@ PRIVATE_STORAGE = "tests._private"
 DSH_RECEIVER = "tests._dsh_receiver"
 CLEANUP = "tests._cleanup"
 WINPROC_IMPORTS = {"ctypes", "ctypes.wintypes"}
+# test_loop.py loads the shared stall-log lock module by path, so the parents and
+# the children use one implementation. The allowance covers nothing else.
+STALL_LOG_LOADER = "importlib.util"
 HARNESS_MODULES = (
     "tests._source",
     "tests._env",
@@ -245,11 +248,11 @@ def audit_sources():
         if path == root / "tests/integration/_windows_server.py":
             scoped = WINPROC_IMPORTS
         elif path == root / "tests/integration/test_loop.py":
-            scoped = (WINPROC_MODULE, PRIVATE_STORAGE)
+            scoped = (WINPROC_MODULE, PRIVATE_STORAGE, STALL_LOG_LOADER)
         elif path == root / "tests/integration/test_wake.py":
             scoped = (DSH_RECEIVER,)
         elif path == root / "tests/scenarios/_stack.py":
-            scoped = (CLEANUP,)
+            scoped = (CLEANUP, WINPROC_MODULE)
         elif path == root / "scripts/ops/snapshot_sqlite.py":
             # The Windows-only branch shares the Server's published private-path
             # contract; POSIX standalone installs never import it (#492).

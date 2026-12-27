@@ -3,12 +3,14 @@
 import asyncio
 import json
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Protocol
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from . import _hidden_rooms
 from ._protocol import is_integer, is_string, is_uuid, wake_event_from_key
 from ._room_store import CommandScope, RoomStore, StoredCommand
 from ._upstream import Request, unavailable
@@ -37,6 +39,8 @@ RETRY_KEYS = {
     "record_task_progress": "client_progress_id",
 }
 TASKS = {"create_task", "join_task", "record_task_progress", "finish_task"}
+# Finish parameters added by task outcomes (room-tasks.md#finish-input).
+FINISH_FIELDS = ("outcome", "outcome_reason", "expected_version")
 RECEIPT_FIELDS = {
     **{
         kind: {
@@ -173,6 +177,12 @@ def _intent_parameters(kind: str, supplied: dict) -> dict:
             fields["assignment"] = {
                 key: value for key, value in assignment.items() if value is not None
             }
+    elif kind == "finish_task":
+        # An unset field is omitted, never null: a plain finish keeps the intent and
+        # the wire form it had before outcomes existed.
+        for key in FINISH_FIELDS:
+            if fields.get(key) is None:
+                fields.pop(key, None)
     elif kind == "create_room":
         fields.setdefault("history_policy", "since_joining")
     elif kind == "handoff_leadership":
@@ -193,6 +203,17 @@ def _blocked(command: StoredCommand) -> ClientError:
         )
     return ClientError(
         "command_blocked", "The room command was blocked before dispatch"
+    )
+
+
+def _creates_hidden(command: StoredCommand) -> bool:
+    return command.request is not None and "visible_to" in command.request["parameters"]
+
+
+def _outcomes_unsupported() -> ClientError:
+    return ClientError(
+        "unsupported_capability",
+        "The Server does not record task outcomes; upgrade the Server.",
     )
 
 
@@ -304,7 +325,7 @@ class RoomCommands[ActiveBinding: Binding]:
         if not queue:
             return
         try:
-            generation, supported = await self._capabilities(binding)
+            generation, supported, task_outcomes, hidden_rooms = await self._capabilities(binding)
         except ClientError:
             return
         if generation is None:
@@ -322,7 +343,21 @@ class RoomCommands[ActiveBinding: Binding]:
                 ):
                     continue
                 kind = command.request["kind"]
+                if _creates_hidden(command) and not hidden_rooms:
+                    # The queue holds only commands that were never sent (attempts = 0), and
+                    # the Server offers no hidden rooms now: end it. One that was sent is
+                    # settled when it is asked for again, or by the next ordinary creation.
+                    self._refuse_unsent(command, _hidden_rooms.unsupported())
+                    continue
                 if kind not in supported:
+                    continue
+                if (
+                    kind == "finish_task"
+                    and not task_outcomes
+                    and any(key in command.request["parameters"] for key in FINISH_FIELDS)
+                ):
+                    # The Server no longer records outcomes: end the close, never send it.
+                    self._refuse_stored_close(command)
                     continue
                 try:
                     membership = (
@@ -378,12 +413,28 @@ class RoomCommands[ActiveBinding: Binding]:
                 raise _blocked(command)
         pending = self._store.pending_command(scope)
         try:
-            generation, commands = await self._capabilities(binding)
+            generation, commands, task_outcomes, hidden_rooms = await self._capabilities(binding)
         except ClientError as exc:
             if command is not None:
                 self._block_if_denied(command, exc)
                 raise _blocked(command) from None
             raise
+        unoffered = "visible_to" in fields and not hidden_rooms
+        if unoffered and (command is None or not command.attempts):
+            # Never without the field either: that would create an ordinary room.
+            if command is not None:
+                raise self._refuse_unsent(command, _hidden_rooms.unsupported())
+            raise _hidden_rooms.unsupported()
+        if (
+            kind == "finish_task"
+            and not task_outcomes
+            and any(key in fields for key in FINISH_FIELDS)
+        ):
+            # Never fall back to a plain finish: that would turn a close as stale
+            # into what reads as a completion.
+            if command is not None:
+                raise self._refuse_stored_close(command)
+            raise _outcomes_unsupported()
         if kind not in commands or generation is None:
             if command is not None:
                 raise _blocked(command)
@@ -435,6 +486,10 @@ class RoomCommands[ActiveBinding: Binding]:
             if pending is not None:
                 if pending.generation != generation:
                     self._store.block_command(pending.operation_id, redact=True)
+                elif _creates_hidden(pending) and not hidden_rooms:
+                    # If it stays pending, ``stage_command`` below refuses the caller's
+                    # command (one pending command in a queue) and nothing of it is sent.
+                    await self._settle_hidden_creation(binding, pending)
                 else:
                     self._check_queue(pending, membership, metadata)
             parameters = self._capture(kind, fields, membership, metadata)
@@ -459,7 +514,7 @@ class RoomCommands[ActiveBinding: Binding]:
         receipt = command.receipt
         if receipt is None:
             receipt = await self._dispatch(
-                binding, command, ephemeral_token=ephemeral_token, marked=marked
+                binding, command, ephemeral_token=ephemeral_token, marked=marked, unoffered=unoffered
             )
         self._check_binding(binding)
         if not self._store.command_result_current(command.operation_id):
@@ -489,14 +544,14 @@ class RoomCommands[ActiveBinding: Binding]:
         self._check_binding(binding)
         return result
 
-    async def _capabilities(self, binding: ActiveBinding) -> tuple[str | None, list]:
+    async def _capabilities(self, binding: ActiveBinding) -> tuple[str | None, list, bool, bool]:
         try:
             result = await self._read(binding, "/sync/capabilities")
         except ClientError as exc:
             if exc.code != "not_found":
                 raise
             self._check_binding(binding)
-            return None, []
+            return None, [], False, False
         generation = result.get("server_generation")
         commands = result.get("commands", [])
         if (
@@ -507,7 +562,9 @@ class RoomCommands[ActiveBinding: Binding]:
             or not all(is_string(kind, 64) for kind in commands)
         ):
             raise unavailable()
-        return generation, commands
+        return (
+            generation, commands, result.get("task_outcomes") is True, _hidden_rooms.offered(result)
+        )
 
     async def _membership(
         self, binding: ActiveBinding, room_id: str, generation: str
@@ -598,6 +655,43 @@ class RoomCommands[ActiveBinding: Binding]:
 
     _capture = staticmethod(capture_context)
 
+    def _refuse_stored_close(self, command: StoredCommand) -> ClientError:
+        """End a stored finish that the Server can no longer record, without sending it.
+
+        A close that was never dispatched is recorded as refused, so the room's queue
+        moves on and the same request can start afresh once the Server records
+        outcomes. One that was dispatched may have committed: it is blocked, and its
+        caller is told the outcome is unknown. So is the caller that loses the claim
+        to another Client process, which may be sending the command: this process
+        then writes nothing and leaves the command to the one that holds it.
+        """
+        if command.attempts:
+            self._store.block_command(command.operation_id)
+            return _blocked(command)
+        return self._refuse_unsent(command, _outcomes_unsupported())
+
+    def _refuse_unsent(self, command: StoredCommand, refusal: ClientError) -> ClientError:
+        # Another Client process can take the command before the claim, or between the claim
+        # and the refusal. It may have sent it, so nothing is known here.
+        if not self._store.mark_command_dispatch(command) or not self._store.reject_command(
+            command.operation_id, "unsupported_capability"
+        ):
+            return ClientError("command_outcome_unknown", "The room command outcome is unknown")
+        return refusal
+
+    async def _settle_hidden_creation(self, binding: ActiveBinding, pending: StoredCommand) -> None:
+        """End a stored hidden-room creation so that another creation can follow.
+
+        The Server offers no hidden rooms now. One that was never sent is refused. One that
+        was sent is repeated: the Server answers with its receipt or refuses it. Without a
+        clear answer it stays pending, and so does the caller's.
+        """
+        if not pending.attempts:
+            self._refuse_unsent(pending, _hidden_rooms.unsupported())
+            return
+        with suppress(ClientError):
+            await self._dispatch(binding, pending, unoffered=True)
+
     def _block_if_denied(self, command: StoredCommand, failure: ClientError) -> None:
         if failure.code != "unavailable":
             self._store.block_command(
@@ -612,7 +706,11 @@ class RoomCommands[ActiveBinding: Binding]:
         automatic: bool = False,
         ephemeral_token: str | None = None,
         marked: bool = False,
+        unoffered: bool = False,
     ) -> dict:
+        """Send one command. ``unoffered``: a repeated hidden-room creation on a Server that
+        offers no hidden rooms now. It looks for the receipt first, so its refusal of the
+        request says that the room was never created."""
         self._check_binding(binding)
         if command.request is None or not (
             marked or self._store.mark_command_dispatch(command, automatic=automatic)
@@ -643,14 +741,27 @@ class RoomCommands[ActiveBinding: Binding]:
                 raise ClientError(
                     "command_outcome_unknown", "The room command outcome is unknown"
                 ) from None
+            if unoffered and exc.code == "invalid_request":
+                if self._store.reject_command(
+                    command.operation_id, "unsupported_capability", attempt=command.attempts + 1
+                ):
+                    raise _hidden_rooms.not_created() from None
+                # Sent again since, by another Client process: this refusal is out of date.
+                raise ClientError(
+                    "command_outcome_unknown", "The room command outcome is unknown"
+                ) from None
             if command.attempts:
                 self._block_if_denied(command, exc)
                 raise _blocked(command) from None
-            self._store.reject_command(
+            if not self._store.reject_command(
                 command.operation_id,
                 exc.code,
                 keep_draft=exc.code in REVIEWABLE_REJECTIONS,
-            )
+            ):
+                # Sent again since, by another Client process: this refusal is out of date.
+                raise ClientError(
+                    "command_outcome_unknown", "The room command outcome is unknown"
+                ) from None
             raise
         receipt = self._validate_receipt(command, command.request, result)
         if receipt is None:
@@ -891,6 +1002,8 @@ class RoomCommands[ActiveBinding: Binding]:
                 keys.append("history_policy")
             if any(key not in result for key in keys):
                 raise unavailable()
+            # A hidden room says so, and who can see it (room-visibility.md#operations).
+            keys += [key for key in ("visible_to_enabled", "visible_to") if key in result]
             result = {key: result[key] for key in keys}
         elif kind == "send_message":
             message_id = receipt["message_id"]

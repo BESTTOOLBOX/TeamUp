@@ -3,9 +3,10 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
 from os import PathLike
+from os.path import expanduser
 from pathlib import Path
 
-from ._local import LocalError, open_endpoint
+from ._local import LocalError, open_endpoint, require_socket_path
 from ._protocol import REQUEST_LIMIT, RESPONSE_LIMIT, decode_json, frame
 
 HANDOFF_REFUSAL_REASONS = frozenset(
@@ -19,9 +20,22 @@ HANDOFF_REFUSAL_REASONS = frozenset(
 )
 
 
+# room-visibility.md#callers
+HIDDEN_ROOM_REFUSAL_REASONS = frozenset(
+    {
+        "account_not_visible",
+        "reconciliation_ledger_required",
+        "creator",
+        "trusted",
+        "has_members",
+        "last_account",
+    }
+)
+
+
 def refusal_reason(value) -> str | None:
-    """Return a documented handoff reason, or None for anything else."""
-    if isinstance(value, str) and value in HANDOFF_REFUSAL_REASONS:
+    """Return a documented refusal reason, or None for anything else."""
+    if isinstance(value, str) and value in HANDOFF_REFUSAL_REASONS | HIDDEN_ROOM_REFUSAL_REASONS:
         return value
     return None
 
@@ -63,6 +77,7 @@ def _encode(socket_path, binding_key, method, params, session):
         path = Path(socket_path)
         if not path.is_absolute():
             raise ValueError
+        require_socket_path(path)
         envelope = {
             "version": 1,
             "binding_key": binding_key,
@@ -74,6 +89,9 @@ def _encode(socket_path, binding_key, method, params, session):
         request = frame(envelope)
         if len(request) > REQUEST_LIMIT:
             raise ValueError
+    except LocalError as error:
+        # No Client can listen there, so callers handle it as an absent one.
+        raise ClientError("unavailable", str(error)) from None
     except (TypeError, ValueError, RecursionError):
         raise ClientError(
             "invalid_request", "Invalid IPC request or socket path"
@@ -187,6 +205,20 @@ def _decode(response):
     raise ValueError
 
 
+def _expand_home(value: str) -> Path:
+    """Expand a leading ``~`` or ``~name``; an unknown home never raises.
+
+    The result is not proof of a home. With no answer the path stays relative,
+    and Windows may guess a sibling of the current user's profile folder that
+    does not exist. Callers refuse a path that is not absolute and then check
+    the file, so each way of having no home ends in their own failure.
+    """
+    try:
+        return Path(expanduser(value))
+    except ValueError:  # A name that the account database cannot be asked for.
+        return Path(value)
+
+
 def profile_binding(filename: str) -> tuple[str, str]:
     """Resolve a user-owned local connection grant without exposing it to MCP tools."""
     import os
@@ -194,7 +226,7 @@ def profile_binding(filename: str) -> tuple[str, str]:
     from ._local import private_file
     from ._protocol import is_secret
 
-    path = Path(filename).expanduser()
+    path = _expand_home(filename)
     try:
         if not path.is_absolute():
             raise ValueError

@@ -25,8 +25,21 @@ DM = {"dm_id": is_uuid}
 HISTORY_POLICIES = ("retained", "since_joining")
 HANDOFF_MODES = ("choose", "auto", "defer")
 TASK_STATUSES = ("open", "finished")
+TASK_OUTCOMES = ("completed", "stale", "superseded")
+# Fields added by task outcomes (room-tasks.md#task-outcomes). A Server without the
+# `task_outcomes` capability rejects them, or ignores the filter.
+TASK_FINISH_FIELDS = ("outcome", "outcome_reason", "expected_version")
 def _profile_text(value, limit):
     return is_string(value, limit) and value == value.strip() and value.isprintable()
+
+
+def _username(value):
+    return is_string(value, 64) and value == value.strip()
+
+
+def _visible_to(value):
+    """Usernames for a hidden room (room-visibility.md#create); the Server checks each."""
+    return isinstance(value, list) and len(value) <= 50 and all(_username(item) for item in value)
 
 
 def _member_name(value):
@@ -43,6 +56,18 @@ def _history_policy(value):
 
 def _task_status(value):
     return value in TASK_STATUSES
+
+
+def _task_outcome(value):
+    return value in TASK_OUTCOMES
+
+
+def _outcome_reason(value):
+    return is_string(value, 500) and bool(value.strip())
+
+
+def _inactive_for(value):
+    return is_integer(value, 1, 31_536_000)
 
 
 def _mention(value):
@@ -122,6 +147,7 @@ OPERATIONS = {
             "visibility": lambda value: value in {"public", "private"},
             "retention_choice": lambda value: value in {"ordinary_backups", "indefinite_archive"},
             "retention_approval_id": is_uuid,
+            "visible_to": _visible_to,
         },
     ),
     "create_linked_room": Operation(
@@ -135,6 +161,7 @@ OPERATIONS = {
             "visibility": lambda value: value in {"public", "private"},
             "retention_choice": lambda value: value in {"ordinary_backups", "indefinite_archive"},
             "retention_approval_id": is_uuid,
+            "visible_to": _visible_to,
         },
     ),
     "list_child_rooms": Operation(
@@ -181,6 +208,10 @@ OPERATIONS = {
         {**LEADERSHIP, "member_id": is_uuid, "membership_id": _membership_id},
     ),
     "room_trusted_pool": Operation("GET", "/rooms/{room_id}/trusted-pool", ROOM),
+    "room_visible_to": Operation("GET", "/rooms/{room_id}/visible-to", ROOM),
+    "grant_room_visibility": Operation(
+        "POST", "/rooms/{room_id}/visible-to", {**ROOM, "username": _username}
+    ),
     "propose_trusted_pool_change": Operation(
         "POST",
         "/rooms/{room_id}/trusted-pool/proposals",
@@ -251,7 +282,7 @@ OPERATIONS = {
         "GET",
         "/rooms/{room_id}/tasks",
         ROOM,
-        {**PAGE, "status": _task_status},
+        {**PAGE, "status": _task_status, "inactive_for": _inactive_for},
     ),
     "get_task": Operation("GET", "/rooms/{room_id}/tasks/{task_id}", TASK),
     "join_task": Operation("POST", "/rooms/{room_id}/tasks/{task_id}/join", TASK),
@@ -260,7 +291,16 @@ OPERATIONS = {
         "/rooms/{room_id}/tasks/{task_id}/progress",
         {**TASK, "client_progress_id": MESSAGE_KEY, "note": BOARD_TEXT},
     ),
-    "finish_task": Operation("POST", "/rooms/{room_id}/tasks/{task_id}/finish", TASK),
+    "finish_task": Operation(
+        "POST",
+        "/rooms/{room_id}/tasks/{task_id}/finish",
+        TASK,
+        {
+            "outcome": _task_outcome,
+            "outcome_reason": _outcome_reason,
+            "expected_version": POSITIVE,
+        },
+    ),
     "task_history": Operation(
         "GET", "/rooms/{room_id}/tasks/{task_id}/events", TASK, PAGE
     ),
@@ -307,12 +347,14 @@ TICKET_FIELDS = {
     "payload_digest": lambda v: isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v) is not None,
 }
 REDEEM_TICKET = Operation(required={**TICKET_FIELDS, "ticket": SESSION_KEY})
+# The ticket grant names the installation; the request cannot.
+MINT_TICKET = Operation(
+    required={**TICKET_FIELDS, "conversation": is_uuid},
+    optional={"tool_call_id": partial(is_string, limit=256)},
+)
 OWNER_OPERATIONS = {
-    "antigravity_mint_ticket": Operation(
-        required={**TICKET_FIELDS, "harness_instance_id": SESSION_KEY, "conversation": is_uuid},
-        optional={"tool_call_id": partial(is_string, limit=256)},
-    ),
     "sessions": Operation(),
+    "server_address": Operation(),
     "decide_session": Operation(
         required={
             **IDENTITY,
@@ -324,8 +366,16 @@ OWNER_OPERATIONS = {
         required={**IDENTITY, "senders": _uuids}, optional={"all_senders": _boolean},
     ),
     "leave_session_room": Operation(required={**IDENTITY, **ROOM}),
+    # `visible_to` is required, so this can never create a room that is not hidden.
+    "create_hidden_room": Operation(required={
+        **IDENTITY, "name": OPERATIONS["create_room"].required["name"], "visible_to": _visible_to,
+    }),
+    "session_room_visible_to": Operation(required={**IDENTITY, **ROOM}),
     "retire_session": Operation(required=IDENTITY),
-    "release_session": Operation(required=IDENTITY, optional={"owner_override": _boolean}),
+    # `discard_credential` confirms that a credential nobody can get back may be deleted.
+    "release_session": Operation(
+        required=IDENTITY, optional={"owner_override": _boolean, "discard_credential": _boolean},
+    ),
     "bind_session": Operation(
         required={**IDENTITY, "member_id": is_uuid},
         optional={"owner_override": _boolean, "force": _boolean, "connect_wake": _boolean},
@@ -337,6 +387,15 @@ def valid_params(operation, params):
     if params.get("all_senders") is True and params.get("senders"):
         return False
     if params.get("mention_member_id") is not None and "mention_member_ids" in params:
+        return False
+    if "outcome_reason" in params and "outcome" not in params:
+        return False
+    # Closing work without completing it always says why and names the state read.
+    if params.get("outcome") in ("stale", "superseded") and not (
+        {"outcome_reason", "expected_version"} <= params.keys()
+    ):
+        return False
+    if "inactive_for" in params and params.get("status") != "open":
         return False
     return (
         operation.required.keys() <= params.keys()

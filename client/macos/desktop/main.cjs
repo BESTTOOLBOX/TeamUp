@@ -2,6 +2,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, safeStorage, sessio
 const { execFile } = require("node:child_process");
 const { userInfo } = require("node:os");
 const { join, resolve } = require("node:path");
+const { performance } = require("node:perf_hooks");
 const { promisify } = require("node:util");
 const {
   CONSOLE_URL, connectionView, createConsoleHandler, parseConsoleEndpoint, readAdminAccess,
@@ -33,6 +34,8 @@ const sshProvider = app.isPackaged
   : join(__dirname, "../../shared/desktop/ssh.py");
 const keychainHelper = join(app.isPackaged ? process.resourcesPath : join(__dirname, "dist"), "teamup-keychain");
 const {createSettings, runHelper} = require(app.isPackaged ? "./settings.cjs" : "../../shared/desktop/settings.cjs");
+const {createStartupNotice, startupReason} = require(app.isPackaged ? "./startup.cjs" : "../../shared/desktop/startup.cjs");
+const startupNotice = createStartupNotice();
 let profile = baseProfile;
 let desktopLogin;
 let settings;
@@ -78,7 +81,8 @@ async function prepareConsole(settings) {
     const detail = error.code === 1
       ? error.stderr.trim()
       : "Check the installed TeamUp Client runtime and try opening TeamUp again.";
-    throw new Error(detail || "TeamUp could not start the local Client console.");
+    throw Object.assign(new Error(detail || "TeamUp could not start the local Client console."),
+      {reason: startupReason(error, {localRuntime: true})});
   }
   if (stdout.trimStart().startsWith("{")) {
     const status = connectionView(JSON.parse(stdout));
@@ -97,15 +101,39 @@ async function prepareConsole(settings) {
 }
 
 function resetEndpoint(stale) {
-  if (endpointPromise === stale) endpointPromise = null;
+  if (endpointPromise === stale && stale !== failedLaunch) endpointPromise = null;
 }
+
+// A profile can be created outside this window while the setup screen is shown
+// (#831), so a setup answer, like a failed launch, only serves the requests that
+// belong to the same attempt.
+const attemptReuse = 1000;
+// The renderer waits 6.5 seconds. The answer of a launch this slow may have come
+// too late for it, and is kept beyond the renderer's 5 second poll.
+const slowLaunch = 6000;
+const lateAnswerReuse = 10000;
+let answerExpires = Infinity;
+let failedLaunch;
 
 function getEndpoint() {
   if (preparingUpdate || unconfirmedUpdate) return Promise.resolve(null);
-  if (!endpointPromise) {
+  if (!endpointPromise || performance.now() >= answerExpires) {
+    const started = performance.now();
     const pending = prepareConsole();
     endpointPromise = pending;
-    pending.catch(() => resetEndpoint(pending));
+    answerExpires = Infinity;
+    pending.then(endpoint => {
+      if (endpointPromise !== pending) return;
+      startupNotice.show();
+      if (!endpoint.setupStatus) return;
+      const now = performance.now();
+      answerExpires = now + (now - started < slowLaunch ? attemptReuse : lateAnswerReuse);
+    }, error => {
+      if (endpointPromise !== pending) return;
+      startupNotice.show(error.reason);
+      failedLaunch = pending;
+      answerExpires = performance.now() + attemptReuse;
+    });
   }
   return endpointPromise;
 }
@@ -125,6 +153,7 @@ function setupConnection(settings) {
     if (!before.setupStatus) return readConnection(before);
     const endpoint = await prepareConsole(settings);
     endpointPromise = Promise.resolve(endpoint);
+    answerExpires = Infinity;
     return readConnection(endpoint);
   })().finally(() => { setupPending = null; });
   return setupPending;
@@ -181,6 +210,7 @@ async function openConsole() {
     },
   });
   mainWindow = consoleWindow;
+  startupNotice.attach(consoleWindow.webContents);
   consoleWindow.once("closed", () => {
     mainWindow = null;
     endpointPromise = null;
@@ -293,7 +323,7 @@ async function prepareForUpdate() {
   let endpoint;
   try {
     if (setupPending) await setupPending;
-    cached = endpointPromise;
+    cached = endpointPromise === failedLaunch ? null : endpointPromise;
     endpoint = unconfirmedUpdate ?? await cached ?? lastEndpoint;
     const ready = endpoint?.setupStatus ||
       await requestUpdateStop(endpoint, {retry: Boolean(unconfirmedUpdate)});
@@ -373,6 +403,9 @@ if (!app.requestSingleInstanceLock()) {
       base: baseProfile, directory: stateDirectory, storage: safeStorage, actions,
       invoke: input => runHelper([join(runtime, "python"), "-IB", "-m", "teamup_client.settings", sshProvider], input),
       restart: () => { app.relaunch(); app.quit(); },
+      // The profile this process selected exists now, published by first run
+      // or found there: ask the launcher again in place of the setup state.
+      reopen: () => { endpointPromise = null; },
     });
     profile = settings.config ?? baseProfile;
     desktopLogin = createDesktopLogin(createKeychain(keychainHelper, safeStorage), profile);

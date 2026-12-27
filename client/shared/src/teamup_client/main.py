@@ -30,8 +30,8 @@ from teamup_harnesses.dsh import default_dsh_state
 from teamup_harnesses.kimi import default_kimi_state
 from teamup_harnesses.zcode import default_zcode_state
 
-from . import _headless_renewal
-from ._bindings import BindingManager
+from . import _headless_renewal, _hidden_rooms
+from ._bindings import BindingManager, server_moved
 from ._config import (
     ConfigError,
     append_install,
@@ -42,18 +42,20 @@ from ._config import (
     owner_key,
     read_config,
     read_locked_profile,
+    require_workspace_destination,
     write_dsh_pin,
 )
 from ._connection import Connection, SSHProvider, SSHSettings, TransportError
 from ._console import ConsoleSession, desktop_console, serve_console
-from ._console_cache import open_console_cache, open_sign_outs
+from ._console_cache import forget_saved_room, open_console_cache, open_sign_outs
 from ._console_data import ConsoleReader
 from ._coordinator import Coordinator
 from ._daemon import handle
 from ._delivery import DeliveryManager
 from ._desktop import DesktopNotifier, default_command, default_dm_command
 from ._inbox import InboxWatcher
-from ._local import LocalError, listen
+from ._ipc_operations import OWNER_OPERATIONS
+from ._local import LocalError, listen, server_socket_refusal
 from ._login import login, sign_in_profile
 from ._notice_output import NoticeOutput
 from ._notices import open_store
@@ -167,7 +169,12 @@ async def _activate_client(
         dsh = config.dsh_state if config.dsh_state is not None else config.dsh_state_pinned
 
         async def open_console(profile):
-            return await open_desktop(profile, reader, remember_scope=config.remember_scope)
+            # A headless Client with a saved account token is session-checked
+            # even though its Console has no sign-in callback (#675).
+            return await open_desktop(
+                profile, reader, remember_scope=config.remember_scope,
+                account_checked=config.account_token is not None,
+            )
 
         coordinator = build_coordinator(
             config,
@@ -201,6 +208,7 @@ async def _activate_client(
             room_store, coordinator.confirmed_binding, coordinator.binding_current,
         )
         coordinator.set_room_invalidator(room_sync.invalidate)
+        coordinator.set_saved_room_eraser(partial(forget_saved_room, config.socket_path))
         coordinator.set_room_commands(
             RoomCommands(room_store, upstream.request, coordinator.binding_current)
         )
@@ -264,7 +272,26 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                 locked_config(path, remove_stale_socket=True)
             )
             config = _migrate_dsh_pin(path, config, data, contents)
-            async with AsyncExitStack() as runtime, desktop_console(str(path)) as open_desktop:
+            refusal = server_socket_refusal(config.server_socket, managed=config.managed_ssh is not None)
+            if refusal is not None:
+                print(refusal, file=sys.stderr, flush=True)
+            # What `GET /api/destination` reports (#573). While the Console holds or
+            # shows a Workspace: the destination of the profile that Workspace uses,
+            # replaced only by a sign-in that succeeds. With none: the profile as it
+            # is now, read the way sign-in reads it, or nothing when it cannot be read.
+            served_destination = [config.destination]
+            # Private: tells apart two destinations that are not fit to show.
+            served_key = [config.destination_key]
+
+            def current_destination():
+                try:
+                    return read_locked_profile(path, config.socket_path, load_trust=False)[0].destination
+                except (ConfigError, OSError, ValueError):
+                    return None
+
+            async with AsyncExitStack() as runtime, desktop_console(
+                str(path), lambda: served_destination[0], current_destination,
+            ) as open_desktop:
                 connection = None
                 if config.managed_ssh is not None:
                     if not console or ssh_provider is None or not ssh_provider.is_absolute():
@@ -294,12 +321,17 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                             upstream.request, config.account_token, include_session_status=True,
                         )
 
-                async def sign_in(username, password, remember_scope):
+                async def sign_in(username, password, remember_scope, workspace_destination=None):
                     profile = read_locked_profile(path, config.socket_path)
                     if remember_scope is not None and profile[0].remember_scope != remember_scope:
                         raise ConfigError("Server transport changed before sign-in")
                     if connection is not None and profile[0].remember_scope != config.remember_scope:
                         raise ConfigError("Server transport changed before sign-in")
+                    # The Console holds a Workspace: its sign-in goes to that Workspace's
+                    # Server or nowhere. The file was edited under a running Client;
+                    # a restart loads the edited profile (#573). The two guards above
+                    # are older and run first, as before.
+                    require_workspace_destination(profile[0], workspace_destination, served_key[0])
                     async with connect(profile[0], transport_ready=transport_ready) as upstream:
                         if offline_cache is not None:
                             async with AsyncExitStack() as replacement:
@@ -328,6 +360,8 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                                     path, profile, authenticate, username, password, prepare=prepare,
                                 )
                                 activation.push_async_exit(replacement.pop_all())
+                                served_destination[0] = updated.destination
+                                served_key[0] = updated.destination_key
                                 return reader, updated.remember_scope, updated.account_token, owner
                         updated = await sign_in_profile(path, profile, upstream.login, username, password)
                     await activation.aclose()
@@ -339,6 +373,8 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                         activation, updated, attach, signed_in_console=True,
                         transport_ready=transport_ready, profile_path=path,
                     )
+                    served_destination[0] = updated.destination
+                    served_key[0] = updated.destination_key
                     return reader, updated.remember_scope
 
                 reader = None if needs_login else await _activate_client(
@@ -364,6 +400,7 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                     return
                 session = ConsoleSession(
                     reader, sign_in if needs_login else None, config.remember_scope, sign_outs=sign_outs,
+                    destination=lambda: served_destination[0], current_destination=current_destination,
                 )
                 viewer = (
                     serve_console(
@@ -476,6 +513,25 @@ async def _owner(args):
         elif args.decision == "release":
             method = "release_session"
             params["owner_override"] = args.force_cooldown
+            try:
+                server = (await call(socket_path, key, "server_address", {}))["server"]
+            except ClientError as error:
+                if error.code != "invalid_request":
+                    raise
+                server = "unknown, because the running Client is older than this command"
+            print(f"Server: {server}", file=sys.stderr, flush=True)
+            if args.discard_credential:
+                params["discard_credential"] = True
+            try:
+                return await call(socket_path, key, method, params)
+            except ClientError as error:
+                if error.code != "confirmation_required" or not sys.stdin.isatty():
+                    raise
+                print(error.message, file=sys.stderr, flush=True)
+                print("Delete the credential? Type yes to go on: ", end="", file=sys.stderr, flush=True)
+                if sys.stdin.readline().strip().lower() != "yes":
+                    raise
+                params["discard_credential"] = True
         elif args.decision == "retire":
             method = "retire_session"
         else:
@@ -513,6 +569,71 @@ async def _manage_member(args):
             body={"role_description": args.role_description},
             member_auth=False,
         )
+
+
+def _server_moved(args):
+    with locked_config(args.config) as (config, _, _), open_store(config.socket_path) as notices:
+        return server_moved(notices, config, args.source)
+
+
+def _named_accounts(usernames):
+    if not OWNER_OPERATIONS["create_hidden_room"].required["visible_to"](usernames):
+        raise ConfigError("Name at most 50 TeamUp accounts by their sign-in usernames")
+    return usernames
+
+
+#: What the running Client also refuses, in words for the person who typed it.
+_HIDDEN_ROOM_INPUT = {
+    "harness_instance_id": "Harness instance ID must be 1 to 128 characters and not only spaces",
+    "session_key": "Session ID must be 1 to 128 characters and not only spaces",
+    "name": "Room name must be 1 to 200 characters and not only spaces",
+}
+
+
+async def _manage_hidden_room(args):
+    """`teamup-client rooms` (docs/modules/room-visibility.md#callers)."""
+    config = read_config(args.config)
+    if args.action != "create-hidden" and not is_uuid(args.room_id):
+        raise ConfigError("Room ID must be a UUID")
+    if args.action in ("create-hidden", "visible-to"):
+        key = owner_key(config)
+        if key is None:
+            raise ConfigError("Owner commands need account_token or enrollment_key")
+        params = {"harness_instance_id": args.harness_instance_id, "session_key": args.session_key}
+        if args.action == "visible-to":
+            method = "session_room_visible_to"
+            params["room_id"] = args.room_id
+        else:
+            method = "create_hidden_room"
+            params.update(name=args.name, visible_to=_named_accounts(args.visible_to))
+        rules = OWNER_OPERATIONS[method].required
+        for field, problem in _HIDDEN_ROOM_INPUT.items():
+            if field in params and not rules[field](params[field]):
+                raise ConfigError(problem)
+        try:
+            return await call(config.socket_path, key, method, params)
+        except ClientError as error:
+            if error.code == "invalid_request" and error.message == "Invalid owner method or parameters":
+                raise ClientError(
+                    "unsupported_capability",
+                    "The running TeamUp Client did not accept this request, and nothing was "
+                    "created. It may be older than this command: update and restart it.",
+                ) from None
+            raise
+    if config.account_token is None:
+        raise ConfigError("Run teamup-client login to change who can see a room")
+    method = "grant_room_visibility" if args.action == "grant" else "revoke_room_visibility"
+    [username] = _named_accounts([args.username])
+    if not config.secure_private:
+        raise ClientError("private_transport_unavailable", "Private operations are disabled.")
+    async with connect(config) as upstream:
+        request = partial(upstream.request, token=config.account_token, member_auth=False)
+        await _hidden_rooms.require_offered(partial(request, "GET", "/auth/capabilities"))
+        path = f"/account/rooms/{args.room_id}/visible-to" + ("/revoke" if args.action == "revoke" else "")
+        try:
+            return await request("POST", path, body={"username": username})
+        except ClientError as error:
+            raise _hidden_rooms.explained(method, {}, error) from None
 
 
 def _storage_failure_detail(exc: OSError | sqlite3.Error) -> str:
@@ -593,6 +714,32 @@ def main(argv=None):
     setting.add_argument("--clear", dest="description", action="store_const", const=None)
     retire = member_actions.add_parser("retire", help="Permanently retire a member")
     retire.add_argument("member_id")
+    rooms = commands.add_parser("rooms", help="Create hidden rooms and choose who can see them")
+    rooms.add_argument("--config", required=True, type=Path)
+    room_actions = rooms.add_subparsers(dest="action", required=True)
+    create_hidden = room_actions.add_parser(
+        "create-hidden", help="Create a room that only the accounts you name can find, as one session's member",
+    )
+    create_hidden.add_argument("harness_instance_id")
+    create_hidden.add_argument("session_key")
+    create_hidden.add_argument("name")
+    create_hidden.add_argument(
+        "--visible-to", action="append", default=[], metavar="USERNAME",
+        help="An account whose members can see the room; repeat for more. Without it, only your own account can",
+    )
+    visible_to = room_actions.add_parser(
+        "visible-to", help="Show which accounts can see a room that one session's member is in",
+    )
+    visible_to.add_argument("harness_instance_id")
+    visible_to.add_argument("session_key")
+    visible_to.add_argument("room_id")
+    for name, text in (
+        ("grant", "Let one more account see a hidden room"),
+        ("revoke", "Stop an account from seeing a hidden room"),
+    ):
+        change = room_actions.add_parser(name, help=text)
+        change.add_argument("room_id")
+        change.add_argument("username")
     commands.add_parser("init-binding")
     install = commands.add_parser(
         "init-install",
@@ -631,8 +778,19 @@ def main(argv=None):
             action.add_argument("member_id")
             action.add_argument("--force", action="store_true", help="Take over an occupied member")
             action.add_argument("--no-wake", action="store_true", help="Leave automatic wakes paused")
+        if decision == "release":
+            action.add_argument(
+                "--discard-credential", action="store_true",
+                help="Delete the session's credential even if there may be no way back to its member",
+            )
         if decision in {"release", "bind"}:
             action.add_argument("--force-cooldown", action="store_true", help="Override the member cooldown")
+    moved = commands.add_parser(
+        "server-moved",
+        help="Keep agent members when the same Server has a new address (stop the Client first)",
+    )
+    moved.add_argument("--config", required=True, type=Path)
+    moved.add_argument("--from", dest="source", metavar="ADDRESS", help="The Server's earlier address")
     wake = commands.add_parser(
         "wake", help="Allow mentions to start turns in one session"
     )
@@ -703,9 +861,13 @@ def main(argv=None):
             )
         elif args.command in ("sessions", "wake", "dm-wake"):
             print(json.dumps(asyncio.run(_owner(args)), ensure_ascii=False, indent=2))
+        elif args.command == "server-moved":
+            print(json.dumps(_server_moved(args), ensure_ascii=False, indent=2))
         elif args.command == "members":
             updated = asyncio.run(_manage_member(args))
             print(json.dumps(updated, ensure_ascii=False, indent=2))
+        elif args.command == "rooms":
+            print(json.dumps(asyncio.run(_manage_hidden_room(args)), ensure_ascii=False, indent=2))
         elif args.command == "serve":
             with suppress(KeyboardInterrupt):
                 asyncio.run(_serve(

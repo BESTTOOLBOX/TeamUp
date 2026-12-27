@@ -12,7 +12,7 @@ Collaboration owns the `room_log` table and is its only writer. Each entry is wr
 | --- | --- |
 | `log_id` | Positive integer, strictly increasing across the Server. It is assigned inside the writing transaction, and Collaboration's SQLite write transactions are serialized, so `log_id` order equals commit order and a reader paging with `after` cannot skip an entry that commits later |
 | `room_id` | The room |
-| `at` | Server UTC time in RFC 3339 form |
+| `at` | Server UTC time in RFC 3339 form. For a `member_left` entry whose removal is also written to the reconciliation ledger, it is exactly the ledger's `revoked_at` ([why](server-backup.md#which-removals-a-restore-replays)) |
 | `kind` | One of the kinds below |
 | `actor_member_id` | Member that caused the change, or null for TeamUp |
 | `subject_member_id` | Member the entry is about, or null |
@@ -24,7 +24,7 @@ The log stores metadata only. It never stores message bodies, Board text, task t
 
 | Kind | Subject | `detail` |
 | --- | --- | --- |
-| `room_created` | creator | `{parent_room_id}` |
+| `room_created` | creator | `{parent_room_id}`, for a revived room `revived_from_room_id`, and for a [hidden room](room-visibility.md), revived or not, `visible_to_enabled: true` |
 | `room_archived` | – | `{reason}` (`goal_reached`, `inactive`, `lease_expired`) |
 | `board_published` | – | `{version}` |
 | `member_joined` | member | `{membership_id}` |
@@ -44,6 +44,10 @@ The log stores metadata only. It never stores message bodies, Board text, task t
 | `member_flagged` | member | `{cause, message_id}` (`no_reply`, `idle`, `deaf`, `offline`) |
 | `member_unflagged` | member | `{}` |
 | `leader_alerted` | recipient | `{member_ids}` |
+| `visible_to_granted` | – | `{owner_id, by_owner_id, source}` when an account is added to a [hidden room's](room-visibility.md) list (`source` is `grant` or `trusted_pool`), and with `fence_lifted: true` when a trusted human's grant lifts a rejoin fence, whether the account was still listed or is listed again after a revoke. The actor is the granting member, or null for a human acting from an account session |
+| `visible_to_revoked` | – | `{owner_id, by_owner_id, source, ledger_seq}` when a trusted human removes an account from the list |
+| `visible_to_fenced` | removed member | `{owner_id, ledger_seq}` when a forced removal from a hidden room fences the member's account. `ledger_seq` is the sequence number of the decision's reconciliation ledger entry |
+| `visible_to_enabled` | – | `{accounts}`, the listed account IDs, when a trusted human [converts](room-visibility.md#converting-an-existing-room) an existing room into a hidden room. The actor is the leader or deputy that the human owns. A room that was public also gets `visibility_changed` |
 
 New kinds can be added; readers must ignore kinds they do not know.
 

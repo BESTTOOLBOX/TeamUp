@@ -25,7 +25,7 @@ test("serves the bundled console without a running Client", async () => {
   assert.match(html, /id="board-toggle"[^>]*aria-controls="board-panel"[^>]*aria-expanded="false"/);
   assert.match(html, /id="room-id"[\s\S]*id="board-panel"[^>]*hidden/);
   assert.doesNotMatch(html, /id="room-session-actions"/);
-  for (const asset of ["/console-members.js", "/console-history.mjs", "/console-maintenance-notice.mjs", "/console-sessions.mjs", "/console-board.js", "/console-sessions.js", "/console-focused-rooms.mjs", "/console-dms.mjs", "/console-room-share.mjs"]) {
+  for (const asset of ["/console-members.js", "/console-history.mjs", "/console-maintenance-notice.mjs", "/console-destination.mjs", "/console-sessions.mjs", "/console-board.js", "/console-sessions.js", "/console-focused-rooms.mjs", "/console-dms.mjs", "/console-room-share.mjs", "/console-hidden-rooms.mjs"]) {
     const script = await handle(new Request(origin + asset));
     assert.equal(script.status, 200);
     assert.equal(script.headers.get("Content-Type"), "text/javascript; charset=utf-8");
@@ -117,6 +117,17 @@ test("relays named reads and writes with the main process credential", async (t)
     assert.equal((await handle(consoleRequest(write, { method: "DELETE" }))).status, 404);
     assert.equal((await handle(consoleRequest(write, { method: "POST" }))).status, 409);
   }
+  // Hidden rooms (client-console.md#hidden-rooms-795): one read and three writes.
+  const visibleTo = "/api/room-visible-to" + scoped;
+  assert.equal((await handle(consoleRequest(visibleTo))).status, 200);
+  assert.equal((await handle(consoleRequest(visibleTo, { method: "POST" }))).status, 404);
+  const listed = "?room=01234567-89ab-4cde-8123-456789abcdef";
+  for (const write of ["/api/hidden-rooms?session=local", "/api/room-visible-to/grant" + listed, "/api/room-visible-to/revoke" + listed,
+    "/api/room-visible-to/enable" + listed]) {
+    assert.equal((await handle(consoleRequest(write))).status, 404);
+    assert.equal((await handle(consoleRequest(write, { method: "POST" }, "https://example.com"))).status, 403);
+    assert.equal((await handle(consoleRequest(write, { method: "POST" }))).status, 409);
+  }
 
   const versions = await handle(consoleRequest("/api/versions"));
   assert.equal(versions.status, 200);
@@ -184,6 +195,11 @@ test("relays named reads and writes with the main process credential", async (t)
     ["/api/room-invitations" + scoped, "GET", ""],
     ["/api/room-invitations" + scoped, "POST", ""],
     ["/api/room-lease" + scoped, "POST", ""],
+    [visibleTo, "GET", ""],
+    ["/api/hidden-rooms?session=local", "POST", ""],
+    ["/api/room-visible-to/grant" + listed, "POST", ""],
+    ["/api/room-visible-to/revoke" + listed, "POST", ""],
+    ["/api/room-visible-to/enable" + listed, "POST", ""],
     ["/api/versions", "GET", ""],
     [notice, "GET", ""],
     [archive, "GET", ""],
@@ -776,4 +792,75 @@ test("blocked saved sign-in does not hide a live session, leak diagnostics or re
       assert.equal(reads, 1);
     }
   }
+});
+
+test("a failed sign-in passes on only a fixed failure class and the saved sign-in still retries", async (t) => {
+  const {createDesktopLogin} = require("../../../../client/macos/desktop/console-login.cjs");
+  const profile = "/private/test/https.json";
+  const scope = "d".repeat(64);
+  const credentials = {username: "alice", password: "desktop test password"};
+  let answer;
+  const posts = [];
+  const directory = await mkdtemp("/tmp/teamup-failure-");
+  const loginSocket = join(directory, "login.sock");
+  const login = http.createServer(async (request, response) => {
+    response.setHeader("Content-Type", "application/json");
+    if (request.method === "GET") {
+      response.end(JSON.stringify({state: "sign_in_required", remember_scope: scope}));
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    posts.push(JSON.parse(Buffer.concat(chunks)));
+    const [status, body] = Array.isArray(answer) ? answer : answer();
+    response.writeHead(status);
+    response.end(JSON.stringify(body));
+  });
+  login.listen(loginSocket);
+  await once(login, "listening");
+  t.after(async () => {
+    login.closeAllConnections();
+    login.close();
+    await rm(directory, {recursive: true});
+  });
+  const endpoint = {port: 1234, token, loginSocket};
+  let saved = null;
+  const manager = createDesktopLogin({
+    get: async () => saved, put: async (_path, value) => { saved = value; }, forget: async () => { saved = null; },
+  }, profile);
+  const handle = createConsoleHandler(assets, () => endpoint, undefined, manager);
+  const submit = async () => {
+    const response = await handle(consoleRequest("/api/login", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(credentials),
+    }));
+    return [response.status, await response.json()];
+  };
+
+  for (const failure of ["connection_failed", "certificate_untrusted", "server_unavailable"]) {
+    answer = [503, {state: "unavailable", failure, detail: "[SSL] raw text", remember_scope: scope}];
+    assert.deepEqual(await submit(), [503, {state: "unavailable", failure}]);
+  }
+  // An older Client, an unknown class, raw text and a class on another state are not passed on.
+  for (const [sent, expected] of [
+    [[503, {state: "unavailable"}], [503, {state: "unavailable"}]],
+    [[503, {state: "unavailable", failure: "CERTIFICATE_VERIFY_FAILED"}], [503, {state: "unavailable"}]],
+    [[503, {state: "unavailable", failure: null}], [503, {state: "unavailable"}]],
+    [[401, {state: "wrong_credentials", failure: "connection_failed"}], [401, {state: "wrong_credentials"}]],
+    [[429, {state: "rate_limited", failure: "connection_failed"}], [429, {state: "rate_limited"}]],
+  ]) {
+    answer = sent;
+    assert.deepEqual(await submit(), expected);
+  }
+
+  // The remembered sign-in keeps retrying HTTP 503 `unavailable`, with or without a class.
+  saved = {...credentials, scope};
+  posts.length = 0;
+  const replies = [
+    [503, {state: "unavailable", failure: "certificate_untrusted"}],
+    [200, {state: "ready", authenticated_scope: scope}],
+  ];
+  answer = () => replies.shift();
+  await manager.restore(endpoint);
+  assert.deepEqual(posts, [{...credentials, remember_scope: scope}, {...credentials, remember_scope: scope}]);
+  assert.deepEqual(replies, []);
 });

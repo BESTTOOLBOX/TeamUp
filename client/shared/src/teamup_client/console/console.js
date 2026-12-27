@@ -1,7 +1,9 @@
 import {roomShareDialog} from "/console-room-share.mjs";
-import {startSettings} from "/console-settings.mjs";
+import {hiddenLabel, hiddenRoomDialog, isHidden, roomHiding, roomVisibleTo} from "/console-hidden-rooms.mjs";
+import {startSettings, startSetup, connectionAlternatives, selectConnection} from "/console-settings.mjs";
 import {directMessages, dmAvailable} from "/console-dms.mjs";
 import {maintenanceNoticePanel} from "/console-maintenance-notice.mjs";
+import {destinationPanel, signInProblem} from "/console-destination.mjs";
 import {
   OlderTranscriptRead, RoomDenials, RoomViewCache, isStaleFallbackBoard, mergeRecentTranscript, messageRow,
   readSavedTranscript, readTranscript, reconcileRecentTranscript, roomViewKey, sameBoard,
@@ -86,6 +88,7 @@ let connectionUnsupported = false;
 let changingConnection = false;
 let connectionRevision = 0;
 let authorityEpoch = 0;
+let deniedRoomReads = 0;  // The part of authorityEpoch that only says that a room read was refused.
 const roomDenials = new RoomDenials();
 let currentAuthority = null;
 let lastAuthorizedAt = null;
@@ -111,7 +114,9 @@ function node(tag, text, className) {
 
 async function read(path, params, action) {
   if (action && readOnly() && path !== "/api/login") return {state: "unavailable"};
-  const epoch = authorityEpoch;
+  // A refused room read says nothing about a write whose answer holds no room content.
+  const authority = () => action?.outlivesRoomDenial ? authorityEpoch - deniedRoomReads : authorityEpoch;
+  const epoch = authority();
   const scope = action ? null : roomReadScope(path, params);
   const generation = roomViewGeneration;
   const scopedRoom = !action && warmRooms() && roomPaneRoutes.has(path);
@@ -143,7 +148,7 @@ async function read(path, params, action) {
     // The Client ended this sign-in. Let Workspace clear every protected view now.
     scheduleWorkspacePoll(0);
   }
-  const changedAuthority = epoch !== authorityEpoch;
+  const changedAuthority = epoch !== authority();
   const denied = response.ok && (lostRoomStates.has(result.state) || result.state === "board_ack_required");
   const deniedRoom = denied && generation === roomViewGeneration && scope !== null
     && scope === roomReadScope(path, params);
@@ -160,7 +165,10 @@ async function read(path, params, action) {
       throw new Error(result.state);
     }
     if (response.status === 409 && result.state === "sign_in_required") {
-      throw new Error(result.state, {cause: result.reason});
+      const cause = result.restore === "client_login"
+        ? {reason: result.reason, restore: result.restore}
+        : result.reason;
+      throw new Error(result.state, {cause});
     }
     if (response.status === 401 || response.status === 403) throw new Error("access");
     throw new Error(response.status >= 500 ? "connection" : "request");
@@ -201,12 +209,52 @@ const maintenanceNotice = maintenanceNoticePanel({
   dismiss: get("dismiss-maintenance-notice"),
 });
 
+// Connection details beside the Live status (#573). The read is a plain fetch:
+// it must not change sign-in or connection state, whatever the answer is.
+const destination = destinationPanel({
+  read: async () => {
+    const response = await fetch(new URL("/api/destination", location.href), {
+      headers: key ? {Authorization: "Bearer " + key} : {},
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw Object.assign(new Error("unavailable"), {status: response.status});
+    return response.json();
+  },
+  root: document,
+  group: get("connection-group"),
+  button: get("connection-details"),
+  panel: get("connection-destination"),
+  status: get("connection"),
+  create: (tag) => document.createElement(tag),
+  observe: (node, changed) => new MutationObserver(changed)
+    .observe(node, {childList: true, characterData: true, subtree: true}),
+  // Connection problem notice (#572). Only a desktop with Settings can list
+  // and open saved connections; elsewhere the notice has no actions.
+  problem: {
+    notice: get("connection-problem"),
+    message: get("connection-problem-text"),
+    actions: get("connection-problem-actions"),
+    note: get("connection-problem-note"),
+    result: get("connection-problem-result"),
+    ...(desktop && location.hash !== "#no-host-settings" ? {
+      alternatives: connectionAlternatives,
+      select: selectConnection,
+      settings: () => get("open-settings").hidden ? null : () => get("open-settings").click(),
+    } : {}),
+  },
+});
+get("app-settings").addEventListener("close", () => destination.refreshOffers());
+
 function supports(capability) {
   return !state.workspace.capabilities || state.workspace.capabilities.includes(capability);
 }
 
 function renderCapabilities() {
   roomShare.observe();
+  hiddenRooms.observe();
+  visibleTo.observe();
+  hideRoom.render();
   for (const [id, capability] of [
     ["tasks-tab", "tasks"], ["focus-tab", "focused_rooms"], ["room-settings-btn", "room_settings"],
     ["open-retention", "retention"], ["open-room-archive", "archive"], ["board-toggle", "board"],
@@ -465,6 +513,7 @@ const tasks = taskPanel({
   room: () => state.room,
   actor: () => sessionFor(state.actor),
   sessions: () => state.workspace.sessions,
+  leadership: () => activeRoom()?.leadership ?? null,
   active: () => state.page === "room" && Boolean(state.reader) && state.roomView === "tasks",
 });
 
@@ -519,6 +568,7 @@ const focused = focusedRoomPanel({
   nativeShell: () => state.workspace?.native_shell === true,
   openRoom,
   changed: refresh,
+  policyRead: (policy) => hideRoom.show(policy),
 });
 
 const members = roomMembers({
@@ -633,6 +683,41 @@ const roomShare = roomShareDialog({
   },
 });
 
+const hiddenRooms = hiddenRoomDialog({
+  get, node, renderSessionChoices, request: read, refresh, openRoom,
+  workspace: () => state.workspace,
+  focused: () => state.focused,
+  available: () => !readOnly() && supports("room_settings"),
+});
+
+const visibleTo = roomVisibleTo({
+  get, node, request: read, changed: refresh,
+  available: () => !readOnly(),
+  openParent: (id) => {
+    openRoom(id);
+    openRoomSettingsDrawer("visible-to");
+  },
+  subject: () => {
+    const room = activeRoom();
+    const session = sessionFor(state.focusActor);
+    return state.page === "room" && isHidden(room) && session
+      ? {room, session: session.id, member: session.member_id} : null;
+  },
+  nativeShell: () => state.workspace?.native_shell === true,
+  canOpen: (id) => state.workspace.rooms.some((room) => room.id === id),
+});
+
+const hideRoom = roomHiding({
+  get, request: read, changed: refresh,
+  available: () => !readOnly(),
+  nativeShell: () => state.workspace?.native_shell === true,
+  subject: () => {
+    const room = activeRoom();
+    const session = sessionFor(state.focusActor);
+    return state.page === "room" && room && session ? {room, session} : null;
+  },
+});
+
 const archiveDialog = get("room-archive-dialog");
 const archiveSession = get("room-archive-session");
 const archiveRoom = get("room-archive-room");
@@ -711,7 +796,7 @@ async function loadArchiveRooms(after = null) {
             ? "Trusted pool lost"
             : "Inactive";
       const date = new Date(room.archived_at).toLocaleString();
-      const option = node("option", room.name + " · " + reason + " · " + date);
+      const option = node("option", room.name + (isHidden(room) ? " · Hidden" : "") + " · " + reason + " · " + date);
       option.value = room.room_id;
       archiveRoom.append(option);
     }
@@ -776,7 +861,10 @@ function renderRoomView() {
   get("settings-open-board").hidden = !joined || !supports("board");
   get("settings-open-pool").hidden = !joined || !supports("focused_rooms");
   get("settings-open-invite").hidden = !joined;
-  get("settings-open-visibility").hidden = !joined;
+  // A hidden room can never be public, so its list replaces the public/private switch.
+  const hidden = isHidden(activeRoom());
+  get("settings-open-visibility").hidden = !joined || hidden;
+  get("settings-open-visible-to").hidden = !joined || !hidden || !supports("focused_rooms");
   get("settings-menu-divider").hidden = !joined;
   get("tasks-tab").setAttribute("aria-pressed", String(view === "tasks"));
   get("focus-tab").setAttribute("aria-pressed", String(view === "focus"));
@@ -796,6 +884,7 @@ const roomSettingsTitles = {
   pool: "Trusted accounts",
   invite: "Invite members",
   visibility: "Room visibility",
+  "visible-to": "Who can see this room",
 };
 let activeSettingsPane = null;
 
@@ -814,6 +903,11 @@ function toggleRoomSettingsMenu() {
 
 function closeRoomSettingsDrawer() {
   if (!roomSettingsDrawer) return;
+  if (activeSettingsPane === "visible-to") {
+    visibleTo.reset();
+    if (roomSettingsDrawer.contains(document.activeElement)) roomSettingsBtn.focus();
+  }
+  hideRoom.reset();
   activeSettingsPane = null;
   roomSettingsDrawer.hidden = true;
   roomSettingsBackdrop.hidden = true;
@@ -827,12 +921,15 @@ function openRoomSettingsDrawer(pane) {
   closeRoomSettingsMenu();
   activeSettingsPane = pane;
   get("room-settings-drawer-title").textContent = roomSettingsTitles[pane] ?? "Room settings";
-  for (const name of ["board", "pool", "invite", "visibility"]) {
+  for (const name of ["board", "pool", "invite", "visibility", "visible-to"]) {
     get("settings-pane-" + name).hidden = name !== pane;
   }
   roomSettingsBackdrop.hidden = false;
   roomSettingsDrawer.hidden = false;
-  if (pane === "board") {
+  if (pane === "visible-to") {
+    get("room-settings-close").focus();
+    void visibleTo.refresh();
+  } else if (pane === "board") {
     void boardPanel.openEditor();
   } else {
     void focused.refresh({forceSettings: true});
@@ -1029,8 +1126,10 @@ function renderWorkspace() {
     const noun = room.memberships.length === 1 ? "session" : "sessions";
     const description = room.memberships.length
       ? room.memberships.length + " of your " + noun
+      : isHidden(room) ? "Visible to your account"
       : (isPrivate ? "Invitation required" : "No local sessions joined");
     const button = card(title, description);
+    if (isHidden(room)) button.firstElementChild.append(hiddenLabel(node));
     button.dataset.room = room.id;
     if (state.page === "room" && state.room === room.id) button.setAttribute("aria-current", "page");
     if (state.page === "workspace") button.title = "Double-click or press Enter to open";
@@ -1120,7 +1219,10 @@ function drawWires() {
 }
 
 function show(page) {
-  if (page !== "workspace") roomShare.reset();
+  if (page !== "workspace") {
+    roomShare.reset();
+    hiddenRooms.reset();
+  }
   if (page !== "room") {
     leaveRoomChat();
     state.chat = null;
@@ -1129,6 +1231,7 @@ function show(page) {
     boardPanel.setRoom(null, [], null);
     members.reset();
     renderChat();
+    clearRoomHeader();
   }
   if (page !== "team") {
     state.teamNumber++;
@@ -1160,12 +1263,19 @@ function show(page) {
   if (page === "workspace") setTimeout(drawWires, 450);
 }
 
+// A room that was left can be one this account no longer sees: its name and ID go at once.
+function clearRoomHeader() {
+  for (const id of ["compact-room", "room-heading", "room-preview"]) get(id).replaceChildren();
+  get("room-id").value = "";
+  get("detail").setAttribute("aria-label", "Room details");
+}
+
 function renderRoomHeader() {
   const room = activeRoom();
   if (!room) return;
   const isPrivate = room.visibility === "private";
   const displayName = isPrivate ? room.name + " 🔒" : room.name;
-  get("compact-room").textContent = displayName;
+  get("compact-room").replaceChildren(node("span", displayName), ...(isHidden(room) ? [hiddenLabel(node)] : []));
   get("room-id").value = room.id;
   get("detail").setAttribute("aria-label", room.name);
   const chooser = get("task-actor");
@@ -1178,6 +1288,7 @@ function renderRoomHeader() {
   renderSessionChoices(focusChooser, joined, state.focusActor, "No available session");
   const membership = room.memberships.find((item) => item.session === state.reader);
   get("room-heading").textContent = displayName;
+  if (isHidden(room)) get("room-heading").append(hiddenLabel(node));
   get("room-heading").hidden = Boolean(membership) && supports("board");
   // Keyed to current authority: the leader, or an acting deputy while the leader is away.
   get("archive-room").hidden = !roomAuthority(room);
@@ -1195,7 +1306,10 @@ function renderRoomHeader() {
     ? "Retained messages can be read after joining and acknowledging the board."
     : "Room history starts when you join.";
   get("room-preview").textContent = membership ? "" : !supports("board") ? "Register a session through TeamUp MCP to read this room." : (
-    isPrivate
+    isHidden(room)
+      ? "Your account can see this hidden room. Copy the room ID to join through your agent. " +
+        "If your agent was removed from this room, it needs an invitation. " + history
+      : isPrivate
       ? "Invitation required. " + history
       : "Copy the room ID to join through your agent. " + history
   );
@@ -1477,6 +1591,7 @@ function roomReadScope(path, params) {
 
 function clearDeniedRoom(path, stateCode, changedAuthority) {
   authorityEpoch++;
+  deniedRoomReads++;
   if (path === "/api/tasks") {
     if (changedAuthority) tasks.reset();
     return;
@@ -1614,16 +1729,23 @@ function setConnection(message, live) {
   get("connection").dataset.live = String(live);
 }
 
-function changeAuthority() {
+// A lost connection is not another account: what was typed for a hidden room stays, disabled.
+const connectionLost = (snapshot) => !snapshot || (snapshot.authority === undefined &&
+  snapshotAuthority(snapshot) !== "authorized");
+
+function changeAuthority({keepEntries = false} = {}) {
   roomShare.reset();
+  if (!keepEntries) hiddenRooms.reset();
   creationRetention.close();
   roomDenials.clear();
   authorityEpoch++;
   dms.reset();
 }
 
-function clearCachedViews() {
-  changeAuthority();
+function clearCachedViews({keepEntries = false} = {}) {
+  changeAuthority({keepEntries});
+  visibleTo.reset();
+  hideRoom.reset();
   clearRoomViews();
   state.requestNumber++;
   state.roomRead = null;
@@ -1647,7 +1769,9 @@ function showConnection(snapshot, {clear = true} = {}) {
   const authority = snapshot ? snapshotAuthority(snapshot) : "denied";
   const wasReadOnly = readOnly();
   if (currentAuthority !== null && currentAuthority !== authority) {
-    changeAuthority();
+    changeAuthority({keepEntries: authority === "authorized" || connectionLost(snapshot)});
+    visibleTo.reset();
+    hideRoom.reset();
   }
   currentAuthority = snapshot ? authority : null;
   if (authority === "authorized" && (phase === "live" || lastAuthorizedAt === null)) {
@@ -1700,7 +1824,7 @@ function showConnection(snapshot, {clear = true} = {}) {
   }
   if (clear) {
     if (authority !== "authorized") {
-      clearCachedViews();
+      clearCachedViews({keepEntries: connectionLost(snapshot)});
     } else if (readOnly() && !wasReadOnly) {
       members.markStale({preservePresence: warmRooms()});
       state.teamNumber++;
@@ -1777,8 +1901,8 @@ function applyWorkspace(snapshot, {revalidate = false, background = false} = {})
   state.workspace ??= {sessions: [], rooms: []};
   let taskRead;
   if (snapshotAuthority(snapshot) !== "authorized") {
-    clearCachedViews();
-    state.workspace = {sessions: [], rooms: []};
+    clearCachedViews({keepEntries: connectionLost(snapshot)});
+    state.workspace = {sessions: [], rooms: [], bindings_pending: connectionLost(snapshot)};
     if (state.page === "room") show("workspace");
     else renderWorkspace();
     return;
@@ -1808,7 +1932,7 @@ function applyWorkspace(snapshot, {revalidate = false, background = false} = {})
   const previousTaskScope = taskReadScope(previousRoom);
   const usedWarmRooms = warmRooms();
   if (workspaceHistoryChanged(previousWorkspace, snapshot)) {
-    clearCachedViews();
+    clearCachedViews({keepEntries: hiddenRooms.outlasts(previousWorkspace, snapshot)});
   }
   state.workspace = snapshot;
   renderCapabilities();
@@ -1866,8 +1990,16 @@ function applyWorkspace(snapshot, {revalidate = false, background = false} = {})
     if (!readOnly()) {
       refreshRoomRoster();
       boardPanel.refresh();
-      if (activeSettingsPane === "pool" || activeSettingsPane === "invite" || activeSettingsPane === "visibility") {
+      if (activeSettingsPane === "visibility" && isHidden(active)) {
+        // Somebody hid this room, so it has a list instead of the public/private switch.
+        renderRoomView();
+        hideRoom.reset();
+        visibleTo.announce(active.id, "This room is now hidden. Only these accounts can find it.");
+        openRoomSettingsDrawer("visible-to");
+      } else if (activeSettingsPane === "pool" || activeSettingsPane === "invite" || activeSettingsPane === "visibility") {
         void focused.refresh({forceSettings: true});
+      } else if (activeSettingsPane === "visible-to") {
+        void visibleTo.refresh();
       }
     }
     return taskRead ?? refreshRoomView({revalidate, background});
@@ -1887,7 +2019,7 @@ const savedSignInHints = {
   denied: "Keychain access was denied. Check access for TeamUp, then close and reopen this window, or sign in here.",
   timeout: "Keychain did not respond in time. Check macOS prompts, then close and reopen this window, or sign in here.",
   unavailable: "Saved sign-in is unavailable. Check Keychain, then close and reopen this window, or sign in here.",
-  scope_changed: "The saved sign-in belongs to another connection. Check the Server before signing in.",
+  scope_changed: "The saved sign-in is from an earlier connection setup. Check the Server before signing in.",
 };
 
 async function loadRememberOption() {
@@ -1958,8 +2090,24 @@ const signOutMessages = {
 };
 let choosingSignIn = false;
 let signOutReason;
+// A headless-attached Console cannot sign in here; its signed-out page shows
+// the two restore steps instead of the form (#675).
+let restoreStepsOnly = false;
 
-function displaySignIn(reason) {
+function applyRestoreMode() {
+  restoreStepsOnly = true;
+  get("sign-in-form").hidden = true;
+  get("restore-steps").hidden = false;
+}
+
+function clearRestoreMode() {
+  restoreStepsOnly = false;
+  get("sign-in-form").hidden = false;
+  get("restore-steps").hidden = true;
+}
+
+function displaySignIn(reason, restore) {
+  if (restore === "client_login") applyRestoreMode();
   browserWorkspaceAvailable = false;
   maintenanceNotice.stop();
   closeSessionMenu();
@@ -1978,7 +2126,7 @@ function displaySignIn(reason) {
   if (opening) {
     loadRememberOption();
     get("retire-dialog").close();
-    get("sign-in-username").focus();
+    if (!restoreStepsOnly) get("sign-in-username").focus();
   }
   if (Object.hasOwn(signOutMessages, reason) && signOutReason !== reason) {
     signOutReason = reason;
@@ -1994,6 +2142,7 @@ function displayWorkspace() {
   signIn.hidden = true;
   signInPassword.value = "";
   get("sign-in-status").textContent = "";
+  clearRestoreMode();
   stage.hidden = false;
   get("client-nav").hidden = false;
   get("versions").hidden = false;
@@ -2044,13 +2193,17 @@ get("sign-in-form").addEventListener("submit", async (event) => {
       clearCachedViews();
       await refresh();
     } else if (Object.hasOwn(loginMessages, result.state)) {
-      status.textContent = loginMessages[result.state];
+      const problem = result.state === "unavailable" ? signInProblem(result.failure) : "";
+      if (problem) await destination.recheck();
+      status.textContent = problem ? signInProblem(result.failure, destination.problemShown) : loginMessages[result.state];
     } else {
       status.textContent = loginMessages.unavailable;
     }
   } catch {
     status.textContent = loginMessages.unavailable;
   } finally {
+    // The answer may have changed why the Server cannot be reached (#572).
+    void destination.recheck();
     submit.disabled = false;
     if (!signIn.hidden) signInPassword.focus();
   }
@@ -2061,6 +2214,11 @@ get("client-startup-retry").addEventListener("click", () => void refresh());
 
 let workspaceRequest = 0;
 let workspaceTimer;
+// A failed launch is repeated quickly a few times, then slowly: what the
+// profile needs, such as an SSH forward, may come up later.
+const quickStartupRetries = 3;
+const slowStartupInterval = 60000;
+let startupRetries = quickStartupRetries;
 
 function scheduleWorkspacePoll(delay) {
   clearTimeout(workspaceTimer);
@@ -2095,6 +2253,10 @@ function visiblePane() {
   return JSON.stringify([state.page, state.room, state.roomView, state.reader, state.actor, state.focusActor]);
 }
 
+// First-run connection screen (#571). Once a connection is saved the host
+// starts its Client, and the next refresh shows sign-in.
+const connectionSetup = startSetup({onConnected: () => refresh()});
+
 const connectionMessages = {
   host_verification_failed: "OpenSSH could not verify the host key. Check the verified host key with your team operator.",
   authentication_failed: "OpenSSH could not sign in. Check the SSH user and available key or SSH agent.",
@@ -2104,36 +2266,52 @@ const connectionMessages = {
   transport_unavailable: "TeamUp could not start the private SSH forward. Check the Client runtime and try again.",
 };
 
-async function connectionRequest(path, body) {
+// An error with `answered` means that the host replied, and could not start or reach the Client.
+async function connectionRequest(path, body, readTimeout = 6500) {
   const response = await fetch(new URL(path, location.href), {
     method: body ? "POST" : "GET",
     headers: body ? {"Content-Type": "application/json"} : undefined,
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(body ? 45000 : 6500),
+    signal: AbortSignal.timeout(body ? 45000 : readTimeout),
   });
   if (response.status === 404 && !body) return {state: "unmanaged"};
-  if (!response.ok) throw new Error("connection");
+  if (!response.ok) throw Object.assign(new Error("connection"), {answered: true});
   return response.json();
+}
+
+function showStartupFailure() {
+  showConnection({...state.workspace, connection: "connecting"});
+  get("cached-view").hidden = true;
+  setConnection("Client unavailable", false);
+  clientStartup.hidden = false;
+}
+
+// A profile is there now but its Client could not be started (#831).
+function leaveSetup() {
+  const focused = document.activeElement;
+  const moveFocus = !focused || focused === document.body || get("connection-setup").contains(focused);
+  managedConnection = undefined;
+  connectionSetup.hide();
+  showStartupFailure();
+  if (moveFocus) get("client-startup-retry").focus();
 }
 
 function renderManagedConnection(snapshot) {
   managedConnection = snapshot;
   connectionUnsupported = snapshot.state === "unmanaged";
-  const setup = get("ssh-setup");
   const needsSetup = snapshot.state === "setup_required";
-  const openingSetup = needsSetup && setup.hidden;
-  setup.hidden = !needsSetup;
   const managed = ["ready", "connecting", "disconnected"].includes(snapshot.state);
   get("connection-disconnect").hidden = !managed || snapshot.intent !== "connected";
   get("connection-reconnect").hidden = !managed || snapshot.intent !== "disconnected";
   const message = connectionMessages[snapshot.error] ?? "";
   if (needsSetup) {
     clientStartup.hidden = true;
-    if (!changingConnection) get("ssh-setup-status").textContent = message;
     signIn.hidden = true;
     get("cached-view").hidden = true;
     setConnection("Setup required", false);
-    if (openingSetup) get("ssh-host").focus();
+    connectionSetup.show();
+  } else {
+    connectionSetup.hide();
   }
   const error = get("connection-error");
   error.textContent = needsSetup ? "" : message;
@@ -2142,30 +2320,6 @@ function renderManagedConnection(snapshot) {
     showConnection({...state.workspace, connection: "connecting"});
   }
 }
-
-get("ssh-setup-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (changingConnection) return;
-  changingConnection = true;
-  const submit = get("ssh-connect");
-  const status = get("ssh-setup-status");
-  submit.disabled = true;
-  status.textContent = "Verifying SSH connection…";
-  try {
-    const snapshot = await connectionRequest("/api/connection/setup", {
-      host: get("ssh-host").value.trim(),
-      remote_port: get("ssh-port").valueAsNumber,
-    });
-    renderManagedConnection(snapshot);
-    status.textContent = connectionMessages[snapshot.error] ?? "";
-  } catch {
-    status.textContent = "TeamUp could not complete setup. Check the SSH settings and try again.";
-  } finally {
-    submit.disabled = false;
-    changingConnection = false;
-    if (managedConnection?.state !== "setup_required") void refresh();
-  }
-});
 
 async function changeConnection(intent) {
   if (changingConnection) return;
@@ -2192,20 +2346,38 @@ get("connection-reconnect").addEventListener("click", () => changeConnection("co
 
 async function refresh({poll = false} = {}) {
   clearTimeout(workspaceTimer);
-  if (changingConnection || (!clientStartup.hidden && document.hidden)) return;
+  if (changingConnection) return;
+  if (!clientStartup.hidden && document.hidden) {
+    scheduleWorkspacePoll(slowStartupInterval);
+    return;
+  }
+  // The person came back or chose Try again after the quick repeats.
+  if (!poll && startupRetries === 0) startupRetries = quickStartupRetries;
   const request = ++workspaceRequest;
   let expire = false;
   try {
     if (desktop && !connectionUnsupported) {
-      const status = await connectionRequest("/api/connection").catch(() => null);
+      const inSetup = managedConnection?.state === "setup_required";
+      let status = await connectionRequest("/api/connection").catch(error => error.answered ? "failed" : null);
       if (request !== workspaceRequest) return;
-      if (status) renderManagedConnection(status);
+      if (inSetup && !status) {
+        // The launcher is slow. One longer read joins the launch that is under way.
+        connectionSetup.checking();
+        status = await connectionRequest("/api/connection", undefined, 60000).catch(() => "failed");
+        if (request !== workspaceRequest) return;
+      }
+      if (inSetup && status === "failed") {
+        leaveSetup();
+        return;
+      }
+      if (status && status !== "failed") renderManagedConnection(status);
       if (managedConnection?.state === "setup_required") return;
     }
     if (signOutReason) return;
     const params = poll && state.workspace?.workspace_poll_supported ? {poll: "1"} : undefined;
     const snapshot = await read("/api/workspace", params);
     if (request === workspaceRequest) {
+      void destination.recheck();
       clientStartup.hidden = true;
       const finishingUpdate = readOnly() && snapshot.connection === "live";
       if (snapshot.connection === "live") choosingSignIn = false;
@@ -2236,13 +2408,11 @@ async function refresh({poll = false} = {}) {
     }
   } catch (error) {
     if (request !== workspaceRequest) return;
+    void destination.recheck();
     browserWorkspaceAvailable = false;
     showAdminEntry();
     if (error.message === "client_startup_failed") {
-      showConnection({...state.workspace, connection: "connecting"});
-      get("cached-view").hidden = true;
-      setConnection("Client unavailable", false);
-      clientStartup.hidden = false;
+      showStartupFailure();
       return;
     }
     if (error.message === "sign_in_required") {
@@ -2261,7 +2431,12 @@ async function refresh({poll = false} = {}) {
       state.focused = null;
       show("workspace");
       choosingSignIn = false;
-      displaySignIn(error.cause);
+      {
+        const cause = error.cause;
+        const reason = typeof cause === "object" && cause !== null ? cause.reason : cause;
+        const restore = typeof cause === "object" && cause !== null ? cause.restore : undefined;
+        displaySignIn(reason, restore);
+      }
       return;
     }
     expire = error.message === "access";
@@ -2282,15 +2457,23 @@ async function refresh({poll = false} = {}) {
       showConnection(null);
       setConnection(expire ? "Open a fresh console link" : "Reconnecting…", false);
     }
-    clearCachedViews();
-    state.workspace = {sessions:[], rooms:[]};
+    clearCachedViews({keepEntries: !expire && !desktop});
+    // Nothing was read, so no session is known to have ended.
+    state.workspace = {sessions: [], rooms: [], bindings_pending: true};
     state.chat = null;
     state.room = null;
     show("workspace");
+    hiddenRooms.observe();
   } finally {
-    if (!expire && !signOutReason && request === workspaceRequest
-        && managedConnection?.state !== "setup_required") {
-      scheduleWorkspacePoll(clientStartup.hidden && readOnly() ? 1000 : refreshInterval);
+    if (!expire && !signOutReason && request === workspaceRequest) {
+      if (clientStartup.hidden) startupRetries = quickStartupRetries;
+      // The setup screen is not polled: each read there can start the launcher.
+      if (managedConnection?.state === "setup_required") clearTimeout(workspaceTimer);
+      else if (clientStartup.hidden) scheduleWorkspacePoll(readOnly() ? 1000 : refreshInterval);
+      else if (startupRetries > 0) {
+        startupRetries--;
+        scheduleWorkspacePoll(refreshInterval);
+      } else scheduleWorkspacePoll(slowStartupInterval);
     }
   }
 }
@@ -2436,11 +2619,14 @@ get("settings-open-board")?.addEventListener("click", () => openRoomSettingsDraw
 get("settings-open-pool")?.addEventListener("click", () => openRoomSettingsDrawer("pool"));
 get("settings-open-invite")?.addEventListener("click", () => openRoomSettingsDrawer("invite"));
 get("settings-open-visibility")?.addEventListener("click", () => openRoomSettingsDrawer("visibility"));
+get("settings-open-visible-to")?.addEventListener("click", () => openRoomSettingsDrawer("visible-to"));
 get("room-settings-close")?.addEventListener("click", () => closeRoomSettingsDrawer());
 roomSettingsBackdrop?.addEventListener("click", () => closeRoomSettingsDrawer());
 document.addEventListener("scroll", closeMovedSessionMenu, {capture:true, passive:true});
 window.addEventListener("focus", () => {
-  if (shouldRefreshOnFocus(clientStartup.hidden, stage.hidden, state.workspace)) refresh();
+  // A profile may have been created elsewhere while the setup screen is shown (#831).
+  if (managedConnection?.state === "setup_required" ||
+      shouldRefreshOnFocus(clientStartup.hidden, stage.hidden, state.workspace)) refresh();
 });
 window.addEventListener("blur", () => closeSessionMenu());
 let firstRoomClick = null;

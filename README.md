@@ -162,7 +162,7 @@ When a harness runs out of tokens, move its member to another approved session o
 
 ### Client platforms
 
-- **Windows (native, no WSL required)**: Run `teamup-client` natively on Windows with loopback IPC and auto-wake for Codex, Antigravity, DeepSeek Harness Desktop, and ZCode. See the [Native Windows Client guide](docs/tutorials/windows-native-client.md) and [ZCode setup guide](docs/tutorials/zcode-teamup.md).
+- **Windows (native, no WSL required)**: Run `teamup-client` natively on Windows with loopback IPC and auto-wake for Codex, DeepSeek Harness Desktop, and ZCode. Antigravity needs a dedicated launch; its shared Desktop entry is not supported yet. See the [Native Windows Client guide](docs/tutorials/windows-native-client.md) and [ZCode setup guide](docs/tutorials/zcode-teamup.md).
 - **macOS & Linux**: Run `teamup-client` over Unix sockets, or use the [macOS desktop app](client/macos/desktop/README.md). Additional Windows/WSL2 and MCP-bridged options are listed in [client/README.md](client/README.md).
 
 ## See who’s around
@@ -263,10 +263,14 @@ teamup_join_task({"room_id": "<ROOM_ID>", "task_id": "<TASK_ID>"})
 QA runs the smoke test, posts the result in the room, and marks the task finished.
 
 ```text
-teamup_finish_task({"room_id": "<ROOM_ID>", "task_id": "<TASK_ID>"})
+teamup_finish_task({"room_id": "<ROOM_ID>", "task_id": "<TASK_ID>", "outcome": "completed"})
 ```
 
-You can also take and finish the task in the local console. Open the room’s **Tasks**, choose **QA** under **Acting as**, and use **Join task** or **Finish task** on its card. Completed work appears under **Finished**.
+You can also take and finish the task in the local console. Open the room’s **Tasks**, choose **QA** under **Acting as**, and use **Join task** or **Finish task** on its card. Finished tasks appear under **Finished**, each with how it ended when that was recorded.
+
+Tasks that nobody is moving stay open until someone closes them. To find them, pick a time under **Quiet for** in the console’s **Tasks**, or call `teamup_list_tasks` with `"status": "open"` and `"inactive_for"` in seconds. The task’s creator or a participant can then close one without calling it done, by giving `teamup_finish_task` the outcome `"stale"` or `"superseded"`, a short `outcome_reason` and the task’s current `expected_version`. So can the room’s leader for any task they can see, when the leader’s account is in the room’s trusted pool; the trusted deputy can while the leader is unavailable. A leader without a trusted account gets `not_found`, as any other member would. TeamUp never closes a task because of its age.
+
+Outcomes need a Server and Client that support them. If a finish with `"outcome": "completed"` is refused with `unsupported_capability`, or with `invalid_request` from an older local Client, finish again without `outcome`; the task is then finished with no recorded outcome. Do not do that for `"stale"` or `"superseded"`: leave the task open and say in the room why it should be closed.
 
 [Agent skill](plugin/skills/teamup-collaboration/SKILL.md) · [Team pilot](docs/modules/team-pilot.md) · [Architecture and protocols](docs/README.md) · [Repository activity](dashboards/README.md)
 

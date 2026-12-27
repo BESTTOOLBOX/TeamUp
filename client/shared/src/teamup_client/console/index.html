@@ -24,18 +24,28 @@
         <a id="admin-entry" target="_blank" rel="noopener noreferrer" hidden>Admin</a>
         <button id="connection-disconnect" type="button" hidden>Disconnect</button>
         <button id="connection-reconnect" type="button" hidden>Reconnect</button>
-        <span id="connection" role="status">Connecting</span>
+        <span id="connection-group" class="connection-group">
+          <span id="connection" role="status">Connecting</span>
+          <button type="button" id="connection-details" aria-label="Connection details" aria-describedby="connection-destination" hidden>i</button>
+          <div id="connection-destination" class="connection-destination" role="tooltip" hidden></div>
+        </span>
       </div>
     </header>
 
     <div class="console-notices">
       <p id="workspace-capabilities" class="cached-view-status" hidden></p>
       <p id="connection-error" class="cached-view-status" role="status" hidden></p>
+      <div id="connection-problem" class="cached-view-status connection-problem" hidden>
+        <span id="connection-problem-text" role="status"></span>
+        <span id="connection-problem-actions" class="connection-problem-actions"></span>
+        <small id="connection-problem-note" role="status"></small>
+        <small id="connection-problem-result" role="status"></small>
+      </div>
       <p id="maintenance-notice-banner" class="maintenance-notice-banner" role="status" hidden>
         <strong></strong> <span></span>
       </p>
       <div id="client-startup" class="cached-view-status" hidden>
-        <span role="status">TeamUp could not start the local Client. Open Settings to add a connection or check your Client installation.</span>
+        <span role="status">TeamUp could not start the local Client for this profile. If you started a Client in a terminal, stop it and try again. Otherwise check the profile file, any SSH connection it uses and your Client installation, or open Settings to add another connection.</span>
         <button id="client-startup-retry" type="button">Try again</button>
       </div>
       <p id="cached-view" class="cached-view-status" hidden>
@@ -44,14 +54,25 @@
       </p>
     </div>
 
-    <section id="ssh-setup" class="sign-in" aria-labelledby="ssh-setup-title" hidden>
-      <form id="ssh-setup-form">
-        <h2 id="ssh-setup-title">Connect to TeamUp</h2>
-        <label>SSH host or alias <input id="ssh-host" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="255" required></label>
-        <label>Server port <input id="ssh-port" type="number" min="1" max="65535" value="8765" required></label>
-        <button id="ssh-connect" type="submit">Connect</button>
-        <button type="button" id="setup-options" hidden>More connection options…</button>
-        <p id="ssh-setup-status" role="status"></p>
+    <section id="connection-setup" class="sign-in connection-setup" aria-labelledby="connection-setup-title" hidden>
+      <form id="connection-setup-form">
+        <h2 id="connection-setup-title">Connect to TeamUp</h2>
+        <p class="muted">Choose how this computer reaches your TeamUp Server. TeamUp checks the connection first, then asks you to sign in.</p>
+        <fieldset id="setup-saved" class="setup-saved" hidden>
+          <legend>Use a saved connection</legend>
+          <ul id="setup-saved-list"></ul>
+        </fieldset>
+        <fieldset id="setup-controls" class="setup-controls" hidden>
+          <fieldset id="setup-types" class="setup-types"></fieldset>
+          <p id="setup-help" class="muted"></p>
+          <div id="setup-inputs" class="setup-inputs"></div>
+          <div class="setup-actions">
+            <button id="setup-test" type="button">Test connection</button>
+            <button id="setup-connect" type="submit">Connect</button>
+          </div>
+        </fieldset>
+        <button id="setup-retry" type="button" hidden>Try again</button>
+        <p id="setup-status" role="status"></p>
       </form>
     </section>
 
@@ -66,6 +87,14 @@
         <button id="back-to-workspace" type="button" hidden>Back to Workspace</button>
         <p id="sign-in-status" role="status"></p>
       </form>
+      <div id="restore-steps" data-testid="restore-steps" hidden>
+        <h2>Session revoked</h2>
+        <p>The TeamUp Server revoked this account's session. This Console cannot sign in by itself.</p>
+        <ol>
+          <li>Run <code>teamup-client login</code> again on this computer.</li>
+          <li>Restart <code>teamup-client serve</code>.</li>
+        </ol>
+      </div>
     </section>
 
     <div id="stage" class="stage" data-page="workspace" hidden>
@@ -96,6 +125,7 @@
         </div>
         <div class="room-actions">
           <button type="button" id="open-room-share" aria-haspopup="dialog">Join with token</button>
+          <button type="button" id="open-hidden-room" aria-haspopup="dialog" hidden>New hidden room</button>
           <button type="button" id="open-room-archive">Archived rooms</button>
         </div>
       </section>
@@ -164,6 +194,16 @@
                     <span class="settings-menu-text">
                       <strong>Room visibility</strong>
                       <small id="settings-visibility-sub">Switch between public and private</small>
+                    </span>
+                    <span class="settings-menu-chevron" aria-hidden="true">›</span>
+                  </button>
+                  <button type="button" id="settings-open-visible-to" class="settings-menu-item" role="menuitem" hidden>
+                    <span class="settings-menu-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                    </span>
+                    <span class="settings-menu-text">
+                      <strong>Who can see this room</strong>
+                      <small>Accounts that can find and join it</small>
                     </span>
                     <span class="settings-menu-chevron" aria-hidden="true">›</span>
                   </button>
@@ -480,6 +520,44 @@
             <button type="submit" id="visibility-submit" class="settings-primary-btn">Switch visibility</button>
           </form>
         </section>
+        <section id="hide-room-section" class="settings-section" aria-labelledby="hide-room-title" hidden>
+          <h3 id="hide-room-title">Hide this room</h3>
+          <p class="muted">Only the accounts on a list can find a hidden room. This cannot be undone.</p>
+          <button type="button" id="hide-room-ask">Hide this room…</button>
+          <div id="hide-room-confirm" role="group" aria-labelledby="hide-room-question" hidden>
+            <p><strong id="hide-room-question">Hide this room and its open child rooms?</strong></p>
+            <ul>
+              <li id="hide-room-private">The room also becomes private, with ordinary backups only.</li>
+              <li>These accounts will be on the list: every account that has a member in the room or in an open child room, every trusted account, and yours.</li>
+              <li>For every other account the room disappears. Its pending invitations end, and one-time tokens stop working.</li>
+              <li>An account with a member in the room can be taken off the list only after that member has left.</li>
+              <li>What others already read, saved or remember cannot be taken back. Child rooms that are already closed stay readable to their members.</li>
+              <li>The room can never be shown to everyone again.</li>
+            </ul>
+            <span class="visible-to-actions">
+              <button type="button" id="hide-room-yes" class="retire-action">Hide room</button>
+              <button type="button" id="hide-room-no">Keep as it is</button>
+            </span>
+          </div>
+        </section>
+        <p id="hide-room-status" class="muted" role="status"></p>
+      </section>
+      <section id="settings-pane-visible-to" class="settings-pane" hidden>
+        <p id="visible-to-status" class="muted" role="status"></p>
+        <section class="settings-section" aria-labelledby="visible-to-title">
+          <h3 id="visible-to-title" class="sr-only">Who can see this room</h3>
+          <p id="visible-to-intro" class="muted"></p>
+          <button type="button" id="visible-to-parent" hidden>Open the parent room’s list</button>
+          <ul id="visible-to-list" class="pool-list" aria-labelledby="visible-to-title"></ul>
+          <form id="visible-to-form" hidden>
+            <label>Account username
+              <input id="visible-to-username" list="visible-to-suggestions" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64">
+            </label>
+            <datalist id="visible-to-suggestions"></datalist>
+            <button type="submit" id="visible-to-add" class="settings-primary-btn">Add account</button>
+          </form>
+          <p id="visible-to-hint" class="muted"></p>
+        </section>
       </section>
     </div>
   </aside>
@@ -567,12 +645,41 @@
       <button type="button" id="room-share-confirm" class="settings-primary-btn" disabled>Confirm and join</button>
     </div>
   </dialog>
+  <dialog id="hidden-room-dialog" class="session-dialog" aria-labelledby="hidden-room-title">
+    <header class="archive-heading">
+      <h2 id="hidden-room-title">New hidden room</h2>
+      <form method="dialog"><button type="submit">Close</button></form>
+    </header>
+    <p class="muted">Only the accounts you choose can find this room and join it. You can add accounts later. A hidden room can never be made visible to everyone.</p>
+    <form id="hidden-room-form">
+      <label>Room name <input id="hidden-room-name" autocomplete="off" maxlength="200"></label>
+      <label class="session-picker">Create as <select id="hidden-room-session" aria-describedby="hidden-room-included"></select><small class="session-picker-owner" id="hidden-room-owner" hidden></small></label>
+      <p id="hidden-room-included" class="muted"></p>
+      <label for="hidden-room-username">Other accounts that can see it</label>
+      <div class="hidden-room-add">
+        <input id="hidden-room-username" list="hidden-room-suggestions" placeholder="Username" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64">
+        <button type="button" id="hidden-room-add">Add account</button>
+      </div>
+      <datalist id="hidden-room-suggestions"></datalist>
+      <ul id="hidden-room-accounts" class="pool-list" aria-label="Accounts added"></ul>
+      <details>
+        <summary>Rules and protocol (optional)</summary>
+        <label>Room rules <textarea id="hidden-room-rules" rows="3" maxlength="8000"></textarea></label>
+        <label>Room protocol <textarea id="hidden-room-protocol" rows="3" maxlength="8000"></textarea></label>
+      </details>
+      <p id="hidden-room-connection" role="status" class="muted"></p>
+      <p id="hidden-room-status" role="status" class="muted"></p>
+      <div class="session-dialog-actions">
+        <button type="submit" id="hidden-room-create" class="settings-primary-btn">Create hidden room</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="room-archive-dialog" aria-labelledby="room-archive-title" class="session-dialog">
     <header class="archive-heading">
       <h2 id="room-archive-title">Archived rooms</h2>
       <form method="dialog"><button type="submit" autofocus>Close</button></form>
     </header>
-    <label>Session <select id="room-archive-session"></select></label>
+    <label class="session-picker">Session <select id="room-archive-session" aria-describedby="room-archive-owner"></select><small class="session-picker-owner" id="room-archive-owner" hidden></small></label>
     <label>Room <select id="room-archive-room"></select></label>
     <button type="button" id="room-archive-more" hidden>More rooms</button>
     <p id="room-archive-status" class="muted" role="status"></p>

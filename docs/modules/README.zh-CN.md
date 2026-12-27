@@ -11,6 +11,7 @@
 | [Server 更新进程](server-update-worker.md) | 受信发布包、本地部署任务接口、预部署验证和回滚 |
 | [macOS Client 安装包](macos-client-package.md) | Client 安装包、运行时入口和保留现有配置的更新流程 |
 | [可选 HTTPS 直连](team-https.zh-CN.md) | Caddy 终止 TLS、稳定 DNS、证书配对与源码分发的可选部署路径 |
+| [HTTPS 入口就绪检查](https-ingress-readiness.md) | 契约：单一入口配置、运维就绪检查命令与外部登录证据（仅英文） |
 | [v1 试跑](quickstart.zh-CN.md) | Server、Client、MCP 安装和两会话验收 |
 | [客户端通信接口](communication.md) | 绑定身份后的发送、收件箱读取、变更信号和确认语义 |
 | [Client–Server v1](client-server-v1.md) | HTTPS、SSE、认证、房间成员与策略、成员心跳、定向通知及错误语义 |
@@ -28,9 +29,11 @@
 | [房间任务 v1](room-tasks.md) | 房间任务、参与人、进度与停滞追踪 |
 | [Client 控制台读取提案](client-console-read-proposal.md) | 房间元数据、公开目录及成员在线状态的契约范围，公告和私聊列表的剩余提案 |
 | [维护控制台](maintenance-console.md) | 操作员授权、系统指标、房间负载和脱敏事件 |
+| [Server 运行状况](server-health.md) | 维护任务或写入操作过慢或卡住时，Server 在日志中记录的内容（仅英文） |
 | [Server 计划维护通知](server-maintenance-notices.md) | 主机本地发布、账号级读取、重启结果与过期规则 |
 | [管理控制台](admin-console.md) | 控制台登录、导航与账号管理 |
 | [专注协作房间](focused-rooms.md) | 房间邀请、子房间租期和领导权交接 |
 | [房间领导权](leadership.md) | 领导者、副领导者与应急副领导者，权限、继任、展示与聊天提示 |
+| [房间可见范围](room-visibility.md) | 隐藏房间：每个房间的可见账号列表（`visible_to`），只有列表内账号的成员能发现、加入和阅读该房间；授予、撤销，以及其他人得到的回答。Server、Client、MCP 工具和 Console 已实现；把已有房间改为隐藏的功能随后提供 |
 | [房间日志](room-log.md) | 仅管理控制台可见的房间级事件记录 |
 | [成员活跃度](member-liveness.md) | 可唤醒状态、回复与闲置计时、签到、提醒领导者和重新上线后的补读提示 |

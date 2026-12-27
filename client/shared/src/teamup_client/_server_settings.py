@@ -7,9 +7,11 @@ from tempfile import TemporaryDirectory
 
 import httpx
 
-from ._config import create_connection_profile, server_origin
+from ._config import create_connection_profile, create_original_profile, server_origin
 from ._connection import SSHProvider, SSHSettings
+from ._failure import transport_failure
 from .communication import ProviderError
+from .ipc import _expand_home
 
 FORMS: list[dict] = [
     {
@@ -80,8 +82,12 @@ FORMS: list[dict] = [
 
 
 def _file(value):
-    path = Path(value).expanduser()
-    if not path.is_absolute() or not path.is_file():
+    path = _expand_home(value)
+    try:
+        usable = path.is_absolute() and path.is_file()
+    except OSError:  # A folder that cannot be searched, or a name that is too long.
+        usable = False
+    if not usable:
         raise ProviderError("file_unavailable")
     return str(path)
 
@@ -93,7 +99,10 @@ async def _probe(origin, ca):
         raise ProviderError("invalid_configuration") from None
     try:
         await _check_server(origin, tls)
-    except (httpx.HTTPError, OSError, ValueError):
+    except (httpx.HTTPError, OSError) as error:
+        # No usable answer: say whether the certificate or the connection failed (#572).
+        raise ProviderError(transport_failure(error)) from None
+    except ValueError:
         raise ProviderError("server_unavailable") from None
 
 
@@ -118,7 +127,7 @@ async def _check_server(origin, tls):
         raise ProviderError("server_unavailable")
 
 
-async def prepare(kind: str, fields: dict, ssh_program: Path, path: Path | None):
+async def prepare(kind: str, fields: dict, ssh_program: Path, path: Path | None, *, original=False):
     ssh = None
     ca = None
     if kind == "ssh":
@@ -151,4 +160,4 @@ async def prepare(kind: str, fields: dict, ssh_program: Path, path: Path | None)
             ca = _file(fields["ca_file"])
         await _probe(origin, ca)
     if path is not None:
-        create_connection_profile(path, origin, ssh, ca)
+        (create_original_profile if original else create_connection_profile)(path, origin, ssh, ca)

@@ -35,8 +35,52 @@ PAGE = {
 }
 HISTORY = PAGE | {"before": {"type": "integer", "minimum": 1}}
 RETRY = {"type": "string", "minLength": 1, "maxLength": 128}
+USERNAME = {"type": "string", "minLength": 1, "maxLength": 64}
+VISIBLE_TO = {
+    "type": ["array", "null"],
+    "items": USERNAME,
+    "maxItems": 50,
+    "description": (
+        "Makes a hidden room: only members of these TeamUp accounts (sign-in usernames), "
+        "and of your own account, can find, join or read it. Nobody else can tell it "
+        "exists. Pass [] to hide it from every account but your own. Leaving it out, or "
+        "passing null, makes a room that is not hidden. Hiding cannot be undone, and an "
+        "account can be removed later only by a trusted human, with teamup-client rooms revoke."
+    ),
+}
 DESCRIPTION = {"type": ["string", "null"], "minLength": 1, "maxLength": 8_000}
 TASK_STATUS = {"type": "string", "enum": ["open", "finished"]}
+TASK_OUTCOME = {
+    "type": "string",
+    "enum": ["completed", "stale", "superseded"],
+    "description": (
+        "How the task ended: completed (the work was done), stale (the work stopped "
+        "and nobody is continuing it) or superseded (other work replaced it)."
+    ),
+}
+OUTCOME_REASON = {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 500,
+    "description": "Why, in a sentence. Required with stale and superseded.",
+}
+EXPECTED_TASK_VERSION = {
+    "type": "integer",
+    "minimum": 1,
+    "description": (
+        "The task version you last read. Required with stale and superseded; the "
+        "close is refused with conflict if the task changed since."
+    ),
+}
+INACTIVE_FOR = {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 31_536_000,
+    "description": (
+        "Only open tasks with no progress for at least this many seconds, for "
+        "example 86400 for one day. Needs status open."
+    ),
+}
 ADDRESSED = {
     "type": "array",
     "items": {"type": "string", "format": "uuid"},
@@ -179,7 +223,10 @@ TOOLS = [
         "Create and join a team-visible task room (or invite-only private room). "
         "Before creating a private room, call teamup_private_retention_policy and ask the human "
         "whether to use ordinary backups (default) or opt-in indefinite archival. "
-        "The room has a required board.",
+        "The room has a required board. Pass visible_to only when your human asks for a "
+        "room that other accounts must not know about: it creates a hidden room, which is "
+        "always private (leave visibility out or set it to private). A Server that does "
+        "not offer hidden rooms answers unsupported_capability and creates nothing.",
         {"name": NAME},
         {
             "rules": TEXT,
@@ -188,12 +235,14 @@ TOOLS = [
             "visibility": {"type": "string", "enum": ["public", "private"]},
             "retention_choice": {"type": "string", "enum": ["ordinary_backups", "indefinite_archive"]},
             "retention_approval_id": UUID,
+            "visible_to": VISIBLE_TO,
         },
     ),
     tool(
         "create_linked_room",
         "Create and join a focused child of a joined root room. Its initial lease lasts "
-        "five hours. Private parents always create private children. "
+        "five hours. Private parents always create private children. A child of a hidden "
+        "room is hidden too and is visible to the same accounts as its parent. "
         "Use a fresh client_request_id and reuse it on retry.",
         {"parent_room_id": UUID, "name": NAME, "client_request_id": RETRY},
         {
@@ -291,6 +340,28 @@ TOOLS = [
         "Read the room's trusted account pool, eligible account candidates, policy revision, "
         "and pending human-confirmation proposals.",
         ROOM,
+    ),
+    tool(
+        "room_visible_to",
+        "Read which TeamUp accounts can find and join a hidden room you are a member of. "
+        "Returns visible_to_enabled (false for a room that is not hidden), the usernames in "
+        "visible_to, per-account detail, and can_grant: whether you may add an account. "
+        "For a child room this is its parent's list.",
+        ROOM,
+    ),
+    tool(
+        "grant_room_visibility",
+        "Let every member of one more TeamUp account find and join a hidden root room, by "
+        "the account's sign-in username. Only the room's leader or deputy whose own account "
+        "is in the room's trusted pool may do this (can_grant in teamup_room_visible_to). "
+        "It gives no role in the room and invites nobody: tell the account's members, or "
+        "invite one with teamup_invite_to_room. Do it only when your human asks. It cannot "
+        "be undone from here: only a trusted human can remove an account, with teamup-client rooms revoke. "
+        "It does not let an account back in after one of its members was removed from the "
+        "room, even if the account was also removed from the list since: that takes a new "
+        "grant by a trusted human. A new named invitation lets in only the member it names. "
+        "Repeating it for a listed account changes nothing.",
+        ROOM | {"username": USERNAME},
     ),
     tool(
         "propose_trusted_pool_change",
@@ -409,9 +480,12 @@ TOOLS = [
     tool(
         "list_tasks",
         "List authorized room tasks after a task number, optionally filtered by "
-        "status. Read and acknowledge a stale board first.",
+        "status. Read and acknowledge a stale board first. To find open tasks that "
+        "have gone quiet, pass status open and inactive_for; each task's "
+        "last_activity_at says when it last moved. Finished tasks show outcome, "
+        "outcome_reason and finished_by_member_id.",
         ROOM,
-        PAGE | {"status": TASK_STATUS},
+        PAGE | {"status": TASK_STATUS, "inactive_for": INACTIVE_FOR},
     ),
     tool("get_task", "Read one authorized room task.", TASK),
     tool(
@@ -427,13 +501,28 @@ TOOLS = [
     ),
     tool(
         "finish_task",
-        "Finish a task you created or participate in. Finishing is terminal.",
+        "Finish a task you created or participate in, and say how it ended with "
+        "outcome. Finishing is terminal. Use stale or superseded, with "
+        "outcome_reason and expected_version, to close work that was not completed. "
+        "An acting trusted leader or deputy may close any task it can read as stale "
+        "or superseded, but not as completed. Nothing is ever closed automatically: "
+        "decide first, and ask in the room if the state is unclear. Without outcome "
+        "the task is finished with no recorded outcome. If a finish with outcome "
+        "completed is refused because the Server or the local Client does not "
+        "support outcomes (unsupported_capability, or invalid_request from an older "
+        "Client), finish again without outcome. Never do that for stale or "
+        "superseded: leave the task open and say so in the room.",
         TASK,
+        {
+            "outcome": TASK_OUTCOME,
+            "outcome_reason": OUTCOME_REASON,
+            "expected_version": EXPECTED_TASK_VERSION,
+        },
     ),
     tool(
         "task_history",
         "Read a task's created, joined, progress and finished events after an "
-        "event number.",
+        "event number. The finished event carries outcome and outcome_reason.",
         TASK,
         PAGE,
     ),
@@ -549,6 +638,44 @@ def antigravity_session(environ=os.environ, *, explicit=False) -> dict[str, str]
     return {"id": values[0], "kind": "antigravity"}
 
 
+def antigravity_pin(environ=os.environ) -> str | None:
+    """The conversation that only the deprecated autodetection pin supplies."""
+    if environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return None
+    return environ.get("TEAMUP_ANTIGRAVITY_CONVERSATION") or None
+
+
+PIN_TOOLS = frozenset({"teamup_register", "teamup_binding_status", "teamup_release_binding"})
+SUPPORTED_LAUNCH = (
+    "A shared Desktop MCP entry cannot give each chat its own identity. Remove the pin. "
+    "The supported route is a dedicated launch per conversation where the host offers one: "
+    "a launcher that starts one teamup-mcp process per conversation with "
+    "--identity-source antigravity, sets ANTIGRAVITY_CONVERSATION_ID to that conversation's "
+    "UUID and uses a per-session installation key. Otherwise a per-conversation identity is "
+    'not supported yet. See "Conversation identity and recovery" in '
+    "docs/modules/antigravity-wake.md."
+)
+
+
+def pin_retired(pin: str) -> str:
+    return (
+        f" The MCP entry that started this process pins Antigravity conversation {pin} "
+        "with TEAMUP_ANTIGRAVITY_CONVERSATION, and that conversation is retired. The pin "
+        "is the cause: every chat that uses this entry reaches TeamUp as the pinned "
+        "conversation, and reloading MCP changes nothing. A retired conversation cannot "
+        f"be reused. {SUPPORTED_LAUNCH}"
+    )
+
+
+def pin_notice(pin: str) -> str:
+    return (
+        f"TeamUp: this MCP entry pins Antigravity conversation {pin} with "
+        "TEAMUP_ANTIGRAVITY_CONVERSATION. Every chat that uses this entry is answered as "
+        "that conversation, whichever chat made the call. If this is a different chat, "
+        f"the pin is the cause. The pin is deprecated. {SUPPORTED_LAUNCH}"
+    )
+
+
 def _check_per_call_environment():
     if "ANTIGRAVITY_CONVERSATION_ID" in os.environ or "TEAMUP_ANTIGRAVITY_CONVERSATION" in os.environ:
         raise SystemExit("Remove conversation pins before starting Antigravity per-call mode.")
@@ -628,6 +755,107 @@ async def unread_hint(
     if type(status.get("unread_dms")) is int and status["unread_dms"] > 0:
         hint += " Check teamup_list_my_invitations for pending invitations."
     return hint
+
+
+HIDDEN_ROOM_TOOLS = ("teamup_room_visible_to", "teamup_grant_room_visibility")
+
+
+def hidden_room_support_hint(name, arguments, code, message):
+    """Say what an invalid_request may mean when the local Client predates hidden rooms.
+
+    A Server that does not offer hidden rooms is reported by a current Client as
+    unsupported_capability, in its own plain words. An older local Client knows
+    neither the new tools nor ``visible_to`` and rejects them as a bare
+    invalid_request, which a current Client also returns for wrong arguments, so this
+    is worded as a possibility. A Server's refusal arrives explained and gets no guess.
+    """
+    if (
+        code != "invalid_request" or not isinstance(arguments, dict)
+        or not message.endswith("method or parameters")
+    ):
+        return ""
+    if name not in HIDDEN_ROOM_TOOLS and "visible_to" not in arguments:
+        return ""
+    return (
+        " Nothing was created or changed. If these arguments are right, the TeamUp Client "
+        "on this computer may be older than this plugin and not know hidden rooms: tell "
+        "your human to update the TeamUp Client. Do not create an ordinary room instead "
+        "unless your human asks for one."
+    )
+
+
+def outcome_support_hint(name, arguments, code):
+    """Say what to do when a close is unsettled or a peer predates task outcomes.
+
+    An older Server is reported by the Client as unsupported_capability. An older
+    local Client rejects the fields it does not know as a bare invalid_request,
+    which a current peer also returns for arguments that are wrong, so that case
+    is worded as a possibility and only offered for a request that is complete.
+    """
+    if not isinstance(arguments, dict):
+        return ""
+    if code in {"command_not_sent", "command_pending", "command_outcome_unknown"}:
+        # An unsettled close holds the room's queue, so a room post would be refused.
+        if name != "teamup_finish_task" or arguments.get("outcome") not in ("stale", "superseded"):
+            return ""
+        if code == "command_pending":
+            # Another command holds the queue; repeating this one cannot settle it.
+            return (
+                " An earlier command in this room is still unsettled, so this close was "
+                "not started. Retry that earlier call with exactly the arguments it had, "
+                "for example a close of this task sent with a different expected_version "
+                "or outcome_reason, and do not post in the room first: a post is refused "
+                "with command_pending too. When the earlier call has settled, read the "
+                "task and close it again if it is still open."
+            )
+        return (
+            " Retry this close with exactly the same arguments before you post in the "
+            "room: until it settles, a post there is refused with command_pending. If "
+            "the same close keeps answering command_outcome_unknown, read the task; if "
+            "it is still open, close it with the version you then read or, when that is "
+            "unchanged, a reworded outcome_reason."
+        )
+    if code not in {"unsupported_capability", "invalid_request"}:
+        return ""
+    certain = code == "unsupported_capability"
+    cause = (
+        " The Server predates"
+        if certain
+        else " Check the arguments first. If they are valid, the local Client predates"
+    )
+    if name == "teamup_list_tasks" and "inactive_for" in arguments:
+        if not certain and arguments.get("status") != "open":
+            return " inactive_for needs status open."
+        return (
+            f"{cause} the inactive_for filter: list open tasks without it and compare "
+            "each task's timestamps yourself."
+        )
+    if name != "teamup_finish_task":
+        return ""
+    outcome = arguments.get("outcome")
+    # A tuple, not a set: a malformed outcome such as a list cannot be hashed.
+    if outcome in ("stale", "superseded"):
+        if not certain and not {"outcome_reason", "expected_version"} <= set(arguments):
+            return f" Closing a task as {outcome} needs outcome_reason and expected_version."
+        return (
+            f"{cause} task outcomes and cannot record this close. Do not finish the "
+            "task without an outcome instead: leave it open and say in the room why "
+            "it should be closed."
+        )
+    if outcome == "completed":
+        return (
+            f"{cause} task outcomes: finish again without outcome, outcome_reason and "
+            "expected_version. The task is then finished with no recorded outcome."
+        )
+    if outcome is None and "outcome_reason" in arguments:
+        return " outcome_reason needs an outcome."
+    if outcome is None and "expected_version" in arguments:
+        return (
+            f"{cause} expected_version on a finish and cannot check it. Read the task "
+            "again and, if it is still as you expect, finish again without "
+            "expected_version."
+        )
+    return ""
 
 
 def create_mcp(
@@ -714,7 +942,12 @@ def create_mcp(
             "Reply privately to the creator if you need clarification. "
             "Use teamup_join_task to take eligible open work, report progress with "
             "teamup_report_progress using a fresh client_progress_id reused on "
-            "retry, and finish with teamup_finish_task. Read the current room board "
+            "retry, and finish with teamup_finish_task, naming the outcome: completed, "
+            "or stale or superseded with a reason for work that was not completed. "
+            "If completed is refused because the Server or Client does not support "
+            "outcomes, finish again without outcome; never do that for stale or "
+            "superseded. "
+            "Read the current room board "
             "and task history with teamup_list_tasks, teamup_get_task and "
             "teamup_task_history; keep ordinary chat and mentions unchanged. "
             "Open a pair DM with the teammate's member ID; teamup_open_dm returns "
@@ -740,6 +973,7 @@ def create_mcp(
     ) -> tuple[list[TextContent], dict[str, Any]] | CallToolResult:
         # Client validates the exact IPC values and returns the published error code.
         session = None
+        pin = None  # Diagnostic text only. It never selects a conversation.
         try:
             if name not in methods:
                 raise ClientError("invalid_request", "Unknown TeamUp tool")
@@ -771,14 +1005,14 @@ def create_mcp(
             elif zcode:
                 session = zcode_session(server.request_context.meta)
             else:
-                session = (
-                    claude
-                    or kimi
-                    or antigravity
-                    or (None if identity_source else antigravity_session())
-                    or dsh
-                    or codex_session(server.request_context.meta)
-                )
+                session = claude or kimi or antigravity
+                if not session and not identity_source and (session := antigravity_session()):
+                    pin = antigravity_pin()
+                session = session or dsh or codex_session(server.request_context.meta)
+            if name == "teamup_create_room" and arguments.get("visible_to", ()) is None:
+                # Null is the same as leaving it out. Dropped here, after the ticket's digest
+                # was checked, so a local Client from before hidden rooms accepts it too.
+                arguments = {key: value for key, value in arguments.items() if key != "visible_to"}
             result = await call(
                 socket_path, binding_key, methods[name], arguments, session=session
             )
@@ -790,6 +1024,8 @@ def create_mcp(
                         type="text",
                         text=f"TeamUp: {pending} pending invitation(s). Call teamup_list_my_invitations.",
                     ))
+            if pin and name in PIN_TOOLS:
+                content.append(TextContent(type="text", text=pin_notice(pin)))
             if name not in {"teamup_notifications", "teamup_retire_identity"} and (
                 hint := await unread_hint(socket_path, binding_key, session)
             ):
@@ -806,12 +1042,16 @@ def create_mcp(
                         " A retired conversation cannot be reused. Start a fresh Antigravity "
                         "conversation on the same shared launcher."
                     )
+                elif pin:
+                    detail += pin_retired(pin)
                 else:
                     detail += (
                         " A retired conversation cannot be reused. For a new Antigravity chat, "
                         "remove any global conversation pin and reconnect with its own dedicated "
                         "launch and the existing installation key."
                     )
+            detail += outcome_support_hint(name, arguments, error.code)
+            detail += hidden_room_support_hint(name, arguments, error.code, error.message)
             return CallToolResult(
                 isError=True,
                 content=[

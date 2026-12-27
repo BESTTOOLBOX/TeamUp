@@ -9,17 +9,33 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def commands(full: bool) -> list[list[str]]:
+# The operations tests 3 · Windows UT runs. The other files under tests/scripts/ops, and
+# tests/client/windows-wsl, test POSIX-only tools; some cannot even be imported on Windows.
+WINDOWS_OPS = (
+    "tests/scripts/ops/test_check_windows_migration.py",
+    "tests/scripts/ops/test_dispatch_backup.py",
+    "tests/scripts/ops/test_restore_backup.py",
+    "tests/scripts/ops/test_restore_ledger.py",
+    "tests/scripts/ops/test_snapshot_sqlite.py",
+)
+
+
+def commands(full: bool, platform: str = sys.platform) -> list[list[str]]:
     checks = [["ruff", "check", "."], ["mypy"], ["pytest", "-q", "tests/test_boundaries.py"]]
     if full:
+        windows = platform == "win32"
+        operations = WINDOWS_OPS if windows else ("tests/client/windows-wsl", "tests/scripts/ops")
+        # The Windows jobs leave out the listed exclusions with the same plugin.
+        exclusions = ["-p", "scripts.ci.windows_pytest"] if windows else []
         for suite in (
-            "tests/server tests/client/shared tests/scripts/ci --cov",
-            "tests/integration tests/plugin/mcp",
-            "tests/system",
-            "tests/contract",
-            "tests/install",
+            # The Linux unit jobs in one command, so --cov applies the minimum to all of it.
+            ["tests/server", "tests/client/shared", "tests/scripts/ci", *operations, "--cov"],
+            ["tests/integration", "tests/plugin/mcp"],
+            ["tests/system"],
+            ["tests/contract"],
+            ["tests/install"],
         ):
-            checks.append(["pytest", "-q", "-m", "not macos", *suite.split()])
+            checks.append(["pytest", "-q", "-m", "not macos", *exclusions, *suite])
     return checks
 
 

@@ -1247,7 +1247,6 @@ def test_macos_default_dm_notifier_is_separate_from_room_alerts():
     assert default_dm_command("darwin")[0] == "/usr/bin/osascript"
 
 
-@pytest.mark.macos
 def test_macos_does_not_select_osascript_by_default(monkeypatch, tmp_path):
     from teamup_client._desktop import default_command
 
@@ -1516,10 +1515,21 @@ def test_owner_methods_and_attach_reject_agent_credentials():
     asyncio.run(scenario())
 
 
-def test_upstream_reuses_partitioned_request_connections_with_many_event_streams(tmp_path):
+def test_upstream_reuses_partitioned_request_connections_with_many_event_streams(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from httpcore._async import http11
     from teamup_client._config import read_config
     from teamup_client._upstream import connect
 
+    # The Client stops reusing a connection after 2 s idle. Hold HTTPX's clock still, so
+    # that a slow machine cannot expire a connection between rounds and add a port.
+    clock_reads = []
+    monkeypatch.setattr(
+        http11, "time", SimpleNamespace(monotonic=lambda: clock_reads.append(1) or 0.0)
+    )
     request_ports = {}
     tokens = [f"test-member-{index}" for index in range(32)]
 
@@ -1565,6 +1575,7 @@ def test_upstream_reuses_partitioned_request_connections_with_many_event_streams
                     assert await upstream.request("GET", path, token) == {}
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=10))
+    assert clock_reads, "HTTPX did not read the patched clock"
     expected = {f"Bearer {token}".encode() for token in tokens}
     assert set(request_ports) == expected | {b""}
     assert all(len(ports) == 1 for ports in request_ports.values())
@@ -1843,7 +1854,6 @@ def test_linux_codex_command_defaults_to_path_lookup(monkeypatch):
     assert codex.default_codex_command("linux") == ()
 
 
-@pytest.mark.macos
 def test_codex_command_defaults_to_the_bundled_cli_only_on_macos(monkeypatch):
     from teamup_harnesses import codex
 

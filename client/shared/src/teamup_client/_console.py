@@ -6,15 +6,17 @@ import hmac
 import json
 import re
 import secrets
+import selectors
 import socket
 import socketserver
 import sqlite3
 import sys
 import threading
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, suppress
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
+from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -26,7 +28,7 @@ if TYPE_CHECKING:
 else:
     ThreadingUnixStreamServer = getattr(socketserver, "ThreadingUnixStreamServer", None)
 
-from ._config import ConfigError
+from ._config import ConfigError, ProfileDestinationChanged
 from ._console_cache import OFFLINE_VIEWS, ChatScope
 from ._console_data import (
     MAX_BEFORE,
@@ -41,6 +43,8 @@ from ._console_previews import (
     PreviewScope,
     RoomPreviews,
 )
+from ._failure import CONNECTION_FAILED, FAILURES, direct, exchange_step
+from ._ipc_operations import OPERATIONS, TASK_FINISH_FIELDS, valid_params
 from ._local import LocalError
 from ._protocol import REQUEST_LIMIT, decode_json, is_integer, is_string, is_uuid
 from .ipc import ClientError
@@ -48,6 +52,8 @@ from .ipc import ClientError
 NATIVE_GENERATION_PROBE_SECONDS = 3
 NATIVE_GENERATION_TOTAL_SECONDS = 6
 REJECT_DRAIN_SECONDS = 1
+# A stopping listener waits at most this long for requests that are still running.
+LISTENER_STOP_SECONDS = 0.15
 CONSOLE_REQUEST_SECONDS = 18
 ROOM_REQUEST_SECONDS = 60 if sys.platform == "win32" else CONSOLE_REQUEST_SECONDS
 ROOM_READ_PATHS = {
@@ -56,6 +62,8 @@ ROOM_READ_PATHS = {
 }
 CONSOLE_LOGIN_SECONDS = 15
 ACCOUNT_CHECK_SECONDS = 4
+# How long a recorded failure class is reported: the Client outlives the window (#572).
+FAILURE_SECONDS = 300
 # Loopback reads share one account session check, asked no more often than this.
 ACCOUNT_READ_SECONDS = 5
 # After a slower answer a write asks once more. This only makes it less likely to miss
@@ -71,9 +79,11 @@ STATIC = {
     "/console-settings.mjs": ("console-settings.mjs", "text/javascript; charset=utf-8"),
     "/console.js": ("console.js", "text/javascript; charset=utf-8"),
     "/console-maintenance-notice.mjs": ("console-maintenance-notice.mjs", "text/javascript; charset=utf-8"),
+    "/console-destination.mjs": ("console-destination.mjs", "text/javascript; charset=utf-8"),
     "/console-updates.mjs": ("console-updates.mjs", "text/javascript; charset=utf-8"),
     "/console-history.mjs": ("console-history.mjs", "text/javascript; charset=utf-8"),
     "/console-sessions.mjs": ("console-sessions.mjs", "text/javascript; charset=utf-8"),
+    "/console-hidden-rooms.mjs": ("console-hidden-rooms.mjs", "text/javascript; charset=utf-8"),
     "/console-room-share.mjs": ("console-room-share.mjs", "text/javascript; charset=utf-8"),
     "/console-dms.mjs": ("console-dms.mjs", "text/javascript; charset=utf-8"),
     "/console-members.js": ("console-members.js", "text/javascript; charset=utf-8"),
@@ -88,6 +98,7 @@ FOCUSED_ROOM_READS = {
     "/api/room-invitations": "invitations",
     "/api/room-leadership": "leadership/candidates",
     "/api/room-trusted-pool": "trusted-pool",
+    "/api/room-visible-to": "visible-to",
 }
 FOCUSED_ROOM_WRITES = {
     "/api/child-rooms": "children",
@@ -108,11 +119,16 @@ class ConsoleSession:
         self, reader, sign_in, remember_scope, offline_cache=None, *,
         verify_saved_account=None, managed_connection=None, finish_update=None,
         sign_outs=None, clock=None, no_grant_max_view_age=NO_GRANT_MAX_VIEW_AGE_SECONDS,
+        account_checked=False, destination=None, current_destination=None,
     ):
         self.reader = reader
         self.remember_scope = remember_scope
         self._sign_in = sign_in
         self.account_based = sign_in is not None
+        # A Console with a saved account token is session-checked even without
+        # a sign-in callback (#675): being checked is separate from being able
+        # to sign in.
+        self.account_checked = account_checked or self.account_based
         self._lock = asyncio.Lock()
         self._login_task = None
         self.cache = offline_cache
@@ -156,6 +172,64 @@ class ConsoleSession:
             denied=self._preview_denied,
         ) if self.cache is not None else None
         self.finish_update = finish_update
+        # The display-safe destination, from ClientConfig.destination (#573).
+        # `destination` belongs to the Workspace this Console holds: a value, or a
+        # function when the profile's owner replaces it at a successful sign-in.
+        # `current_destination` reads the profile as it is now, which is what the
+        # next sign-in will use.
+        self._destination = destination
+        self._current_destination = current_destination
+        # A Workspace saved for offline use is shown again after a restart, before
+        # any reader exists. Listener threads read this flag, never the cache.
+        self._offline_workspace = bool(
+            offline_cache is not None and not self._sign_out_reason and offline_cache.holds(remember_scope)
+        )
+        # This Console's last failed Server exchange as (class, time, destination it
+        # was about, number of the exchange), or None (#572). Listener threads read it,
+        # so it is replaced whole.
+        self._failure = None
+        # Exchanges are numbered as they start: two can start within one tick of a coarse
+        # clock. Per destination, the number of the newest one that the Server answered.
+        self._exchanges = count()
+        self._answered = {}
+        self._ended_sign_ins = 0
+
+    def _note_exchange(self, about, began, error=None, *, timed_out=False):
+        """Record how an exchange with the Server at ``about`` ended, for a direct profile only.
+
+        An edited profile gives the sign-in form and the Workspace different
+        Servers. What one of them answers says nothing about the other. Exchanges
+        with one Server can overlap: the one that started last counts, whichever
+        ends last. Returns whether the exchange failed with a class and the Server has
+        not answered a newer one, so that its caller may report the class.
+        """
+        last = self._failure
+        same = last is None or last[2] == about
+        newest = last[3] if last is not None and same else -1
+        server = tuple(sorted((about or {}).items()))
+        failure = CONNECTION_FAILED if timed_out else getattr(error, "failure", None)
+        if failure in FAILURES and direct(about):
+            if began > max(newest, self._answered.get(server, -1)) and (same or last[2] != self.destination):
+                self._failure = failure, self._now(), about, began
+            return began > self._answered.get(server, -1)
+        elif not timed_out and (
+            error is None or error.code != "unavailable" or getattr(error, "answered", False)
+        ):
+            # An answer from the Server, a TeamUp refusal included.
+            self._answered[server] = max(began, self._answered.get(server, -1))
+            if len(self._answered) > 8:  # One entry per edited destination; the oldest no longer matters.
+                del self._answered[min(self._answered, key=self._answered.__getitem__)]
+            if same and began > newest:
+                self._failure = None
+        return False
+
+    def destination_status(self):
+        """The destination shown now, with a failure class only when it was about that one."""
+        shown, last = self.destination, self._failure
+        result = {"destination": shown}
+        if last is not None and last[2] == shown and self._now() - last[1] < FAILURE_SECONDS:
+            result["failure"] = last[0]
+        return result
 
     async def prepare_update(self):
         if self.managed_connection is not None:
@@ -194,10 +268,48 @@ class ConsoleSession:
             result["reason"] = self._sign_out_reason
         return result
 
+    @property
+    def destination(self):
+        """Where this Console points: its Workspace's Server, else the next sign-in's.
+
+        While the Console holds or shows a Workspace (a live one, one kept for
+        re-authentication, or a saved one opened offline), that Workspace's
+        destination is reported, whatever the profile file says, and sign-in is
+        refused when the profile names another one. With no Workspace, the
+        profile is read again on every call, so the sign-in form names the
+        Server the next password goes to.
+        """
+        if not self._holds_workspace() and self._current_destination is not None:
+            return self._current_destination()
+        return self._workspace_destination()
+
+    def _holds_workspace(self):
+        return self.reader is not None or self._offline_workspace
+
+    def _workspace_destination(self):
+        value = self._destination
+        return value() if callable(value) else value
+
+    def checks_listener(self, *, private):
+        """Whether requests on one of this Console's listeners wait for the session check.
+
+        The TCP listener of every checked Console does. The private Unix socket
+        does only for a Console attached to a headless Client (#675): it has no
+        sign-in of its own and no offline cache, so nothing else on that socket
+        asks the Server. A Console with its own sign-in keeps its socket's rules.
+        """
+        if not private:
+            return self.account_checked
+        return self.account_checked and not self.account_based and self.cache is None
+
     def loopback_signed_out(self):
         result = {"state": "sign_in_required"}
         if self._sign_out_reason == "session_revoked":
             result["reason"] = self._sign_out_reason
+            if self.account_checked and not self.account_based:
+                # Only a Console attached to a headless Client: the page shows
+                # the two restore steps instead of a sign-in form (#675).
+                result["restore"] = "client_login"
         return result
 
     def loopback_status(self):
@@ -223,6 +335,9 @@ class ConsoleSession:
         # Listener threads read the reason once the reader is gone.
         self._sign_out_reason = reason
         self.reader = None
+        self._offline_workspace = False
+        self._failure = None
+        self._ended_sign_ins += 1
         self.connection = "connecting"
         self._needs_reauthentication = False
         self._view_revision += 1
@@ -265,18 +380,32 @@ class ConsoleSession:
             ):
                 return {"state": "wrong_credentials"}
             self._login_task = asyncio.current_task()
+            # The Server this attempt goes to, as the panel names it (#572).
+            about, began = self.destination, next(self._exchanges)
             try:
-                async with asyncio.timeout(CONSOLE_LOGIN_SECONDS):
+                async with asyncio.timeout(CONSOLE_LOGIN_SECONDS) as limit:
                     if remember_scope is not None and self.reader is None and self._verify_saved_account:
                         await asyncio.shield(self._probe_saved_account())
                         if self._sign_out_reason:
                             return self._signed_out()
-                    authenticated = await self._sign_in(username, password, remember_scope)
+                    # A sign-in for a Workspace this Console holds must go to that
+                    # Workspace's Server. The profile's owner compares when it reads
+                    # the profile, so nothing is sent to another one (#573).
+                    pinned = (
+                        {"workspace_destination": (self._workspace_destination(),)}
+                        if self._current_destination is not None and self._holds_workspace() else {}
+                    )
+                    # After the account check above, which may have failed, and during
+                    # which the profile may have been edited: the sign-in reads it now.
+                    about, began = self.destination, next(self._exchanges)
+                    exchange_step.set(None)
+                    authenticated = await self._sign_in(username, password, remember_scope, **pinned)
                     if self.cache is None:
                         reader, authenticated_scope = authenticated
                     else:
                         reader, authenticated_scope, profile_credential, owner = authenticated
             except ClientError as error:
+                reportable = self._note_exchange(about, began, error)
                 if error.code == "session_revoked" and self.cache:
                     self._end_session("session_revoked")
                     return self._signed_out()
@@ -284,10 +413,31 @@ class ConsoleSession:
                     return {"state": "wrong_credentials"}
                 if error.code == "rate_limited":
                     return {"state": "rate_limited"}
+                # Without the class when the profile was edited during the attempt, since
+                # it belongs to a Server that is no longer the one shown, or when a
+                # newer exchange with that Server was already answered.
+                if reportable and self.destination == about:
+                    return {"state": "unavailable", "failure": error.failure}
                 return {"state": "unavailable"}
+            except TimeoutError:
+                # The limit of the whole sign-in, or a local error of the same type. Only
+                # a wait for the Server is a connection failure: during later local work
+                # the Server has answered, and before the first request it was not asked.
+                step = exchange_step.get() if limit.expired() else None
+                if step == "waiting":
+                    reportable = self._note_exchange(about, began, timed_out=True)
+                    if reportable and self.destination == about:
+                        return {"state": "unavailable", "failure": CONNECTION_FAILED}
+                elif step == "answered":
+                    self._note_exchange(about, began)
+                return {"state": "unavailable"}
+            except ProfileDestinationChanged:
+                # Nothing was sent and nothing is forgotten: the Workspace stays, and
+                # the same sign-in works once the profile names its Server again.
+                return {"state": "profile_unavailable"}
             except ConfigError:
-                if self.cache and grant is not None:
-                    self.cache.forget(grant)
+                if self.cache and grant is not None and self.cache.forget(grant):
+                    self._offline_workspace = False
                 return {"state": "profile_unavailable"}
             except (LocalError, OSError, sqlite3.Error):
                 return {"state": "unavailable"}
@@ -302,6 +452,7 @@ class ConsoleSession:
             self.reader = reader
             self._needs_reauthentication = False
             self._sign_out_reason = None
+            self._note_exchange(about, began)
             result = self.status()
             if self.cache:
                 if owner != previous_account:
@@ -411,16 +562,32 @@ class ConsoleSession:
         return self._saved_account_check
 
     async def _check_saved_account(self):
+        # The saved account belongs to the profile this Client loaded, not to an
+        # edited one that the sign-in form already names.
+        about, began = self._workspace_destination(), next(self._exchanges)
+        ended = self._ended_sign_ins
+
+        def current():
+            # Once a sign-in ended, a check started for it says nothing on the form.
+            return self.reader is None and self._ended_sign_ins == ended
+
         try:
             async with asyncio.timeout(ACCOUNT_CHECK_SECONDS):
                 await self._verify_saved_account()
         except ClientError as error:
-            if self.reader is None and self._sign_out_reason is None and error.code == "session_revoked":
-                self._end_session("session_revoked")
-        except OSError:
-            pass
+            if current():
+                self._note_exchange(about, began, error)
+                if self._sign_out_reason is None and error.code == "session_revoked":
+                    self._end_session("session_revoked")
+        except OSError as error:
+            if current() and isinstance(error, TimeoutError):
+                self._note_exchange(about, began, timed_out=True)
+        else:
+            if current():
+                self._note_exchange(about, began)
 
     async def _check_account(self, reader):
+        about, began = self._workspace_destination(), next(self._exchanges)
         try:
             async with asyncio.timeout(ACCOUNT_CHECK_SECONDS):
                 owner = await reader.verify_console_account(include_session_status=True)
@@ -428,6 +595,11 @@ class ConsoleSession:
                 raise ClientError("unavailable", "The Server did not confirm the account")
         except (ClientError, OSError) as error:
             if reader is self.reader:
+                if isinstance(error, (ClientError, TimeoutError)):
+                    self._note_exchange(
+                        about, began, error if isinstance(error, ClientError) else None,
+                        timed_out=isinstance(error, TimeoutError),
+                    )
                 if isinstance(error, ClientError) and error.code == "session_revoked":
                     self._end_session("session_revoked")
                 else:
@@ -441,6 +613,7 @@ class ConsoleSession:
             return False
         if reader is not self.reader:
             return False
+        self._note_exchange(about, began)
         if owner != self._account:
             self._end_session(None)
             return False
@@ -502,7 +675,7 @@ class ConsoleSession:
             # Publish confirmed room losses before generation verification can suspend a binding.
             candidate, _ = next(iter(retained.values()))
             retained = self.cache.commit_workspace(
-                snapshot, reset=True, owner=self._account, scope=self.remember_scope,
+                reader.for_offline_use(None, snapshot), reset=True, owner=self._account, scope=self.remember_scope,
                 retain=retained, renew=False, recovering=recovering,
             )
             if retained is None:
@@ -544,7 +717,7 @@ class ConsoleSession:
                 self._authority_epoch += 1
         self._scopes = scopes
         committed = self.cache.commit_workspace(
-            snapshot, reset=reset, owner=self._account, scope=self.remember_scope, retain=retained,
+            reader.for_offline_use(None, snapshot), reset=reset, owner=self._account, scope=self.remember_scope, retain=retained,
             recovering=recovering,
         )
         if committed is None:
@@ -948,7 +1121,11 @@ class ConsoleSession:
                 return self._cached_view(path, query, grant)
             if state == "ready":
                 provenance = self._saved_chat_scope(reader, query, snapshot) if path == "/api/room" else None
-                self.cache.save(path, query, snapshot, chat_scope=provenance)
+                kept = reader.for_offline_use(parse_qs(query).get("room", [None])[0], snapshot)
+                if kept is None:
+                    self.cache.discard(path, query)
+                else:
+                    self.cache.save(path, query, kept, chat_scope=provenance)
             else:
                 self.cache.discard(path, query)
         return snapshot
@@ -996,17 +1173,24 @@ class ConsoleSession:
         True means the Server answered without reporting a revocation. Expiry and
         an older Server's generic denial leave the sign-in as it is.
         """
+        about, began = self._workspace_destination(), next(self._exchanges)
         try:
             async with asyncio.timeout(ACCOUNT_CHECK_SECONDS):
                 await reader.verify_console_account(include_session_status=True)
         except ClientError as error:
+            if reader is self.reader:
+                self._note_exchange(about, began, error)
             if error.code == "session_revoked":
                 if reader is self.reader:
                     self._end_session("session_revoked")
                 return False
             return error.code in {"session_expired", "unauthorized"}
-        except OSError:
+        except OSError as error:
+            if reader is self.reader and isinstance(error, TimeoutError):
+                self._note_exchange(about, began, timed_out=True)
             return False
+        if reader is self.reader:
+            self._note_exchange(about, began)
         return True
 
     def _shared_read_check(self, reader):
@@ -1072,7 +1256,8 @@ class ConsoleSession:
 
     async def forget_offline(self, grant):
         async with self._lock:
-            self.cache.forget(grant)
+            if self.cache.forget(grant):
+                self._offline_workspace = False
         return {"state": "ready"}
 
     async def close(self):
@@ -1100,6 +1285,7 @@ class Handler(BaseHTTPRequestHandler):
         self._reader = session.reader
         self._secret = secret
         self._disables_wake = False
+        self._refused_locally = False
         self._body_consumed = False
         self._body_bytes_read = 0
         self._rejected_body_incomplete = False
@@ -1206,11 +1392,17 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _guarded(self):
-        """Whether this request needs the browser and Windows account session check."""
-        return self._loopback_host is None and self._session.account_based
+        """Whether this request needs the account session check on its listener."""
+        return self._session.checks_listener(private=self._loopback_host is not None)
+
+    def _private(self, *, explicit=False):
+        """Note a private write: a profile that disables them answers it without the Server."""
+        self._refused_locally = self._reader.private_operations_disabled(explicit=explicit)
 
     def _signed_out(self):
-        return self._session.loopback_signed_out() if self._guarded() else {"state": "sign_in_required"}
+        if self._guarded():
+            return self._session.loopback_signed_out()
+        return {"state": "sign_in_required"}
 
     def do_GET(self):
         if not self._origin_allowed():
@@ -1254,7 +1446,25 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 self._json(400, {"state": "invalid_request"})
                 return
+            if self._guarded():
+                # The notice comes from the Server: a checked Console reads it
+                # under the shared check and signs out with the same body.
+                if self._reader is None:
+                    self._json(409, self._signed_out())
+                    return
+                self._run(self._session.loopback_read(
+                    self._reader, self._session.maintenance_notice(self._reader),
+                ), desktop=True)
+                return
             self._run(self._session.maintenance_notice(self._reader), desktop=True)
+            return
+        if target.path == "/api/destination":
+            # Local configuration only: no sign-in, no upstream call, no connection gate.
+            # The path is exact: any query, even an empty one, is refused.
+            if "?" in self.path:
+                self._json(400, {"state": "invalid_request"})
+                return
+            self._json(200, self._session.destination_status())
             return
         if target.path == "/api/versions":
             if target.query:
@@ -1379,13 +1589,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             else:
                 operation = self._write_operation(target.path, target.query)
-                if operation is not None and self._session.cache is not None:
+                refused = self._guarded() and self._refused_locally
+                if operation is not None and self._session.cache is not None and not refused:
+                    # A write the profile refuses itself changes nothing and asks
+                    # the Server nothing, so the offline cache has no say in it.
                     operation = self._session.desktop_write(
                         self._reader, operation, path=target.path, query=target.query,
                     )
                 if operation is not None and self._guarded():
                     operation = self._session.loopback_write(
-                        self._reader, operation, without_server=self._disables_wake,
+                        self._reader, operation,
+                        without_server=self._disables_wake or self._refused_locally,
                     )
         except (KeyError, TypeError, ValueError, RecursionError, OSError):
             self._json(400, {"state": "invalid_request"})
@@ -1497,6 +1711,7 @@ class Handler(BaseHTTPRequestHandler):
                 or ("username" in body and not is_string(body["username"], 64))
             ):
                 raise ValueError
+            self._private(explicit=True)
             return self._reader.room_shares(
                 params["session"], params["expected_member"], params["room"], body,
             )
@@ -1506,9 +1721,48 @@ class Handler(BaseHTTPRequestHandler):
             self._focused_room_scope(params)
             body = self._action_body(required=True)
             self._validate_focused_room_write(path, body)
+            if path == "/api/room-invitations" or body.get("visibility") == "private":
+                self._private()
             return self._reader.focused_room_write(
                 params["session"], params["room"], FOCUSED_ROOM_WRITES[path], body
             )
+
+        if path == "/api/hidden-rooms":
+            params = self._params(query)
+            if set(params) != {"session"} or not self._hex_id(params["session"], 64):
+                raise ValueError
+            body = self._action_body(required=True)
+            # `visible_to` is required, so this can never create a room that is not hidden.
+            if not {"name", "visible_to"} <= body.keys() <= {
+                "name", "visible_to", "rules", "protocol", "history_policy",
+            } or not valid_params(OPERATIONS["create_room"], body) or body["visible_to"] is None:
+                raise ValueError
+            self._private()
+            return self._reader.create_hidden_room(params["session"], body)
+
+        if path in ("/api/room-visible-to/grant", "/api/room-visible-to/revoke"):
+            params = self._params(query)
+            if set(params) != {"room"} or not is_uuid(params["room"]):
+                raise ValueError
+            body = self._action_body(required=True)
+            if set(body) != {"username"} or not is_string(body["username"], 64):
+                raise ValueError
+            self._private()
+            change = (
+                self._reader.grant_room_visibility if path.endswith("/grant")
+                else self._reader.revoke_room_visibility
+            )
+            return change(params["room"], body["username"])
+
+        if path == "/api/room-visible-to/enable":
+            params = self._params(query)
+            if set(params) != {"room"} or not is_uuid(params["room"]):
+                raise ValueError
+            body = self._action_body(required=True)
+            if set(body) != {"policy_revision"} or type(body["policy_revision"]) is not int or body["policy_revision"] < 1:
+                raise ValueError
+            self._private()
+            return self._reader.hide_room(params["room"], body["policy_revision"])
 
         if path == "/api/room-invitations/revoke":
             params = self._params(query)
@@ -1516,6 +1770,7 @@ class Handler(BaseHTTPRequestHandler):
             body = self._action_body(required=True)
             if set(body) != {"invitation_id"} or not is_uuid(body["invitation_id"]):
                 raise ValueError
+            self._private()
             return self._reader.revoke_room_invitation(
                 params["session"], params["room"], body["invitation_id"]
             )
@@ -1523,7 +1778,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/room-invitations/accept":
             params = self._params(query)
             self._focused_room_scope(params)
-            body = self._action_body(required=False) or {}
+            # The body is optional: a request without one names no invitation.
+            named = int(self.headers.get("Content-Length", "0")) != 0
+            body = self._action_body(required=named) or {}
             fields = set(body)
             if (
                 not fields <= {"invitation_id", "invitation_token"}
@@ -1531,6 +1788,8 @@ class Handler(BaseHTTPRequestHandler):
                 or ("invitation_token" in body and not is_string(body["invitation_token"], 256))
             ):
                 raise ValueError
+            if body:
+                self._private()
             return self._reader.accept_room_invitation(
                 params["session"], params["room"], body
             )
@@ -1555,6 +1814,7 @@ class Handler(BaseHTTPRequestHandler):
                 "add_owner_ids": body.get("add_owner_ids", []),
                 "remove_owner_ids": body.get("remove_owner_ids", []),
             }
+            self._private()
             return self._reader.confirm_trusted_pool(params["room"], body["proposal_id"], payload)
 
         if path == "/api/room-trusted-pool/reject":
@@ -1564,6 +1824,7 @@ class Handler(BaseHTTPRequestHandler):
             body = self._action_body(required=True)
             if set(body) != {"proposal_id"} or not is_uuid(body["proposal_id"]):
                 raise ValueError
+            self._private()
             return self._reader.reject_trusted_pool_proposal(params["room"], body["proposal_id"])
 
         if path == "/api/room-trusted-pool/update":
@@ -1584,6 +1845,7 @@ class Handler(BaseHTTPRequestHandler):
                 "add_owner_ids": body.get("add_owner_ids", []),
                 "remove_owner_ids": body.get("remove_owner_ids", []),
             }
+            self._private()
             return self._reader.update_trusted_pool(params["room"], payload)
 
         if path == "/api/room-visibility":
@@ -1620,6 +1882,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
             ):
                 raise ValueError
+            self._private()
             return self._reader.update_room_visibility(params["room"], body)
 
         if path == "/api/room-recover-leadership":
@@ -1634,6 +1897,7 @@ class Handler(BaseHTTPRequestHandler):
                 or ("leadership_epoch" in body and body["leadership_epoch"] is not None and not is_integer(body["leadership_epoch"], 1))
             ):
                 raise ValueError
+            self._private()
             return self._reader.recover_room_leadership(params["room"], body)
 
         if path == "/api/room-revive":
@@ -1648,6 +1912,7 @@ class Handler(BaseHTTPRequestHandler):
                 or ("client_request_id" in body and not is_string(body["client_request_id"], 128))
             ):
                 raise ValueError
+            self._private()
             return self._reader.revive_private_room(params["room"], body)
 
         if path == "/api/private-retention-approvals":
@@ -1661,6 +1926,7 @@ class Handler(BaseHTTPRequestHandler):
                 or not is_string(body["policy_digest"], 128)
             ):
                 raise ValueError
+            self._private()
             return self._reader.approve_private_retention(body)
 
         parts = path.split("/")
@@ -1672,8 +1938,17 @@ class Handler(BaseHTTPRequestHandler):
         params = self._params(query)
         if set(params) != {"room", "session"} or not is_uuid(params["room"]):
             raise ValueError
-        data = self._action_body(required=action == "progress")
-        if data is not None and (
+        # A finish says how the task ended only when it carries a body
+        # (client-console.md#finishing-with-an-outcome).
+        with_outcome = action == "finish" and self.headers.get("Content-Length", "0") != "0"
+        data = self._action_body(required=action == "progress" or with_outcome)
+        if with_outcome:
+            if not data.keys() <= set(TASK_FINISH_FIELDS) or not valid_params(
+                OPERATIONS["finish_task"],
+                {"room_id": params["room"], "task_id": task_id, **data},
+            ):
+                raise ValueError
+        elif data is not None and (
             set(data) != {"client_progress_id", "note"}
             or not is_string(data["client_progress_id"], 128)
             or not is_string(data["note"], 8000)
@@ -1883,6 +2158,7 @@ class Handler(BaseHTTPRequestHandler):
                     "member_identity_changed": 409,
                     "room_archived": 409,
                     "room_has_live_children": 409,
+                    "unsupported": 409,
                     "invalid_peer": 422,
                     "invalid_request": 422,
                     "unavailable": 503,
@@ -2166,18 +2442,46 @@ class Handler(BaseHTTPRequestHandler):
         return limit
 
 
+def _accept_until(server, stopping, selector):
+    """Accept connections until the other end of ``stopping`` ends, with no timed wake-ups."""
+    server.timeout = 0  # handle_request() returns if the connection went away before the accept.
+    with stopping, selector:
+        while all(key.fileobj is not stopping for key, _ in selector.select()):
+            server.handle_request()
+
+
+def _finish_listener(server, accepting):
+    """Release the address, then give running requests a moment to answer."""
+    accepting.join()
+    server.server_close()
+    deadline = monotonic() + LISTENER_STOP_SECONDS
+    for handler in server.handlers:
+        handler.join(max(0, deadline - monotonic()))
+
+
 @asynccontextmanager
 async def _running_listener(server):
-    with server:
-        thread = threading.Thread(
-            target=server.serve_forever, kwargs={"poll_interval": 0.15}, daemon=True
-        )
-        thread.start()
-        try:
-            yield
-        finally:
-            await asyncio.to_thread(server.shutdown)
-            await asyncio.to_thread(thread.join)
+    with server, ExitStack() as unstarted:
+        # Everything that needs a descriptor comes first, so that a shortage is a start error.
+        selector = unstarted.enter_context(selectors.DefaultSelector())
+        stopping, stop = socket.socketpair()
+        unstarted.enter_context(stopping)
+        with stop:
+            selector.register(server, selectors.EVENT_READ)
+            selector.register(stopping, selectors.EVENT_READ)
+            accepting = threading.Thread(
+                target=_accept_until, args=(server, stopping, selector), daemon=True
+            )
+            accepting.start()
+            unstarted.pop_all()  # The accept thread closes them now.
+            try:
+                yield
+            finally:
+                # Unlike close(), this also wakes the thread when a forked child holds a copy.
+                with suppress(OSError):
+                    stop.shutdown(socket.SHUT_RDWR)
+                stop.close()  # Wakes it too, should the shutdown fail: the join has no limit.
+                await asyncio.to_thread(_finish_listener, server, accepting)
 
 
 # Connections waiting to be accepted. A page load opens more than ten at once, and Windows
@@ -2185,22 +2489,39 @@ async def _running_listener(server):
 LISTEN_QUEUE = 128
 
 
-class _BrowserListener(ThreadingHTTPServer):
+class _TrackedHandlers(socketserver.ThreadingMixIn):
+    """Keep the running handler threads, which socketserver forgets when they are daemons."""
+
+    daemon_threads = True
+    handlers: tuple[threading.Thread, ...] = ()
+
+    def process_request(self, request, client_address):
+        handler = threading.Thread(
+            target=self.process_request_thread, args=(request, client_address), daemon=True
+        )
+        handler.start()
+        self.handlers = (*filter(threading.Thread.is_alive, self.handlers), handler)
+
+
+class _BrowserListener(_TrackedHandlers, ThreadingHTTPServer):
     request_queue_size = LISTEN_QUEUE
 
 
 if ThreadingUnixStreamServer is not None:
 
-    class _DesktopListener(ThreadingUnixStreamServer):
-        daemon_threads = True
+    class _DesktopListener(_TrackedHandlers, ThreadingUnixStreamServer):
         request_queue_size = LISTEN_QUEUE
 else:
     _DesktopListener = None  # type: ignore[assignment,misc]
 
 
 @asynccontextmanager
-async def desktop_console(profile):
-    """Manage the single desktop listener for the lifetime of this Client."""
+async def desktop_console(profile, destination=None, current_destination=None):
+    """Manage the single desktop listener for the lifetime of this Client.
+
+    ``destination`` is the profile's display-safe destination. It is bound here,
+    with the profile, so that every console opened for it reports the same one.
+    """
     lock = asyncio.Lock()
     endpoint = None
     closing = False
@@ -2208,7 +2529,7 @@ async def desktop_console(profile):
         async def open_console(
             requested_profile, reader, *, sign_in=None, remember_scope=None, offline_cache=None,
             verify_saved_account=None, managed_connection=None, finish_update=None,
-            sign_outs=None, session=None,
+            sign_outs=None, session=None, account_checked=False,
         ):
             nonlocal endpoint
             if requested_profile != profile:
@@ -2222,7 +2543,8 @@ async def desktop_console(profile):
                             reader, sign_in=sign_in, desktop=sys.platform != "win32", remember_scope=remember_scope,
                             offline_cache=offline_cache, verify_saved_account=verify_saved_account,
                             managed_connection=managed_connection, finish_update=finish_update,
-                            sign_outs=sign_outs, session=session,
+                            sign_outs=sign_outs, session=session, account_checked=account_checked,
+                            destination=destination, current_destination=current_destination,
                         ))
                     except OSError:
                         raise ClientError("unavailable", "Could not open the desktop Console") from None
@@ -2239,7 +2561,8 @@ async def desktop_console(profile):
 async def serve_console(
     reader: ConsoleReader | None, *, sign_in=None, desktop=False, remember_scope=None,
     offline_cache=None, verify_saved_account=None, port: int = 0, managed_connection=None,
-    finish_update=None, sign_outs=None, session=None,
+    finish_update=None, sign_outs=None, session=None, account_checked=False, destination=None,
+    current_destination=None,
 ):
     """Serve a Console. A shared session gives its listeners one human sign-in."""
     loop = asyncio.get_running_loop()
@@ -2248,6 +2571,8 @@ async def serve_console(
         session = ConsoleSession(
             reader, sign_in, remember_scope, offline_cache, verify_saved_account=verify_saved_account,
             managed_connection=managed_connection, finish_update=finish_update, sign_outs=sign_outs,
+            account_checked=account_checked, destination=destination,
+            current_destination=current_destination,
         )
     handler = partial(
         Handler, loop=loop, session=session, secret=f"Bearer {token}".encode()

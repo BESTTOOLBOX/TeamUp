@@ -347,7 +347,7 @@ def test_schema_v13_outstanding_wake_remains_reserved_on_upgrade(deployment):
         con.execute("PRAGMA user_version = 13")
     upgraded = Collaboration(db, KEYS)
     with closing(sqlite3.connect(db)) as con:
-        assert con.execute("PRAGMA user_version").fetchone()[0] == 19
+        assert con.execute("PRAGMA user_version").fetchone()[0] == 20
     with TestClient(Gateway(upgraded, Presence(upgraded)).app) as upgraded_client:
         error(wake_batch(upgraded_client, "target", 1, 1, 1, "reserve", [first, second]), 409, "wake_in_flight")
         attempt(upgraded_client, "target", first, 1, "settle", 5).raise_for_status()
@@ -407,6 +407,24 @@ def test_graceful_release_keeps_member_and_requires_two_credentials(deployment):
     )
     other_id = bind(client, owner, "another").json()["member_id"]
     error(connect(client, owner, other_id, "new", force=True), 409, "conflict")
+
+
+def test_a_released_credential_is_spent_for_a_late_bind_or_enrollment(deployment):
+    """A Client that released a rejected session's binding relies on this (#657)."""
+    client, owner, _, member, _, _ = deployment
+    listed = client.get("/v1/account/members", headers=auth(owner)).json()["members"][0]
+    receipt = client.post(
+        f"/v1/account/members/{member}/release",
+        headers=auth(owner),
+        json={"binding_epoch": listed["binding_epoch"], "owner_override": False},
+    )
+    assert receipt.json()["released"] is True
+    # Requests carrying that credential that were still on their way: none binds.
+    error(connect(client, owner, member, "target"), 409, "conflict")
+    error(bind(client, owner, "target", member_token=credential("target")), 409, "conflict")
+    error(get(client, "target", "/members/me"), 401, "unauthorized")
+    (after,) = client.get("/v1/account/members", headers=auth(owner)).json()["members"]
+    assert not after["bound"]
 
 
 def test_force_fences_old_token_and_limits_takeover_for_exactly_sixty_seconds(

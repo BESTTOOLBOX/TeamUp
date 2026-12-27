@@ -1,6 +1,7 @@
 const { app, BrowserWindow, dialog, protocol, safeStorage, session } = require("electron");
 const { join } = require("node:path");
-const { CONSOLE_URL, createConsoleHandler, parseConsoleEndpoint } = require("./console-protocol.cjs");
+const { performance } = require("node:perf_hooks");
+const { CONSOLE_URL, createConsoleHandler, parseLaunch } = require("./console-protocol.cjs");
 const { launchConsole, runtimePath } = require("./launcher-command.cjs");
 
 const assetDirectory = app.isPackaged
@@ -15,10 +16,22 @@ protocol.registerSchemesAsPrivileged([{
 }]);
 
 const {createSettings, runHelper} = require(app.isPackaged ? "./settings.cjs" : "../../shared/desktop/settings.cjs");
+const {createStartupNotice, startupReason} = require(app.isPackaged ? "./startup.cjs" : "../../shared/desktop/startup.cjs");
+const startupNotice = createStartupNotice();
 const sshProvider = app.isPackaged ? join(process.resourcesPath, "ssh.py") : join(__dirname, "../../shared/desktop/ssh.py");
 const base = process.env.TEAMUP_DESKTOP_CONFIG || "~/.config/teamup/client.json";
 let settings;
 let endpointPromise;
+// A profile can be created outside this window while the setup screen is shown
+// (#831), so a setup answer, like a failed launch, only serves the requests that
+// belong to the same attempt.
+const attemptReuse = 1000;
+// The renderer waits 6.5 seconds. The answer of a launch this slow may have come
+// too late for it, and is kept beyond the renderer's 5 second poll.
+const slowLaunch = 6000;
+const lateAnswerReuse = 10000;
+let answerExpires = Infinity;
+let failedLaunch;
 let mainWindow;
 let opening;
 let consoleSession;
@@ -33,20 +46,34 @@ async function prepareConsole() {
       : process.platform === "win32"
         ? "Check WSL2, Python 3 and the installed TeamUp Client profile. See the Windows setup instructions."
         : "Check the installed TeamUp Client runtime and try opening TeamUp again.";
-    throw new Error(detail || "TeamUp could not start the local Client console.");
+    throw Object.assign(new Error(detail || "TeamUp could not start the local Client console."),
+      {reason: startupReason(error, {localRuntime: process.platform !== "win32"})});
   }
-  return parseConsoleEndpoint(stdout);
+  return parseLaunch(stdout);
 }
 
 function resetEndpoint(stale) {
-  if (endpointPromise === stale) endpointPromise = null;
+  if (endpointPromise === stale && stale !== failedLaunch) endpointPromise = null;
 }
 
 function getEndpoint() {
-  if (!endpointPromise) {
+  if (!endpointPromise || performance.now() >= answerExpires) {
+    const started = performance.now();
     const pending = prepareConsole();
     endpointPromise = pending;
-    pending.catch(() => resetEndpoint(pending));
+    answerExpires = Infinity;
+    pending.then(endpoint => {
+      if (endpointPromise !== pending) return;
+      startupNotice.show();
+      if (!endpoint.setupStatus) return;
+      const now = performance.now();
+      answerExpires = now + (now - started < slowLaunch ? attemptReuse : lateAnswerReuse);
+    }, error => {
+      if (endpointPromise !== pending) return;
+      startupNotice.show(error.reason);
+      failedLaunch = pending;
+      answerExpires = performance.now() + attemptReuse;
+    });
   }
   return endpointPromise;
 }
@@ -69,6 +96,7 @@ async function openConsole() {
     },
   });
   mainWindow = consoleWindow;
+  startupNotice.attach(consoleWindow.webContents);
   consoleWindow.once("closed", () => {
     mainWindow = null;
     endpointPromise = null;
@@ -114,6 +142,9 @@ if (!app.requestSingleInstanceLock()) {
         launcher, windowsLauncher, sshProvider, settingsCommand: true,
       }), input),
       restart: () => { app.relaunch(); app.quit(); },
+      // The selected profile exists now, published by first run or found
+      // there: ask the launcher again.
+      reopen: () => { endpointPromise = null; },
     });
 
     if (process.platform === "win32") app.setAppUserModelId("org.teamup.desktop");

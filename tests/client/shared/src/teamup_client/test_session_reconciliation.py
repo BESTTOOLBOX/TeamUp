@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -135,6 +136,8 @@ def test_forwarded_servers_at_the_same_url_have_independent_retirement_state(tmp
         socket = tmp_path / "teamup.sock"
         first = config(server_socket=tmp_path / "gateway-a.sock")
         second = config(server_socket=tmp_path / "gateway-b.sock")
+        # The same session with a credential of its own for the other Server (#854).
+        second.bindings = (replace(BINDING, member_token="other-member-token"),)
         first_server = Server(MEMBER)
         first_server.drop_retirement_reply = True
 
@@ -398,6 +401,49 @@ def test_binding_revocation_blocks_queued_work_even_after_reapproval(tmp_path, r
     asyncio.run(scenario())
 
 
+def test_owner_decisions_apply_in_the_order_received_except_behind_a_retirement_check(tmp_path):
+    """mcp-client-v1.md#session-attachment, Rejection, Decisions (#657)."""
+
+    async def scenario():
+        server = Server(MEMBER)
+        cfg = config()
+        cfg.bindings = ()
+        cfg.installs = (Install(BINDING.binding_key, BINDING.harness_instance_id),)
+        identity = (BINDING.harness_instance_id, BINDING.session_key)
+        params = {"harness_instance_id": identity[0], "session_key": identity[1]}
+
+        def decide(state):
+            return asyncio.ensure_future(
+                coordinator.execute(owner_key(cfg), "decide_session", {**params, "state": state})
+            )
+
+        with open_store(tmp_path / "teamup.sock") as notices:
+            notices.add_session(*identity, BINDING.member_token, "approved")
+            coordinator = build_coordinator(cfg, server, notices, None, None, {})
+            await coordinator.execute(
+                BINDING.binding_key, "register", PARAMS, {"id": identity[1], "kind": "codex"}
+            )
+            # Received together, in this order, and none waits for the Server.
+            calls = len(server.calls)
+            states = ["rejected", "approved", "rejected", "rejected", "approved", "rejected", "approved"]
+            answers = await asyncio.gather(*[decide(state) for state in states])
+            assert [answer["state"] for answer in answers] == states
+            assert notices.session(*identity)["state"] == "approved"
+            assert len(server.calls) == calls
+
+            # A session awaiting its retirement's confirmation: the Server is asked
+            # first, and while it confirms nothing the decision is refused.
+            coordinator.bindings.sessions[identity].retirement_generation = server.generation
+            for state in ("rejected", "approved"):
+                with pytest.raises(ClientError) as refused:
+                    await decide(state)
+                assert refused.value.code == "retirement_pending"
+            assert notices.session(*identity)["state"] == "approved"
+            assert len(server.calls) > calls
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("code", ["not_registered", "unavailable"])
 def test_automatic_binding_backoff_preserves_explicit_registration(tmp_path, monkeypatch, code):
     async def scenario():
@@ -617,6 +663,8 @@ def test_task_page_requires_a_retryable_failure_from_every_unsuccessful_reader(
                 raise ClientError(code, "Server rejected the read")
             if path == f"/rooms/{room}/tasks":
                 return {"tasks": [task], "next_after": None}
+            if path == "/room-directory":
+                return {"rooms": [], "next_after": None}
             return await super().request(method, path, token, **kwargs)
 
     async def scenario():
@@ -686,6 +734,7 @@ def test_task_page_requires_a_retryable_failure_from_every_unsuccessful_reader(
                 )
                 assert await reader.tasks(room, "open", 0, prior_readers=prior_readers) == prior_payload
             assert coordinator.console_bindings_pending() is workspace_waits
+            assert ("bindings_pending" in await reader.live_workspace()) is workspace_waits
             for session, member_error in zip(sessions, member_errors, strict=True):
                 saved = {"sessions": [{"id": session.id, "state": "ready", "member_id": MEMBER}]}
                 assert reader.workspace_has_denied_binding(saved) is (member_error in {"not_found", "forbidden"})

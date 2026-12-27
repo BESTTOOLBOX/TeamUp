@@ -645,6 +645,174 @@
         "summary": "Update Room Visibility"
       }
     },
+    "/v1/account/rooms/{room_id}/visible-to": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true,
+            "schema": {
+              "title": "Room Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_VisibleAccount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Grant Room Visibility As Account V1 Account Rooms  Room Id  Visible To Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Grant Room Visibility As Account"
+      }
+    },
+    "/v1/account/rooms/{room_id}/visible-to/enable": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true,
+            "schema": {
+              "title": "Room Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_EnableRoomVisibleTo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Enable Room Visible To V1 Account Rooms  Room Id  Visible To Enable Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Enable Room Visible To"
+      }
+    },
+    "/v1/account/rooms/{room_id}/visible-to/revoke": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true,
+            "schema": {
+              "title": "Room Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_VisibleAccount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Revoke Room Visibility V1 Account Rooms  Room Id  Visible To Revoke Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Revoke Room Visibility"
+      }
+    },
     "/v1/auth/capabilities": {
       "get": {
         "parameters": [
@@ -5772,6 +5940,24 @@
             }
           },
           {
+            "in": "query",
+            "name": "inactive_for",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 31536000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Inactive For"
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,
@@ -6030,6 +6216,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/_TaskFinish"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -6267,6 +6470,106 @@
           }
         },
         "summary": "Propose Trusted Pool Change"
+      }
+    },
+    "/v1/rooms/{room_id}/visible-to": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true,
+            "schema": {
+              "title": "Room Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Room Visible To V1 Rooms  Room Id  Visible To Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Room Visible To"
+      },
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true,
+            "schema": {
+              "title": "Room Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_VisibleAccount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Grant Room Visibility V1 Rooms  Room Id  Visible To Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Grant Room Visibility"
       }
     },
     "/v1/sync/capabilities": {
@@ -6775,6 +7078,21 @@
       "title": "_DeputyAppointment",
       "type": "object"
     },
+    "_EnableRoomVisibleTo": {
+      "additionalProperties": false,
+      "properties": {
+        "policy_revision": {
+          "minimum": 1.0,
+          "title": "Policy Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "policy_revision"
+      ],
+      "title": "_EnableRoomVisibleTo",
+      "type": "object"
+    },
     "_Enrollment": {
       "additionalProperties": false,
       "properties": {
@@ -7085,6 +7403,24 @@
             }
           ],
           "title": "Visibility"
+        },
+        "visible_to": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 64,
+                "minLength": 3,
+                "type": "string"
+              },
+              "maxItems": 50,
+              "type": "array",
+              "uniqueItems": true
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Visible To"
         }
       },
       "required": [
@@ -7604,6 +7940,24 @@
           ],
           "title": "Visibility",
           "type": "string"
+        },
+        "visible_to": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 64,
+                "minLength": 3,
+                "type": "string"
+              },
+              "maxItems": 50,
+              "type": "array",
+              "uniqueItems": true
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Visible To"
         }
       },
       "required": [
@@ -7885,6 +8239,33 @@
       "title": "_TaskCreate",
       "type": "object"
     },
+    "_TaskFinish": {
+      "additionalProperties": false,
+      "description": "How a task ended (room-tasks.md#finish-input). Every field is optional.",
+      "properties": {
+        "expected_version": {
+          "exclusiveMinimum": 0.0,
+          "title": "Expected Version",
+          "type": "integer"
+        },
+        "outcome": {
+          "enum": [
+            "completed",
+            "stale",
+            "superseded"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "outcome_reason": {
+          "maxLength": 500,
+          "title": "Outcome Reason",
+          "type": "string"
+        }
+      },
+      "title": "_TaskFinish",
+      "type": "object"
+    },
     "_TaskProgress": {
       "additionalProperties": false,
       "properties": {
@@ -8000,6 +8381,22 @@
         "visibility"
       ],
       "title": "_UpdateRoomVisibility",
+      "type": "object"
+    },
+    "_VisibleAccount": {
+      "additionalProperties": false,
+      "properties": {
+        "username": {
+          "maxLength": 64,
+          "minLength": 3,
+          "title": "Username",
+          "type": "string"
+        }
+      },
+      "required": [
+        "username"
+      ],
+      "title": "_VisibleAccount",
       "type": "object"
     },
     "_WakeAttempt": {
