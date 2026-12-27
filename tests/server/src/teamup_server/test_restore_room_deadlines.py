@@ -8,8 +8,9 @@ from contextlib import closing
 from datetime import datetime, timedelta
 
 import pytest
+from argon2 import PasswordHasher
+from teamup_core import collaboration
 from test_access_decisions_restore import (
-    World,
     child_of,
     kept,
     post,
@@ -41,8 +42,10 @@ def maintain(core):
 
 
 @pytest.fixture
-def world(tmp_path):
-    world = World(tmp_path)
+def world(first_world, tmp_path, monkeypatch):
+    # The cost of a real hash is not what is tested.
+    monkeypatch.setattr(collaboration, "_PASSWORD_HASHER", PasswordHasher(1, 8, 1))
+    world = first_world.copy(tmp_path)
     world.ledger.touch()
     return world
 
@@ -78,18 +81,22 @@ def test_an_open_room_can_go_on_after_a_restore(world, age, back):
     assert [item["room_id"] for item in checks["private_rooms_to_check"]] == [rooms["private by the replay"]]
 
     maintain(core)  # what the Server does at its start
-    for quarter in range(4 * 23):
-        if back is not None and quarter >= 4 * back:
+    restored = world.now
+    # Around each hour at which something changes: the return, the end of the lease, the last hour.
+    for hour in (0, 0.25, 1, 2.75, 3, 3.25, 4, 4.75, 5, 5.25, 8, 12, 16, 20, 22, 22.75):
+        world.now = restored + hour * HOUR
+        if back is not None and hour >= back:
             core.record_leadership_heartbeat(world.lead)
-            if quarter == 4 * back:
+            if hour == back:
                 maintain(core)  # a sweep can come between the return and the first message
                 for room in rooms.values():
                     core.send_message(world.lead, room, f"back-{room}", "back again")
         maintain(core)
+        reasons = dict(rows(core, "SELECT room_id, archive_reason FROM rooms"))
         for name, room in rooms.items():
-            expected = "lease_expired" if name in children and quarter >= 4 * 5 else None
-            assert closed(core, room) == expected, (name, quarter / 4)
-        world.now += HOUR / 4
+            expected = "lease_expired" if name in children and hour >= 5 else None
+            assert reasons[room] == expected, (name, hour)
+    world.now = restored + 23 * HOUR
     assert all(kept(core, room) for room in rooms.values())
 
     if back is None:  # nobody came: the ordinary deadlines hold

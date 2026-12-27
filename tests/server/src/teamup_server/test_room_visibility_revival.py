@@ -96,8 +96,13 @@ def _close_child(world: World, family: Family, lead_stays_for: int) -> None:
         world.clock.advance(minutes=1)
         world.core.record_leadership_heartbeat(family.lead.token)
     world.core.sweep_private_rooms()
+    # Nothing changes between these half hours: the leaders go away in the first ones, and
+    # the child's day without a trusted leader ends in the last ones.
+    swept = {0, lead_stays_for - 1, lead_stays_for, lead_stays_for + 1, *range(45, 49)}
     for half_hour in range(49):
         world.clock.advance(minutes=30)
+        if half_hour not in swept:
+            continue
         if half_hour < lead_stays_for:
             world.core.record_leadership_heartbeat(family.lead.token)
         world.core.sweep_private_rooms()

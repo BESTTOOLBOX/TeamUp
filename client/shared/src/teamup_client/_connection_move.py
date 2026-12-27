@@ -81,6 +81,8 @@ def describe(path) -> dict:
 
 def _projection(config) -> dict:
     """The provider and form fields that the desktop's catalog shows for this profile."""
+    if config.personal_server is not None:
+        return {"provider": "personal", "fields": {}}
     if config.managed_ssh is not None:
         ssh = config.managed_ssh
         user, _, host = ssh.host.rpartition("@")

@@ -701,6 +701,62 @@
         "summary": "Grant Room Visibility As Account"
       }
     },
+    "/v1/account/rooms/{room_id}/visible-to/disable": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true,
+            "schema": {
+              "title": "Room Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_RoomVisibleToRevision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Disable Room Visible To V1 Account Rooms  Room Id  Visible To Disable Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Disable Room Visible To"
+      }
+    },
     "/v1/account/rooms/{room_id}/visible-to/enable": {
       "post": {
         "parameters": [
@@ -734,7 +790,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/_EnableRoomVisibleTo"
+                "$ref": "#/components/schemas/_RoomVisibleToRevision"
               }
             }
           },
@@ -7231,21 +7287,6 @@
       "title": "_DeputyAppointment",
       "type": "object"
     },
-    "_EnableRoomVisibleTo": {
-      "additionalProperties": false,
-      "properties": {
-        "policy_revision": {
-          "minimum": 1.0,
-          "title": "Policy Revision",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "policy_revision"
-      ],
-      "title": "_EnableRoomVisibleTo",
-      "type": "object"
-    },
     "_Enrollment": {
       "additionalProperties": false,
       "properties": {
@@ -8255,6 +8296,21 @@
         "client_request_id"
       ],
       "title": "_RoomShare",
+      "type": "object"
+    },
+    "_RoomVisibleToRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "policy_revision": {
+          "minimum": 1.0,
+          "title": "Policy Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "policy_revision"
+      ],
+      "title": "_RoomVisibleToRevision",
       "type": "object"
     },
     "_SessionRenewal": {
