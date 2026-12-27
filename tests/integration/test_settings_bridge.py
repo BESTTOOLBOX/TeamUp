@@ -44,6 +44,9 @@ const origin = "teamup://console";
 })();
 """
 
+# The same with a window that opens a profile in place, which a change needs (#577).
+IN_PLACE = DRIVER.replace("restart() {},", "views: {prepare: async () => {}, show() {}, renew() {}, ready: () => true},")
+
 # Stands in for the packaged OpenSSH forward: ready until its input closes.
 FORWARD = "import sys\nprint('ready', flush=True)\nsys.stdin.read()\n"
 
@@ -290,7 +293,7 @@ def test_the_real_bridge_moves_a_workspace_and_brings_it_back(tmp_path):
 
         def launch(request):
             result = subprocess.run(
-                [node, "-e", DRIVER, str(BRIDGE), str(desk.config_path), str(tmp_path), helper, json.dumps(request)],
+                [node, "-e", IN_PLACE, str(BRIDGE), str(desk.config_path), str(tmp_path), helper, json.dumps(request)],
                 env=minimal_env(), check=False, capture_output=True, text=True, encoding="utf-8", timeout=allow(120),
             )
             assert result.returncode == 0, result.stderr

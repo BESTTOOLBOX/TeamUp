@@ -160,6 +160,10 @@ Weekly NP-27 floods several rooms while a shared member changes between two inde
 
 Weekly WE-09 uses real agents to force a same-account handoff after the original agent has seen the outstanding mentions. The judge checks the Server binding, room replies keyed by the original event IDs, task history and the displaced agent's tool calls after its notice. The original task history through the incumbent's checkpoint must remain intact. The successor may append progress to that task under the same member ID before finishing it. The existing scripted weekly mode uses the same Server, Client and MCP operations.
 
+### Desktop profile switching
+
+Weekly NP-30 runs the main process of the macOS and the WSL desktop app, each with three saved profiles that have their own Server and Client. Only Electron and the Keychain are replaced. A seeded random walk mixes ordinary switches with a connection that cannot be opened, a withdrawn selection, a selection overtaken by a later one, answers that arrive after the window has left, and a Client that has stopped. After every round the window must show the selected profile and nothing of any other, and the two profiles with agents must still have their original Client processes. At the end no launcher and no additional Client may be left. A failure names the platform, the seed and the last rounds. See [Switching profiles](../modules/profile-switching.md).
+
 ### Desktop room convergence
 
 NP-22 through NP-26 compare the final roster badges and unreachable members against a fresh Server presence observation on each check within the same 35-second wait. A heartbeat may expire while the room opens. NP-24 requires the shared writer to stay online during verification and NP-25 requires all churn writers online. Before verifying each room, the fixture refreshes only these writers with their final disabled reachability outside the measured workload. NP-26 separately checks actual heartbeat expiry without those refreshes. Every room still requires the exact authorized transcript in Server order.

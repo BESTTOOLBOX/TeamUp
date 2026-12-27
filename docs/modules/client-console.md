@@ -650,7 +650,8 @@ Only the desktop Console origin may use the desktop settings bridge. Requests ar
 | `test` | Checks a draft using the chosen adapter. It does not publish a profile, change active credentials or send messages. With `id: "default"` during [first run](#first-run-connection-571) it also reports what the first-run `save` would refuse. |
 | `save` | Verifies a named draft before persisting and selecting it. An edit carries its previous profile ID. Changed destinations get a separate account and binding scope. |
 | `save` with `id: "default"` | First run only. Verifies a draft and publishes it as the original profile, which must be absent. See [First-run connection](#first-run-connection-571). |
-| `select` | Selects a saved ID. A switch opens a fresh view and preserves the previous profile. Native Clients keep serving their bindings. A prior session cannot authorize the new destination. |
+| `select` | Opens a saved ID in the same window, or fails and leaves the window as it is; see [Switching profiles](profile-switching.md). Native Clients keep serving their bindings. A prior session cannot authorize the new destination. |
+| `cancel` | Withdraws a selection that is still being opened. |
 | `remove` | Deletes one record from the catalog and nothing else: an unsupported record, or a named connection [whose profile file is proven to be gone](#a-saved-connection-whose-profile-file-is-gone-763). |
 | `alternatives` | Returns the other saved native connections as `{id, name, transport}`, for the [saved SSH connection offer](#the-saved-ssh-connection-offer). It changes nothing. |
 | `connection`, `move`, `return` | For the running native connection only: what it uses now, and [changing it](#changing-a-workspaces-connection-577) in place. |
@@ -759,7 +760,7 @@ the bridge makes of each answer, for `remove` and `save`.
 `tests/integration/test_settings_bridge.py`: the real bridge with the real helper
 removes and saves again, and every other file stays byte for byte as it was.
 `first-run-hosts.test.cjs`: the macOS and Windows (WSL2) main modules pass
-`missing` on and relaunch. `console-settings.test.mjs`: the button, the question
+`missing` on and show the original profile. `console-settings.test.mjs`: the button, the question
 and the messages.
 
 ### First-run connection (#571)
@@ -911,7 +912,7 @@ When the original profile is selected, **Connect** sends
    `test` and only probes; **Connect** then answers `update_required`.
 4. On `{"state":"ready"}` the bridge asks its host to reopen the Client
    endpoint and answers `{"state":"ready"}`. The process already runs the
-   original entry at this path, so no relaunch is needed: the macOS and
+   original entry at this path, so its view stays: the macOS and
    Windows (WSL2) hosts drop the cached setup answer, and the next request
    runs the launcher again. A host that supplies no reopen hook gets the
    switching latch and a relaunch, and the answer is `{"state":"switching"}`.
@@ -998,7 +999,7 @@ operation, and every existing profile file stays byte-for-byte as it was.
 | `profile_exists` | Something exists at the original profile path. The helper maps the failed exclusive creation, and its earlier existence check, to this code and never replaces the file. **Try again** starts that profile's Client without a restart (#831). If it cannot be started, the startup message takes the place of the screen. |
 | `client_running` | Only from a Client runtime that predates #762, which on Windows (WSL2) is installed separately: a Client started for a deleted profile at the same path still runs. The message says that TeamUp is still running in the background from an earlier setup and to restart the computer, which ends that Client. The current helper never answers it. |
 | `update_required` | The installed Client runtime predates `setup`. An older helper validates the draft and then answers `invalid_request` to the unknown operation, without probing or writing; the bridge maps exactly that answer to `update_required`. A helper that implements `setup` never answers `invalid_request`. |
-| `switching` | A save or select already committed and the desktop is relaunching |
+| `switching` | A save or select already committed, or the window cannot move now |
 | `unavailable` (HTTP 503) | The helper could not be run or did not finish. If it was stopped after publication, the profile exists: a retry answers `profile_exists`, and **Try again** starts its Client. |
 
 Two saves at once are serialized by the bridge's queue. The first to succeed
@@ -1097,7 +1098,7 @@ Settings.
 
 The Electron main process owns one catalog per base profile and atomically replaces its private file. Each native entry identifies a Client destination that only a [connection change](#changing-a-workspaces-connection-577) can alter in place. The default entry refers to the preexisting Client file. A changed destination gets a new file and socket. Managed SSH accepts optional `ssh_port` and `identity_file` in addition to `host` and `remote_port`. Those options are passed as separate arguments, validated before launch and included in credential scoping. The Windows Electron build runs the same adapter inside WSL and uses WSL paths. Host facilities encrypt saved provider secrets with Electron safeStorage and refuse to persist a secret without protected storage.
 
-The host invokes `python -I -m teamup_client.settings` from its configured runtime over private standard streams. Its operations are `describe`, `test`, `create`, `setup`, `summary`, [`missing`](#a-saved-connection-whose-profile-file-is-gone-763) and a host-only `serve` operation. `summary` takes profile paths from the host and returns each profile's [display-safe destination](#client-read-get-apidestination), or null; see [the offer](#the-saved-ssh-connection-offer). A `config` path that `create`, `setup` or a first-run `test` uses and that is not absolute after `~` is expanded is refused with `invalid_configuration` and nothing is written. `setup` is `create` for the original profile: the same draft validation and probe, then exclusive publication with the profile's sockets in a [new private directory](#the-private-directory-of-an-original-profile-762) beside it. `test` with `first_run: true` and a `config` path is the first-run test: it also reports what `setup` would refuse at that path and publishes nothing. Any other `test` only probes and ignores `config`. Only the host allocates the profile file ID. Field descriptions are data. The service validates the complete draft against the selected provider. Activation relaunches the desktop against the saved selection. Existing agents remain attached to their original Client.
+The host invokes `python -I -m teamup_client.settings` from its configured runtime over private standard streams. Its operations are `describe`, `test`, `create`, `setup`, `summary`, [`missing`](#a-saved-connection-whose-profile-file-is-gone-763) and a host-only `serve` operation. `summary` takes profile paths from the host and returns each profile's [display-safe destination](#client-read-get-apidestination), or null; see [the offer](#the-saved-ssh-connection-offer). A `config` path that `create`, `setup` or a first-run `test` uses and that is not absolute after `~` is expanded is refused with `invalid_configuration` and nothing is written. `setup` is `create` for the original profile: the same draft validation and probe, then exclusive publication with the profile's sockets in a [new private directory](#the-private-directory-of-an-original-profile-762) beside it. `test` with `first_run: true` and a `config` path is the first-run test: it also reports what `setup` would refuse at that path and publishes nothing. Any other `test` only probes and ignores `config`. Only the host allocates the profile file ID. Field descriptions are data. The service validates the complete draft against the selected provider. Activation [shows the selected profile in the same window](profile-switching.md); the native Windows shell relaunches instead. Existing agents remain attached to their original Client.
 
 ### Workspace capabilities and room pages
 
@@ -1256,7 +1257,7 @@ is unchanged.
 
 The new refusal applies only when the private profile file was edited in place
 under a running Client that holds a Workspace, which no product flow does:
-Settings relaunches the app to change a connection, and a
+Settings never edits the profile file of a running Client in place: a
 [connection change](#changing-a-workspaces-connection-577) stops the Client first. To use the edited profile,
 restart the app (or the Client); it then loads that profile and, having no
 Workspace for it, shows and signs in to the new Server.
@@ -1332,10 +1333,10 @@ from the exact Console origin. The bridge always answers HTTP 200:
   pass-through read list, and nothing is cached across Client endpoints.
 
 The macOS and Windows WSL bridges publish this route only when the settings
-host, which owns the profile name, is present. The app process serves one
-profile for its whole life: **select** and **save**
-in Settings relaunch the app. A response therefore always describes the profile
-the window shows; no response can carry another profile's destination or state.
+host, which owns the profile name, is present. Each profile has its own
+[view and page origin](profile-switching.md), and the bridge answers only the page of the shown one, with the name and
+the Client of that view. A response therefore always describes the profile whose
+page asked; no response can carry another profile's destination or state.
 
 The native Windows shell merges several Clients into one Workspace and has no
 single destination. It and the legacy Windows bridge do not publish this route. When the renderer itself
@@ -1385,7 +1386,7 @@ moves keyboard focus:
   answer, a Client that then stops answering shows no destination.
 
 The kept value lives only in the page's memory and is dropped when the page
-reloads or the app relaunches for another profile.
+reloads or the window shows another profile.
 
 ### Compatibility
 
@@ -1680,8 +1681,8 @@ and, like every operation, runs in the bridge's queue and answers `switching`
 once a switch has committed. The renderer calls it once each time a failure
 appears and again when Settings closes while the failure is shown, because the
 file of a saved profile may have disappeared or come back. Adding or renaming a
-connection needs no such read: **Save & connect** relaunches the app, and the new
-page reads the list. The renderer never calls it per poll. After any error what
+connection needs no such read: **Save & connect** opens a new page, which reads the
+list, or fails inside Settings, which reads it again on closing. The renderer never calls it per poll. After any error what
 is on screen stays, and a later poll asks again, 30 seconds after the error at
 the earliest. Reading the list again clears the line about an earlier refused
 switch. The transport
@@ -1716,14 +1717,14 @@ automatically, on a timer or on page load. A click sends exactly
 `{"op":"select","id":"<id>"}`, the existing operation, and nothing else:
 
 - The request carries no username, password, token, grant or scope, and
-  `select` makes no helper call and no network request. It writes the
-  catalog's `active` entry and relaunches the desktop.
+  `select` makes no helper call. It starts or attaches to that profile's Client and then writes the
+  catalog's `active` entry and [shows the profile in this window](profile-switching.md).
 - The HTTPS profile is preserved byte-for-byte: its profile file, account
   token, Client socket, bindings, offline cache and Keychain item are not
   read, written or moved, and a running Client of the HTTPS profile is not
   stopped: one that has signed in keeps serving its agents. Those agents do not
   follow the window.
-- After the relaunch the SSH profile starts the way it always does. OpenSSH
+- After the switch the SSH profile starts the way it always does. OpenSSH
   runs in batch mode with strict host verification, so an unknown or changed
   host key gives `host_verification_failed` and no connection. The SSH profile
   has its own sign-in: its own profile file and account token, and a Keychain
@@ -1732,9 +1733,9 @@ automatically, on a timer or on page load. A click sends exactly
   asks for a username and password unless a sign-in was remembered for that
   profile or its Client is already signed in. A credential saved for the HTTPS
   profile is never submitted to it.
-- `select` is refused with `switching` once a save or select has committed,
-  and with HTTP 403 `forbidden` from any other origin. The renderer then shows
-  the existing message and nothing changes.
+- `select` fails without changing anything when that profile's Client cannot be
+  opened, and is refused with HTTP 403 `forbidden` from any other origin. The
+  renderer then shows a message and nothing changes.
 - A restart at any point opens whichever entry the catalog names. Before the
   catalog is written that is the HTTPS profile; after, the SSH profile. To go
   back, the person selects the HTTPS connection in Settings.
@@ -1829,7 +1830,7 @@ One change runs at a time. From its first step to its end the helper holds the p
 4. **Commit.** Replace the profile once.
 5. **Check.** Over HTTPS, read the identity, then the owner of the account token, and set `confirmed`. A saved login that has expired since step 2 is accepted, because the ticket named the account. If the check still fails after 15 seconds, put the former profile back and report `migration_rolled_back`. Undoing an unconfirmed change, here or in `resume`, is not *Going back* below: it restores the former fields for every kind of source, needs no ticket and keeps `account_token`.
 
-The desktop then relaunches. If step 3 or a later one fails, it starts the Client again without a relaunch. While a change is under way the desktop starts no Client: a launch waits until the change is settled. If the bridge gets no answer from the helper, or an error after the Client was asked to stop, it runs `resume` before it allows a Client to start. The state that `resume` reports decides the answer: a change that turns out complete, for example because only the write of `confirmed` had failed, is reported as done and the desktop relaunches. If `resume` cannot tell either, the answer is `change_unconfirmed` and the record of the open change stays, so the next start asks again before it starts a Client.
+The desktop then opens the profile again in the same window, as after a start of the app: it drops everything it knew about the profile's Client, sign-in, connection and Admin window, loads the page again and starts the Client. If step 3 or a later one fails, the page stays and the Client is started again. While a change is under way the desktop starts no Client for this profile: a launch waits until the change is settled. Other profiles are not held up. A change does not begin while the window cannot move, for example while the password sheet is open (`switching`). If the bridge gets no answer from the helper, or an error after the Client was asked to stop, it runs `resume` before it allows a Client to start. The state that `resume` reports decides the answer: a change that turns out complete, for example because only the write of `confirmed` had failed, is reported as done. If `resume` cannot tell either, the answer is `change_unconfirmed` and the record of the open change stays, so the next opening of the profile asks again before it starts a Client.
 
 **Stopping the Client.** The helper creates the private file `<socket>.stop` beside the Client socket. A running Client looks for it every half second, removes it and stops as it does on `SIGTERM`. A Client that starts removes a leftover one. While the helper waits, it creates the file again whenever it is missing, so a Client that something else started meanwhile stops too. If the lock is not free after 30 seconds, for example because a Client that predates this rule is running, the helper withdraws the request and answers `client_not_stopped`; the profile was not changed.
 
@@ -1842,18 +1843,18 @@ A former connection that reaches a Server without the identity route is refused 
 
 ### Interruption
 
-| Killed | State on disk | Next start of the desktop |
+| Killed | State on disk | When the desktop next opens the profile |
 | --- | --- | --- |
 | During 1 or 2 | Unchanged. The Client still runs. | Nothing to do. If only the desktop was closed, the helper stops before step 3. |
 | During 3 | Unchanged. The Client may have stopped. | Starts the Client on the old connection. |
 | After 4, before the check finished | New connection, `confirmed: false`. | Runs step 5 again, for up to 15 seconds, then confirms or goes back. |
 | After 5 | New connection, confirmed. | Updates the desktop catalog. |
 
-Before the helper runs, the bridge records in its private catalog that a change is under way, so the next start knows to ask the helper (`resume`) before it starts a Client. `resume` waits until no other helper works on the profile, so it always reads a final state: a helper that had already passed step 3 when the desktop closed finishes first. If the profile was edited by hand meanwhile, `resume` changes nothing, and the desktop clears its record and starts the Client as usual. The catalog's type and fields of a named connection are a projection of the profile and are written from the helper's answer. A ticket that was never redeemed expires.
+Before the helper runs, the bridge records in its private catalog that a change of this profile is under way, so whoever opens the profile next knows to ask the helper (`resume`) before a Client starts. That is the next start of the desktop or, since [#575](profile-switching.md), a selection in the same window. Each profile has its own record (`changing` lists the profile paths), so another connection can be changed while one is unsettled, and settling one leaves the others. If `resume` cannot tell during a selection, the selection fails with `change_unconfirmed` and the window stays where it is. At a start the Client is started nevertheless; a profile that is not `confirmed` still refuses every other Server. `resume` waits until no other helper works on the profile, so it always reads a final state: a helper that had already passed step 3 when the desktop closed finishes first. If the profile was edited by hand meanwhile, `resume` changes nothing, and the desktop clears its record and starts the Client as usual. The catalog's type and fields of a named connection are a projection of the profile and are written from the helper's answer. A ticket that was never redeemed expires.
 
 ### While the Workspace uses the new connection
 
-A Client whose profile has `expected_server` reads `GET /v1/server-identity` before its first other request to the Server, sign-in included, and again after a connection attempt to the address has failed. If the answer names another Server, no credential or password is sent: requests fail with `unavailable` (a send with `not_sent`), the message says that the address answers as another TeamUp Server, and the Client asks again after 30 seconds. If the address cannot be reached the request fails as before. If the Server answers 404, it is a version without the route. The Client then goes on only if the profile is `confirmed` and its address is the one that was proven, because refusing would disconnect every agent of the Workspace whenever the Server is rolled back. There the Client trusts the address, as it does for every other profile. In any other case, an edited address above all, 404 counts as another Server, and nothing is sent. Step 5 and `resume` never accept it.
+A Client whose profile has `expected_server` reads `GET /v1/server-identity` before its first other request to the Server, sign-in included, and again after a connection attempt to the address has failed. If the answer names another Server, no credential or password is sent: requests fail with `unavailable` (a send with `not_sent`), the message says that the address answers as another TeamUp Server, and the Client asks again after 30 seconds. The Client does not notice a Server that is replaced behind a proxy which keeps accepting connections, because no connection attempt fails: until the next failed attempt or restart, that Server receives the member tokens, as it would on any other profile. This part stays open in [#854](https://github.com/Jianyu010/TeamUp/issues/854). If the address cannot be reached the request fails as before. If the Server answers 404, it is a version without the route. The Client then goes on only if the profile is `confirmed` and its address is the one that was proven, because refusing would disconnect every agent of the Workspace whenever the Server is rolled back. There the Client trusts the address, as it does for every other profile. In any other case, an edited address above all, 404 counts as another Server, and nothing is sent. Step 5 and `resume` never accept it.
 
 An account other than `owner_id` that signs in later is treated as on any other profile: the Server decides what it may use.
 
@@ -1872,7 +1873,7 @@ An account other than `owner_id` that signs in later is treated as on any other 
 | `connection_edited` | The profile was edited by hand after a change. See rule 6. |
 | `proof_unavailable` | The way back has no host verification of its own and HTTPS cannot provide a ticket. |
 | `change_failed` | The change ended with an error of this computer after the Client was asked to stop, and the former connection is still in place. |
-| `change_unconfirmed` | It is not known yet which connection the profile has. The next start of the desktop finds out. |
+| `change_unconfirmed` | It is not known yet which connection the profile has. TeamUp asks again before it next opens the profile. |
 | `migration_rolled_back` | The new connection stopped working after the commit. The former one is in place again. |
 | `connection_failed`, `certificate_untrusted`, `server_unavailable`, the SSH codes | The new address could not be used, as in **Test connection**. Nothing was changed. |
 
@@ -1886,7 +1887,7 @@ An account other than `owner_id` that signs in later is treated as on any other 
 | `{"op":"move","fields":{"url","ca_file"}}` | `{"state":"switching"}` or `{"error": code}`. |
 | `{"op":"return"}` | The same. |
 
-When the running connection can go back to SSH, the answer of `alternatives` (#572) has a separate key, `"previous": {"id", "name"}`. The running connection never joins the `alternatives` list, so an older renderer, which ignores the key, cannot offer to select it. The problem notice then offers **Return "{name}" to SSH** and says that the Workspace and its agents go back together, unlike a switch to another saved connection. `list` carries `"notice"` when a change was open at start: `migration_rolled_back` if it was undone, `change_unconfirmed` if its outcome is still not known.
+When the running connection can go back to SSH, the answer of `alternatives` (#572) has a separate key, `"previous": {"id", "name"}`. The running connection never joins the `alternatives` list, so an older renderer, which ignores the key, cannot offer to select it. The problem notice then offers **Return "{name}" to SSH** and says that the Workspace and its agents go back together, unlike a switch to another saved connection. `list` carries `"notice"` when a change was still open as the profile was opened: `migration_rolled_back` if it was undone, `change_unconfirmed` if its outcome is still not known. `connection`, like `list` and `alternatives`, does not withdraw a pending selection; `move` and `return` do.
 
 ### Compatibility
 
@@ -1917,7 +1918,7 @@ They cannot leave a profile half-moved between them:
 - After a later edit by hand of a changed profile, `server-moved` copies the records to the new address, and sessions may then continue there. Going back would bring up the older set, so rule 6 refuses it. Remove the three fields above with such an edit, so the profile is an ordinary one again; otherwise a later rollback of the Server to a version without the identity route stops every agent. Run `server-moved` without `--from` first and pass the label it shows for the earlier records. To use SSH again, edit the profile back in the same way, and run `server-moved` if agents were used at the edited address. It fills empty places only; for a session that was bound again meanwhile, see *Way back* in the [Client contract](mcp-client-v1.md#session-attachment).
 - If the profile was used by hand at the same HTTPS address before the change, the records of that time stay under that address. Sessions that exist only there are withheld; `server-moved --from https://…` adds them.
 
-**What this does for [#854](https://github.com/Jianyu010/TeamUp/issues/854).** A change never sends a member token, an account token or a password to an address that has not redeemed a ticket from the old one. The only exception is going back over managed SSH without a ticket, to the address those member credentials already belong to. This is the proof that #854 asked for, for this one path. Not solved: a profile without `expected_server` still sends `account_token` or `enrollment_key` to whatever address is written into `server_url` by hand. With `expected_server`, an edit that leads to another Server by mistake is caught, but a Server that lies about its identity is not. #854 stays open for that part.
+**What this does for [#854](https://github.com/Jianyu010/TeamUp/issues/854).** A change never sends a member token, an account token or a password to an address that has not redeemed a ticket from the old one. The only exception is going back over managed SSH without a ticket, to the address those member credentials already belong to. This is the proof that #854 asked for, for this one path. Not solved: a profile without `expected_server` still sends `account_token` or `enrollment_key` to whatever address is written into `server_url` by hand. With `expected_server`, an edit that leads to another Server by mistake is caught, but a Server that lies about its identity is not, and neither is one that takes over behind a running proxy until the next failed connection. #854 stays open for these parts.
 
 ### Long-lived agent connections
 
@@ -1927,5 +1928,6 @@ What was observed, and no more than that. `teamup-mcp` opens a new local connect
 
 - `tests/system/test_connection_move.py` runs a real Server, Client, agent and settings helper with a real HTTPS listener: identities and wake before and after each way (from a local forward, a real OpenSSH server and loopback HTTP), a restored database copy and another Server with the same username, an older Server, the helper or the Client killed at each step, two changes at once, a sign-in during a change, the way back with and without HTTPS, and `server-moved` before and after a change.
 - `tests/client/shared/src/teamup_client/test_connection_change.py` covers the profile fields, a Client that does not stop and a helper whose desktop has gone. `tests/server/src/teamup_server/test_transport_tickets.py` covers the routes.
+- `tests/client/shared/desktop/profile-switch-hosts.test.cjs` runs both desktop hosts' own main modules: opening the profile again after a change, a refused change, and a selection that has to settle one first.
 - `tests/client/shared/desktop/settings.test.cjs`, the Console's `console-settings.test.mjs` and `console-destination.test.mjs`, and `tests/integration/test_settings_bridge.py` cover the bridge, the renderer and both with the real helper.
 - NS-50 (nightly) and NP-31 (weekly) in the [scenario catalog](../../tests/scenarios/README.md). None of these run on native Windows, which offers no change. No test covers the packaged desktop apps or a Client inside WSL.

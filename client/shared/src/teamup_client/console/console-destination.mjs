@@ -117,8 +117,9 @@ export function destinationView(answer, status, last = null) {
 // button that switches this window to it. Nothing here switches by itself.
 //
 // `alternatives()` resolves the other saved connections as {id, name,
-// transport}; `select(id)` asks the host to open one; `settings()` returns a
-// function that opens Settings, or null. All three are optional.
+// transport}; `select(id)` asks the host to open one and `cancel()` withdraws
+// that; `settings()` returns a function that opens Settings, or null. All are
+// optional.
 //
 // The saved connections are read once each time a failure appears and again
 // when `refreshOffers` says that they may have changed. A read that failed is
@@ -126,17 +127,20 @@ export function destinationView(answer, status, last = null) {
 const RETRY_MS = 30_000;
 
 function problemNotice({
-  notice, message, actions, note, result, create, alternatives, select, settings, now = Date.now,
+  notice, message, actions, note, result, create, alternatives, select, cancel, settings, now = Date.now,
 }) {
   let shown = "";
   let origin = "";
   let profile = "";
   let offers = [];
-  let episode = 0;
+  let attempt = 0;
   let busy = false;
+  // The Workspace is going back to its earlier connection, which nothing stops (#577).
+  let returning = false;
   let outcome = "";
   let drawn = "";
   let buttons = [];
+  let stop = null;
   let https = false;
   let request = 0;
   let retryAt = Infinity;
@@ -152,6 +156,15 @@ function problemNotice({
     return own + "Only this window switches" + (own ? " to another connection" : "") + ". Agents connected through " + profile + " stay on that connection. " +
       (others.length === 1 ? "\u201c" + others[0].name + "\u201d" : "Each SSH connection") +
       " uses its own sign-in, and TeamUp cannot check whether it leads to the same TeamUp Server.";
+  }
+
+  // Stop waiting for a connection that is being opened (#575).
+  function withdraw() {
+    if (!busy || returning) return;
+    attempt++;
+    busy = false;
+    outcome = "";
+    void cancel?.().catch(() => {});
   }
 
   function draw() {
@@ -180,11 +193,24 @@ function problemNotice({
       // A new list of connections replaces the buttons, for example just after
       // Settings closed and gave the focus back to one of them.
       const focused = [...actions.children].find(button => button === button.ownerDocument?.activeElement);
-      actions.replaceChildren(...buttons);
-      if (focused) (buttons.find(button => button.textContent === focused.textContent) ?? buttons.at(-1))?.focus();
+      actions.replaceChildren(...buttons, ...(stop ? [stop] : []));
+      if (focused) (stop === focused ? stop : buttons.find(button => button.textContent === focused.textContent) ?? buttons.at(-1))?.focus();
     }
     // aria-disabled, not disabled: a disabled button drops the focus too.
     for (const button of buttons) button.setAttribute("aria-disabled", String(busy));
+    // Added and taken away by itself, so that the other buttons keep the focus.
+    if (busy && cancel && !returning && !stop) {
+      stop = create("button");
+      stop.type = "button";
+      stop.textContent = "Cancel";
+      stop.addEventListener("click", () => { withdraw(); draw(); });
+      actions.append(stop);
+    } else if (!busy && stop) {
+      const focused = stop === stop.ownerDocument?.activeElement;
+      actions.replaceChildren(...buttons);
+      stop = null;
+      if (focused) buttons[0]?.focus();
+    }
     // Two statuses, never hidden inside the notice: a screen reader announces
     // words that change in a status it already knows. The warning stays while
     // the outcome of a click changes, because the buttons are described by it.
@@ -196,15 +222,18 @@ function problemNotice({
   async function choose(offer) {
     if (busy) return;
     busy = true;
+    returning = Boolean(offer.previous);
     outcome = "Opening \u201c" + offer.name + "\u201d\u2026";
     draw();
-    const current = episode;
+    const current = ++attempt;
     try {
       await select(offer.id, offer);
     } catch (error) {
-      if (current !== episode) return;
-      busy = false;
-      outcome = error?.message === "switching" ? "TeamUp is already opening a connection."
+      if (current !== attempt) return;
+      busy = returning = false;
+      // A choice made in Settings took its place.
+      outcome = error?.message === "superseded" ? ""
+        : error?.message === "switching" ? "TeamUp is already opening a connection or finishing another step. Try again in a moment."
         : error?.explanation ?? "TeamUp could not switch connections. Open Settings to choose a connection.";
       draw();
     }
@@ -243,16 +272,16 @@ function problemNotice({
       if (next !== shown) message.textContent = next;
       shown = next;
       if (!shown || appeared) {
-        episode++;
+        withdraw();
         request++;
         retryAt = Infinity;
         offers = [];
         outcome = "";
-        busy = false;
       }
       if (!shown) {
         drawn = "";
         buttons = [];
+        stop = null;
         actions.replaceChildren();
         note.textContent = result.textContent = "";
         return;
