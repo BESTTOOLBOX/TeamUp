@@ -143,6 +143,8 @@ test("renewing the shown profile keeps its origin and nothing else (#577)", asyn
   assert.notEqual(shown, before);
   assert.equal(shown.url, before.url);
   assert.deepEqual(run.loads, [shown.url]);
+  // The menu and the Admin window of the former view go.
+  assert.deepEqual(run.events, ["enter " + base, "leave " + base, "enter " + base]);
   // An answer for the former view changes nothing, and the new one asks again.
   const notices = run.notices.length;
   run.launches[0].reject(Object.assign(new Error(), {reason: "home_unknown"}));

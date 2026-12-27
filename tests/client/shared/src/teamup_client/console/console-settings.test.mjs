@@ -436,6 +436,37 @@ test("the offer withdraws its own choice, never a later one from Settings", asyn
   } finally { await fx.restore(); }
 });
 
+test("opening Settings or reading the offers again leaves the offer's choice to be withdrawn", async () => {
+  const fx = await choosing();
+  fx.state.moves = true;
+  const {connectionAlternatives, selectConnection, cancelSelection} = await import(
+    "../../../../../../client/shared/src/teamup_client/console/console-settings.mjs");
+  try {
+    for (const [read, op] of [
+      [() => fx.nodes.get("open-settings").fire("click"), "connection"],
+      [() => connectionAlternatives().catch(() => {}), "alternatives"],
+    ]) {
+      void selectConnection("lab").catch(() => {});
+      await read();
+      await fx.settle();
+      assert.equal(fx.ops().at(-1), op);
+      await cancelSelection();
+      assert.equal(fx.ops().at(-1), "cancel", op);
+    }
+  } finally { await fx.restore(); }
+});
+
+test("an unsettled connection that is not shown is checked by choosing it again, not by a restart", async () => {
+  const fx = await choosing();
+  try {
+    fx.view(1);
+    fx.press("Connect");
+    await fx.answer("native-record", {error: "change_unconfirmed"});
+    assert.match(fx.status.textContent, /^\u201cWork\u201d could not be opened\. .*Choose Connect again/);
+    assert.doesNotMatch(fx.status.textContent, /Quit|open it again/);
+  } finally { await fx.restore(); }
+});
+
 test("closing Settings withdraws a connection that is being saved and opened", async () => {
   for (const close of ["button", "Escape"]) {
     const fx = await choosing();
@@ -498,6 +529,7 @@ async function openChange(t, {change, previous = null, answers = {}, moves = tru
   const fx = documentFixture({});
   t.after(() => fx.restore());
   const row = {id: "work", name: "Work", mode: "native"};
+  globalThis.document.createElement = tag => Object.assign(element(tag), tag === "select" ? {value: "ssh"} : {});
   globalThis.fetch = async (path, options) => {
     const body = JSON.parse(options.body);
     fx.requests.push({path, body});
@@ -535,6 +567,35 @@ test("the running SSH connection offers a change that asks only for the HTTPS ad
   assert.match(fx.status(), /did not prove that it leads to the Server this Workspace uses/);
   fx.click("Cancel");
   assert.deepEqual(fx.labels(), ["Change connection…", "Add connection"]);
+});
+
+test("choosing another entry leaves the change form", async t => {
+  const fx = await openChange(t, {change: "move", answers: {save: {error: "invalid_name"}}});
+  fx.click("Change connection…");
+  fx.nodes.get("add-profile").fire("click");
+  fx.form.onsubmit({preventDefault() {}});
+  await flush();
+  assert.deepEqual([fx.asked("move").length, fx.asked("save").length], [0, 1]);
+});
+
+test("Escape does not close Settings during a change", async t => {
+  const fx = await openChange(t, {change: "move"});
+  const escape = () => {
+    let refused = false;
+    fx.nodes.get("app-settings").fire("cancel", {preventDefault() { refused = true; }});
+    return refused;
+  };
+  assert.equal(escape(), false);
+  fx.click("Change connection…");
+  fx.form.onsubmit({preventDefault() {}});
+  assert.equal(escape(), true);
+  await flush();
+});
+
+test("Settings opens although the connection cannot be read, and says how to settle the shown one", async t => {
+  const fx = await openChange(t, {answers: {connection: {error: "unavailable"}}, notice: "change_unconfirmed"});
+  assert.deepEqual(fx.labels(), ["Add connection"]);
+  assert.match(fx.status(), /Quit TeamUp and open it again/);
 });
 
 test("a changed connection offers the way back and asks first", async t => {

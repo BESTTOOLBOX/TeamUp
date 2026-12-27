@@ -230,7 +230,7 @@ function problemNotice({
       await select(offer.id, offer);
     } catch (error) {
       if (current !== attempt) return;
-      busy = returning = false;
+      busy = false;
       // A choice made in Settings took its place.
       outcome = error?.message === "superseded" ? ""
         : error?.message === "switching" ? "TeamUp is already opening a connection or finishing another step. Try again in a moment."

@@ -42,7 +42,7 @@ const messages = {
   change_in_progress: "This connection is already being changed. Wait a moment, then open Settings again.",
   connection_edited: "This profile was edited by hand after its connection was changed, so TeamUp cannot change it here.",
   change_failed: "TeamUp could not finish the change. This Workspace still uses the same connection as before. Try again.",
-  change_unconfirmed: "TeamUp does not know yet whether the connection changed. Close TeamUp and open it again: it checks this first and then opens the connection in use.",
+  change_unconfirmed: "TeamUp does not know yet whether the connection changed. Quit TeamUp and open it again: it checks this first and then opens the connection in use.",
   migration_rolled_back: "The new connection stopped working before the change was complete. This Workspace uses its earlier connection again.",
 };
 
@@ -61,7 +61,7 @@ function button(label, click, primary = false) {
 }
 
 // The host counts every operation but these as a newer choice (#575).
-const passive = new Set(["list", "alternatives"]);
+const passive = new Set(["list", "alternatives", "connection"]);
 let choices = 0;
 
 async function request(op, body = {}) {
@@ -154,7 +154,10 @@ export async function cancelSelection() {
 function notOpened(name, error) {
   const {saved} = error.answer ?? {};
   if (saved && error.message === "superseded") return "\u201c" + name + "\u201d is saved.";
-  return "\u201c" + name + (saved ? "\u201d is saved, but TeamUp could not open it. " : "\u201d could not be opened. ") + report(error);
+  // A start checks only the connection it opens, so the general advice does not help here (#577).
+  const reason = error.message === "change_unconfirmed"
+    ? "TeamUp does not know yet whether its connection changed. Choose Connect again: TeamUp checks this first." : report(error);
+  return "\u201c" + name + (saved ? "\u201d is saved, but TeamUp could not open it. " : "\u201d could not be opened. ") + reason;
 }
 
 // One labelled input for a provider form field. `run` wraps the file picker

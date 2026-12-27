@@ -476,7 +476,7 @@ function noticeFixture({first = https, alternatives, settings = true, withAction
     // Leaves the next switch unanswered; the function returned refuses it.
     holdSelect() {
       let refuse;
-      const answer = new Promise((_, reject) => { refuse = code => reject(new Error(code)); });
+      const answer = new Promise((_, reject) => { refuse = (code, details) => reject(Object.assign(new Error(code), details)); });
       select = () => answer;
       return refuse;
     },
@@ -912,6 +912,11 @@ test("a Workspace that was changed from SSH offers to go back, and says that its
   refuse("proof_unavailable");
   await alone.settle();
   assert.match(alone.result.textContent, /^TeamUp could not switch connections/);
+  const refuseAgain = alone.holdSelect();
+  await alone.click("Return \u201cWork\u201d to SSH");
+  refuseAgain("sign_in_required", {explanation: "Sign in first."});
+  await alone.settle();
+  assert.equal(alone.result.textContent, "Sign in first.");
 
   const both = noticeFixture({first: outage("connection_failed"), alternatives: [back, OFFICE], settings: false, withCancel: true});
   await both.settle();
