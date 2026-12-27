@@ -35,6 +35,7 @@ from .private_paths import (
     WindowsStorageGuard,
     consume_first_setup_marker,
     create_private_directory,
+    name_is_absent,
     private_identity,
     require_windows_private,
     require_windows_sidecar,
@@ -291,9 +292,14 @@ def _require_windows_database(
                 raise ValueError("private_path_database_uninitialized")
             identities["db"] = private_identity(db)
         else:
-            for suffix in ("-wal", "-shm", "-journal"):
-                if os.path.lexists(db.parent / f"{db.name}{suffix}"):
-                    raise ValueError("private_path_sidecar")
+            try:
+                for suffix in ("-wal", "-shm", "-journal"):
+                    if not name_is_absent(db.parent / f"{db.name}{suffix}"):
+                        raise ValueError("private_path_sidecar")
+            except PrivatePathError:
+                # A look that failed is not a definite "not found", so a leftover
+                # sidecar may be there; the published check owns that rule (#844).
+                raise ValueError("private_path_sidecar") from None
             marker = db.parent / FIRST_SETUP_MARKER
             if not allow_create or not marker.exists():
                 raise ValueError("private_path_marker_missing")
@@ -308,7 +314,7 @@ def _require_windows_database(
             else:
                 create_private_directory(archive)
         if creating:
-            if db.exists():
+            if not name_is_absent(db):
                 raise ValueError("private_path_identity_changed")
             if not _consume_marker(db.parent):
                 raise ValueError("private_path_marker_missing")
