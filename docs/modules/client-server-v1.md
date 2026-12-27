@@ -22,6 +22,8 @@ At startup, the Server reads `TEAMUP_ENROLLMENT_KEYS`, a JSON object that maps o
 
 The Server logs startup, shutdown, warnings and errors to stderr. It writes no line per request, because polling Clients would fill the host's disk. Gateway errors remain available as [redacted operational events](maintenance-console.md#redacted-logs).
 
+`teamup-server personal --data-dir PATH` starts a [personal Server](personal-server.md) instead. It listens only on a Unix socket in an owner-only directory and takes no enrollment keys, host, port or TLS options. It adds `POST /v1/personal/challenge` and `POST /v1/personal/session`, and refuses requests with an `Origin` header or a `Host` other than `localhost` with 403 `forbidden`. All other operations on this page are the same. The command above refuses a personal Server's database.
+
 ### Idle connections ([#724](https://github.com/Jianyu010/TeamUp/issues/724))
 
 The Server and the Client each close a connection that has carried no request for a while. A request sent on a connection that the other side is closing fails, and the Client cannot tell whether a write was applied. The two limits therefore differ by a fixed margin.
