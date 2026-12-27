@@ -1,6 +1,6 @@
 import {roomShareDialog} from "/console-room-share.mjs";
 import {hiddenLabel, hiddenRoomDialog, isHidden, roomHiding, roomVisibleTo} from "/console-hidden-rooms.mjs";
-import {startSettings, startSetup, connectionAlternatives, selectConnection} from "/console-settings.mjs";
+import {startSettings, startSetup, connectionAlternatives, selectConnection, cancelSelection} from "/console-settings.mjs";
 import {directMessages, dmAvailable} from "/console-dms.mjs";
 import {maintenanceNoticePanel} from "/console-maintenance-notice.mjs";
 import {destinationPanel, signInProblem} from "/console-destination.mjs";
@@ -240,6 +240,7 @@ const destination = destinationPanel({
     ...(desktop && location.hash !== "#no-host-settings" ? {
       alternatives: connectionAlternatives,
       select: selectConnection,
+      cancel: cancelSelection,
       settings: () => get("open-settings").hidden ? null : () => get("open-settings").click(),
     } : {}),
   },

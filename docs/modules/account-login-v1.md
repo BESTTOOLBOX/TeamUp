@@ -11,6 +11,8 @@ The first release targets a pilot on a shared host within a trusted team. Each d
 - The server account commands and `teamup-client login` show the username in password prompts only when it consists of printable ASCII. Otherwise they omit the name from the prompt. Both CLIs pass the original username through for validation.
 - Passwords must be 12–128 characters. They are accepted as entered and stored as Argon2id hashes. Resetting a password invalidates all human login sessions for that developer. After a restore from a backup that is older than a recorded password change or reset, the account has [no usable password](server-backup.md#what-a-restore-undoes-821) until it is reset. Credentials already granted to agents remain valid. Permanently disabling an account invalidates both human logins and credentials for its agents. Member IDs remain in historical records. Account deactivation is idempotent. Disabled accounts are never reused.
 
+- **Local owner.** The database of a [personal Server](personal-server.md#local-owner) holds one account without a password. Password login answers 401 `unauthorized` for it. Changing its password answers `conflict` (HTTP 409), and so do resetting it and disabling it on the command line. The Admin Console refuses both with 403, as for every operator account. Only the [local proof](personal-server.md#local-proof) opens a session for it. No other Server has such an account or the proof routes.
+
 ## Client–Server additions
 
 | Method and path | Input | Result |
