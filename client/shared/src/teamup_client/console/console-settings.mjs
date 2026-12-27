@@ -460,7 +460,8 @@ export function startSettings() {
     get("profile-title").textContent = "Change connection";
     get("profile-help").textContent = "Enter your team's HTTPS address. TeamUp first checks that it leads to the Server " +
       "this Workspace already uses. Then it restarts its Client: agents and rooms stay as they are, and you enter your password once.";
-    controls.replaceChildren(...provider.fields.map(field => input(field)));
+    controls.replaceChildren(...provider.fields.map(field =>
+      input(field.optional ? {...field, label: field.label + " (optional)"} : field)));
     const save = button("Change connection", () => {}, true);
     save.type = "submit";
     actions.replaceChildren(button("Cancel", () => edit(selected)), save);
