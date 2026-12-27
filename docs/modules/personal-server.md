@@ -39,7 +39,7 @@ With `--stop-with-stdin` the Server stops in the ordinary way when its standard 
 The Server starts in this order. The first step that fails ends the start.
 
 1. Refuse native Windows, a set enrollment key, and a path that is not absolute.
-2. Create the data directory with mode `0700` if it is missing. Resolve it. Refuse it unless it is a directory of this OS user that gives no access to others, and unless every directory above it belongs to this user or root and cannot be written by others (a sticky directory such as `/tmp` is accepted). Refuse a path whose socket would be too long for the system.
+2. Create the data directory, and every missing directory above it, with mode `0700`. Resolve the path. Refuse it unless it is a directory of this OS user that gives no access to the group or others, and unless every directory above it belongs to this user or root and cannot be written by the group or others (a sticky directory such as `/tmp` is accepted). Refuse a path whose socket would be too long for the system.
 3. Take the lock. If another process holds it, exit with status 3 and change nothing. So two starts at once give one Server.
 4. Read the key, or create it. See [The key](#the-key).
 5. Open the database and make sure that it is a personal one. See [Local owner](#local-owner).
@@ -64,6 +64,7 @@ The data directory holds everything that belongs to the personal Server:
 | `owner.key` | The key of the local proof | `0600` |
 | `server.sock` | The only listener | `0600` |
 | `server.lock` | The lock that a running Server holds. Its presence says nothing | `0600` |
+| `server.log` | The output of a Server that a Client started | `0600` |
 
 The desktop uses `~/.local/share/teamup/personal`. Deleting the directory deletes the personal Server with its rooms and history.
 
@@ -79,15 +80,17 @@ A missing key is created, also beside an existing database. That gives nobody ne
 
 The local owner is an ordinary account named `owner`. It owns members, rooms and history like any account. Agents register and act with the normal account and member tokens, and every authorization check stays the same.
 
-`Collaboration.ensure_local_owner()` returns `{"owner_id", "username"}`. In one write transaction it returns the recorded local owner, or creates it when the database holds no account, no room, no member and no trace of a removed account. Otherwise it raises `personal_database_required` and changes nothing. The record is a table that only this operation creates, so the database of a shared Server does not change.
+`Collaboration.ensure_local_owner()` returns `{"owner_id", "username"}`. In one write transaction it returns the recorded local owner, or creates it when the database holds no account, no room, no member and no trace of a removed account. Otherwise it raises `personal_database_required` and changes nothing. The record is a table that only this operation creates, so the schema of a shared Server's database does not change.
 
 The account has three differences:
 
-- **No password.** Its password digest is empty. `POST /v1/auth/login` answers 401 `unauthorized` for it, exactly as for an unknown name. Changing or resetting its password answers 409 `conflict`, on every route and on the command line.
-- **It cannot be disabled.** The attempt answers `conflict`. Nobody could sign in afterwards.
-- **Operator rights on this Server only.** It holds `console_read`, account administration, `maintenance_read` and `logs_read`. It has no Server deployment grant, because the desktop package updates this Server.
+- **No password.** Its password digest is empty. `POST /v1/auth/login` answers 401 `unauthorized` for it, exactly as for an unknown name. Changing its password answers 409 `conflict`, and so does resetting it on the command line.
+- **It cannot be disabled.** The command line answers `conflict` and says why. Nobody could sign in afterwards. The [Admin Console's account operations](admin-console.md) answer 403 `forbidden`, as for every operator account.
+- **Operator rights on this Server only.** It holds `console_read`, account administration, `maintenance_read` and `logs_read`. Every start of the Server restores a grant that the command line revoked. It has no Server deployment grant, because the desktop package updates this Server. Granting one has no effect here, because this mode has no update runner.
 
-**A personal Server stays personal.** `teamup-server --db` refuses a database that has a local owner and exits with status 2. The personal mode refuses every database that it did not create. To work on a shared Server, add a profile for that Server.
+**A personal Server stays personal.** `teamup-server --db` refuses to serve a database that has a local owner and exits with status 2. The personal mode refuses a database that has no local owner and is not empty. It looks before it opens the database for writing, so a shared database that was put there keeps its schema. To work on a shared Server, add a profile for that Server.
+
+Do not run `teamup-server --db` on a file inside a personal data directory. That command does not take `server.lock` and checks for a local owner only when it starts. It has no proof routes, so it can never open a session for the local owner.
 
 ## Local proof
 
@@ -115,7 +118,7 @@ A server nonce works once, for 30 seconds, and only with the client nonce it was
 
 ### Sessions
 
-`Collaboration.open_local_owner_session(token)` issues an enrollment session of the ordinary eight hours. If `token` is a session of the local owner that was not revoked, the operation keeps that token and moves its deadline, even when the deadline has passed. So a computer that slept for a night keeps its account token, and the key of the [owner's IPC credential](mcp-client-v1.md) derived from it. Any other `token` gets a new session and learns nothing about the old one.
+`Collaboration.open_local_owner_session(token)` issues an enrollment session of the ordinary eight hours. If `token` is an enrollment session of the local owner that was not revoked, the operation keeps that token and moves its deadline, even when the deadline has passed. So a computer that slept for a night keeps its account token, and the key of the [owner's IPC credential](mcp-client-v1.md) derived from it. Any other `token`, a one-hour Admin session included, gets a new session and learns nothing about the old one.
 
 This does not widen what a token can do. A token alone still expires; only the holder of the key can move its deadline.
 
@@ -135,6 +138,8 @@ A web page cannot open a Unix socket. As a second line, the personal Server answ
 
 `personal_server` is the absolute path of a data directory, and it is what makes a profile personal. It excludes `server_url`, `server_socket`, `managed_ssh`, `ca_file` and `enrollment_key`; a profile with both is refused. `account_token` holds the current session as for other profiles. A Client that predates the field refuses the profile.
 
+**Address.** The address of a personal profile, which [keys the saved credentials of agents](mcp-client-v1.md), is `personal` with the resolved data directory. Two directories are two Servers, so no member token of one reaches the other. For HTTP the origin is always `http://localhost`, on the socket. It is no address and is never dialled over TCP. The profile has no `remember_scope`: **Remember me** and offline reading stay off, because the Server is on the same computer.
+
 The Client looks for the Server only in that directory. It reads `owner.key` only for a profile of this kind. `teamup-client login` refuses a personal profile, because there is no password to enter.
 
 ### Lease
@@ -144,24 +149,39 @@ A Client that serves a personal profile keeps its Server running:
 1. It starts the `teamup-server` command installed beside its own Python, with `--stop-with-stdin`. If the command is missing, it can still use a Server that already runs.
 2. If that process exits with status 3, another process runs the Server, and the Client uses that one.
 3. It waits for the socket, checks its owner and mode, and runs the proof. Then the transport is ready.
-4. It remembers which socket file was proven. Before each request it checks that the path still names that file. If the file changed or the Server went away, the transport is closed until a new proof succeeds, and the Client starts at step 1 again. The wait between attempts grows from half a second to 30 seconds.
+4. It remembers which socket file was proven: device, inode and change time. Before each request, and again on every new connection before the first byte is written, it checks that the path still names that file and that the peer is this OS user. If the file changed or the Server went away, the transport is closed until a new proof succeeds, and the Client starts at step 1 again. The wait between attempts grows from half a second to 30 seconds.
 
-So no account token and no member token reaches a listener that has not proven itself.
+So the Client sends no account token and no member token to a listener that has not proven itself.
+
+| What happens | What the Client does | Code |
+| --- | --- | --- |
+| The Server exits with status 2 | Stops trying until the Client restarts. The Server's log holds the reason | `personal_server_refused` |
+| It exits with status 3 | Uses the running Server, with the same proof | none |
+| It exits with another status, or its command is missing and no Server runs | Tries again | `personal_server_unavailable` |
+| No socket within 20 seconds, or one that is not owner-only | Stops the Server it started and tries again | `personal_server_unavailable` |
+| `owner.key` is missing or not private, or the challenge or its answer is wrong in any way | Sends nothing more and tries again | `personal_server_unproven` |
+| The session request answers anything but 200 with a valid token | Tries again | `personal_server_unproven` |
+
+The code goes to the local log and to the **Test connection** result. It carries no path, key or token. The Server's own log is `server.log` in the data directory, mode `0600`, and starts anew at each start.
 
 When the Client stops, it closes the pipe and waits for its Server to end. The Client keeps running after the desktop window closes, and so does the Server. If two Clients use one data directory and the one that started the Server stops, the other starts it again.
 
-One-shot commands such as `teamup-client members` never start a Server. They run the proof and then their request.
+One-shot commands such as `teamup-client members` never start a Server. They run the proof with the profile's saved token and then their request. They never write the profile. Without a Server, or if the proof fails, they answer `unavailable`. If the Server returns another token than the saved one, they answer `unauthorized`.
 
 ### Sign-in
 
-The Client opens the local session before it serves the Console or agents, and saves the token in the profile. The Console opens ready: it never shows a sign-in form for a personal profile, and `POST /api/login` has nothing to sign in. While the Client runs, it moves the session's deadline when less than an hour is left, and at once when it has passed.
+The Client opens the local session before it serves the Console or agents, and saves the token in the profile. The Console opens ready: it never shows a sign-in form for a personal profile, and `POST /api/login` has nothing to sign in. While the Client runs, it moves the session's deadline when less than an hour is left. It compares wall-clock time before every account check of the Console, not only on a timer. So after a night asleep the deadline moves first and the check follows, and the Console never asks for a sign-in. **Change password** is not offered.
 
 A Server that is not there and one that fails the proof look the same to a person: the personal Server is unavailable. TeamUp keeps trying. It never falls back to a password form and never sends a secret.
 
 - With a saved token the Client starts anyway and shows the Server as unavailable until the proof succeeds.
-- Without one, on the very first start, the Client ends with status 84. The desktop shows a message of its own and tries again.
+- Without one, on the very first start, the Client waits up to 20 seconds for its Server and otherwise ends with status 84. The desktop shows a message of its own and tries again.
 
 If the Server answers a proven Client with a new token while it runs, its database was replaced. The transport stays closed until the Client restarts.
+
+### Admin
+
+The desktop opens the [Admin Console](admin-console.md) in its own window, which connects to the socket itself. The Client creates the one-hour Admin session over the proven transport. The window does not repeat the proof: it relies on the owner-only directory, so only a process of the same OS user could receive that session. A Console in an ordinary browser cannot use the socket and shows no Admin entry.
 
 ### Switching to a shared Server
 
@@ -176,6 +196,20 @@ The first-run screen offers **On this computer** beside HTTPS, SSH and Local. Th
 `GET /api/destination` answers `{"transport":"personal"}`. It carries no path.
 
 The desktop packages contain the Server of the same build. An update replaces both. **Prepare for Update** stops the Client, which stops its Server and waits for it, before the package is replaced. The next start opens the same data directory with the new Server, which updates the database schema as any Server does. As with any Server, an older version can refuse a newer schema.
+
+**Prepare for Update** stops the selected Client. After a switch to a shared profile, the Client of the personal one keeps running with its Server, both from the old build, until it stops. The lock keeps a second Server away from the database in the meantime. The proof does not depend on the build, so a new Client can use an older running Server.
+
+## Contracts that change with the next parts
+
+The parts that are not implemented yet change these documents first, in the pull request that brings the code:
+
+| Document | Change |
+| --- | --- |
+| [Client and MCP](mcp-client-v1.md) | The field `personal_server`, the address of such a profile and the commands that refuse it |
+| [Client Console](client-console.md) | The `personal` destination, launcher status 84, the first-run choice and the hidden account controls |
+| [Admin Console](admin-console.md) | No Admin entry in a browser for a personal profile |
+| [macOS Client package](macos-client-package.md) | The Server in the bundle, and its update |
+| [Quickstart](../guides/quickstart.md), in both languages | The first run on one computer |
 
 ## Threats
 
