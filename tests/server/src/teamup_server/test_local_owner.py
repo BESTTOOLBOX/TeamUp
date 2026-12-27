@@ -93,6 +93,27 @@ def test_a_revoked_token_does_not_come_back(personal, tmp_path):
     assert code(personal.account_capabilities, token) == "unauthorized"
 
 
+@pytest.mark.parametrize("guarded, category", [
+    (False, "database_busy"), (True, "private_path_database_busy"),
+])
+def test_a_busy_database_is_not_taken_for_a_shared_one(
+    personal, tmp_path, monkeypatch, guarded, category
+):
+    personal.ensure_local_owner()
+    path = tmp_path / "team.sqlite3"
+    assert Collaboration.is_personal_database(path) is True
+    personal.close()
+    with closing(sqlite3.connect(path, isolation_level=None)) as holder:
+        holder.execute("PRAGMA locking_mode = EXCLUSIVE")
+        holder.execute("BEGIN EXCLUSIVE")
+        with monkeypatch.context() as patched:
+            connect = sqlite3.connect  # SQLite's own lock wait, cut from five seconds.
+            patched.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **{**k, "timeout": 0.05}))
+            assert code(Collaboration.is_personal_database, path, guarded=guarded) == category
+        holder.execute("ROLLBACK")
+    assert Collaboration.is_personal_database(path) is True
+
+
 def test_a_room_alone_keeps_a_database_shared(tmp_path):
     with closing(sqlite3.connect(tmp_path / "team.sqlite3")) as database:
         database.row_factory = sqlite3.Row

@@ -4674,19 +4674,25 @@ class Collaboration:
             raise CollaborationError("personal_database_required")
 
     @staticmethod
-    def is_personal_database(db_path: str | Path) -> bool:
+    def is_personal_database(db_path: str | Path, *, guarded: bool = False) -> bool:
         """Whether a local owner is recorded, looked up without writing.
 
-        A database that cannot be read here answers False: opening it reports why.
+        A busy database is refused here with the category of the first open: it could be
+        a personal one, and free again a moment later. Any other failure answers False.
+        An ordinary open recovers or refuses such a database, and tidies up after itself.
         """
         path = Path(db_path).resolve()
         try:
             if wal_header_problem(path) or not path.is_file() or not path.stat().st_size:
                 return False
             with _read_only(path) as connection:
-                return _local_owner(connection) is not None
-        except (OSError, sqlite3.Error):
+                return _has_table(connection, "local_owner")
+        except OSError:
             return False
+        except sqlite3.Error as error:
+            if not _sqlite_busy(error):
+                return False
+            raise CollaborationError(("private_path_" if guarded else "") + "database_busy") from error
 
     def ensure_local_owner(self) -> dict:
         """The one account of a personal Server, created in an unused database (#574).

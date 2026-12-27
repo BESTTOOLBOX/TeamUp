@@ -148,13 +148,15 @@ def test_a_restart_keeps_the_owner_members_history_and_session(data_dir):
 
 def test_a_killed_server_leaves_a_socket_that_the_next_start_replaces(data_dir):
     process = personal.start(data_dir)
-    personal.wait_ready(data_dir, process)
-    process.kill()
-    process.wait()
-    process.stderr.close()
-    assert (data_dir / "server.sock").exists()
-    with personal.personal_server(data_dir):
-        assert personal.answers(data_dir)
+    try:
+        personal.wait_ready(data_dir, process)
+        process.kill()
+        process.wait()
+        assert (data_dir / "server.sock").exists()
+        with personal.personal_server(data_dir):
+            assert personal.answers(data_dir)
+    finally:
+        personal.end(process)
 
 
 def test_two_starts_at_once_give_one_server(data_dir):
@@ -257,18 +259,21 @@ def test_a_second_host_header_is_refused(served):
 
 def test_a_websocket_upgrade_meets_the_same_rules(data_dir):
     process = personal.start(data_dir)
-    personal.wait_ready(data_dir, process)
-    upgrade = {
-        "Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
-        "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode(),
-    }
-    with personal.client(data_dir) as http:
-        assert http.get("/v1/version", headers=upgrade).status_code == 200
-        assert http.get("/v1/version", headers={**upgrade, "Origin": "http://localhost"}).status_code == 403
-        assert http.get("/v1/version", headers={**upgrade, "Host": "evil.example"}).status_code == 403
-    process.terminate()
-    _, log = process.communicate(timeout=PROCESS_START_TIMEOUT)
-    assert "Traceback" not in log
+    try:
+        personal.wait_ready(data_dir, process)
+        upgrade = {
+            "Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+            "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode(),
+        }
+        with personal.client(data_dir) as http:
+            assert http.get("/v1/version", headers=upgrade).status_code == 200
+            assert http.get("/v1/version", headers={**upgrade, "Origin": "http://localhost"}).status_code == 403
+            assert http.get("/v1/version", headers={**upgrade, "Host": "evil.example"}).status_code == 403
+        process.terminate()
+        _, log = process.communicate(timeout=PROCESS_START_TIMEOUT)
+        assert "Traceback" not in log
+    finally:
+        personal.end(process)
 
 
 @pytest.mark.parametrize("reported", ["os.geteuid() + 1", "None"])
@@ -307,27 +312,30 @@ def test_no_password_signs_in_and_none_can_be_set(served):
 
 def test_nonces_proofs_and_tokens_are_not_logged(data_dir):
     process = personal.start(data_dir)
-    personal.wait_ready(data_dir, process)
-    with personal.client(data_dir) as http:
-        key = personal.key(data_dir)
-        token = personal.session(http, key).json()["access_token"]
-        assert http.get("/v1/auth/capabilities", headers=bearer(token)).status_code == 200
-        client_nonce, answer = personal.challenge(http)
-        secrets = [key, token, client_nonce, *answer.values()]
-        for signer, status in ((personal.nonce(), 401), (key, 200)):
-            if status == 200:
-                client_nonce, answer = personal.challenge(http)
-                secrets += [client_nonce, *answer.values()]
-            proof = personal.proof(signer, personal.CLIENT_LABEL, client_nonce, answer["server_nonce"])
-            response = http.post("/v1/personal/session", json={
-                "client_nonce": client_nonce, "server_nonce": answer["server_nonce"], "client_proof": proof,
-            })
-            assert response.status_code == status
-            secrets.append(proof)
-    process.terminate()
-    _, log = process.communicate(timeout=PROCESS_START_TIMEOUT)
-    assert len(secrets) == 10 and not [secret for secret in secrets if secret in log]
-    assert "Traceback" not in log
+    try:
+        personal.wait_ready(data_dir, process)
+        with personal.client(data_dir) as http:
+            key = personal.key(data_dir)
+            token = personal.session(http, key).json()["access_token"]
+            assert http.get("/v1/auth/capabilities", headers=bearer(token)).status_code == 200
+            client_nonce, answer = personal.challenge(http)
+            secrets = [key, token, client_nonce, *answer.values()]
+            for signer, status in ((personal.nonce(), 401), (key, 200)):
+                if status == 200:
+                    client_nonce, answer = personal.challenge(http)
+                    secrets += [client_nonce, *answer.values()]
+                proof = personal.proof(signer, personal.CLIENT_LABEL, client_nonce, answer["server_nonce"])
+                response = http.post("/v1/personal/session", json={
+                    "client_nonce": client_nonce, "server_nonce": answer["server_nonce"], "client_proof": proof,
+                })
+                assert response.status_code == status
+                secrets.append(proof)
+        process.terminate()
+        _, log = process.communicate(timeout=PROCESS_START_TIMEOUT)
+        assert len(secrets) == 10 and not [secret for secret in secrets if secret in log]
+        assert "Traceback" not in log
+    finally:
+        personal.end(process)
 
 
 def test_a_missing_key_is_created_and_the_members_stay(data_dir):
@@ -463,11 +471,14 @@ def test_the_command_line_cannot_disable_the_local_owner(data_dir):
 def test_the_socket_path_of_another_file_survives_the_stop(data_dir):
     """A stop removes its own socket only."""
     process = personal.start(data_dir)
-    personal.wait_ready(data_dir, process)
-    (data_dir / "server.sock").unlink()
-    (data_dir / "server.sock").write_text("not yours")
-    personal.end(process)
-    assert (data_dir / "server.sock").read_text() == "not yours"
+    try:
+        personal.wait_ready(data_dir, process)
+        (data_dir / "server.sock").unlink()
+        (data_dir / "server.sock").write_text("not yours")
+        personal.end(process)
+        assert (data_dir / "server.sock").read_text() == "not yours"
+    finally:
+        personal.end(process)
 
 
 def test_the_update_runner_is_ignored(data_dir, socket_dir):
