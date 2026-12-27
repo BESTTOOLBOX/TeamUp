@@ -3450,6 +3450,9 @@ class Collaboration:
         that one the access ended here too, so what it holds now was given afterwards. The
         digest identifies the entry, never a clock or a sequence number alone
         (server-backup.md#record-access-decisions).
+
+        Of the entries that made one room private only the last is returned. It alone says who
+        was trusted in the end; an earlier one can name somebody who was removed since.
         """
         noted = {
             (row["subject_id"], row["access"], row["room_id"]): row["digest"]
@@ -3464,6 +3467,8 @@ class Collaboration:
                     held.add(subject)
                 if subject not in held:
                     undecided.add(entry.seq)
+                    if entry.kind == "room_made_private":
+                        held.add(subject)  # this one replaces those before it
         return undecided
 
     def _record_visibility_decision(
@@ -13186,6 +13191,7 @@ class Collaboration:
                 {item["room_id"] for name, item in ended_access if name == kind}
                 for kind in ("private_room", "left_room", "trust")
             )
+            trust_recorded -= set(unconfirmed_trust)  # hidden later, with other trusted accounts
             private_rooms_to_check = []
             for row in connection.execute(
                 "SELECT room_id, visible_to_enabled FROM rooms WHERE visibility = 'private' "

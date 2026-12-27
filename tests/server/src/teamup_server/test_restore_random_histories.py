@@ -203,6 +203,20 @@ WEIGHTS = {
 }
 
 
+def last_trusted(world, room):
+    """The accounts in the room's last ledger entry that says who is trusted."""
+    trusted = set()
+    for entry in world.entries():
+        payload = entry["payload"]
+        if entry["kind"] == "room_made_private" and payload["room_id"] == room:
+            trusted = set(payload["trusted"])
+        elif entry["kind"] == "visible_to_enabled":
+            for hidden in payload["rooms"]:
+                if hidden["room_id"] == room:
+                    trusted = set(hidden["trusted"])
+    return trusted
+
+
 @pytest.mark.parametrize("recording", [True, False])
 def test_no_room_is_lost_in_silence(tmp_path, monkeypatch, recording):
     # Dozens of accounts sign in; the cost of a real hash is not what is tested.
@@ -227,6 +241,10 @@ def test_no_room_is_lost_in_silence(tmp_path, monkeypatch, recording):
             existing = {room for (room,) in rows(core, "SELECT room_id FROM rooms")}
             result = core.reconcile_restored_database(ledger_path=history.world.ledger, require_ledger=True)
             named = {item["room_id"] for item in result["private_rooms_to_check"] + result["trust_to_check"]}
+            for item in result["private_rooms_to_check"]:
+                if not item["trust_from_backup"]:
+                    accounts = {history.world.owner[name] for name in item["accounts"]}
+                    assert accounts <= last_trusted(history.world, item["room_id"]), (seed, step, item)
             maintain(core)  # the first sweeps of the restored Server
             after = dict(rows(core, "SELECT room_id, visibility FROM rooms WHERE archived_at IS NULL"))
             lost = live.keys() & existing - after.keys() - named

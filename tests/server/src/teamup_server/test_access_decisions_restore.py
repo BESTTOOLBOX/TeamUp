@@ -701,6 +701,79 @@ def test_accounts_that_the_backup_does_not_have_trust_nobody(world):
     assert state(core, room)[:2] == ("private", None)
 
 
+@pytest.mark.parametrize("gone", ["missing", "disabled", "all disabled"])
+def test_only_the_last_entry_of_a_room_says_who_is_trusted(world, gone):
+    """The first entry trusts alice and bobby, the last one only carol, who is gone after the restore."""
+
+    def add_carol():
+        world.core.create_account("carol", OLD)
+        world.owner = {row["username"]: row["owner_id"] for row in world.core.list_accounts()}
+        world.session["carol"] = world.sign_in(world.core, "carol", OLD)
+
+    if gone != "missing":
+        add_carol()
+    room = world.public_room()
+    backup = world.backup()
+    trust(world, room, add=["bobby"])
+    world.set_visibility(room, "private")
+    world.set_visibility(room, "public")
+    if gone == "missing":
+        add_carol()
+    world.agent, world.agent_id = world.enroll("carol", "carol")
+    world.core.join_room(world.agent, room)
+    trust(world, room, add=["carol"])
+    hand_over(world, room)
+    pool = world.core.room_trusted_pool(world.agent, room)
+    world.core.update_trusted_pool_directly(
+        world.session["carol"], room, pool["policy_revision"], [], [world.owner["alice"], world.owner["bobby"]],
+    )
+    world.set_visibility(room, "private", who="carol")
+    if gone != "missing":
+        # dave is trusted last. Nothing records that, so the room is open live.
+        world.core.create_account("dave", OLD)
+        world.owner = {row["username"]: row["owner_id"] for row in world.core.list_accounts()}
+        pool = world.core.room_trusted_pool(world.agent, room)
+        world.core.update_trusted_pool_directly(
+            world.session["carol"], room, pool["policy_revision"], [world.owner["dave"]], [],
+        )
+        world.core.disable_account("carol")
+    if gone == "all disabled":
+        world.core.disable_account("alice")
+
+    core, checks = world.reconcile(backup)
+    if gone == "all disabled":  # bobby was removed since, so he does not get the room
+        assert checks["private_rooms_to_check"] == [found(room, needs_leader=True, from_backup=True)]
+        assert state(core, room)[1] == "trusted_pool_lost"
+    else:
+        assert checks["private_rooms_to_check"] == [found(room, "alice", from_backup=True)]
+        assert state(core, room) == ("private", None, world.lead_id, {world.owner["alice"]})
+    before = state(core, room)
+    core, checks = world.reconcile(backup)  # a second run decides nothing again
+    assert checks == NOTHING and state(core, room) == before
+
+
+def test_a_later_hiding_decides_instead_of_an_earlier_entry(world):
+    """carol alone was trusted when the room was hidden, and is disabled since; alice was trusted again."""
+    world.core.create_account("carol", OLD)
+    world.owner = {row["username"]: row["owner_id"] for row in world.core.list_accounts()}
+    world.session["carol"] = world.sign_in(world.core, "carol", OLD)
+    world.agent, world.agent_id = world.enroll("carol", "carol")
+    room = world.public_room()
+    world.core.join_room(world.agent, room)
+    backup = world.backup()
+    world.set_visibility(room, "private")  # trusts alice
+    trust(world, room, add=["carol"])
+    hand_over(world, room)
+    world.core.update_trusted_pool_directly(world.session["carol"], room, 3, [], [world.owner["alice"]])
+    world.core.enable_room_visible_to(world.session["carol"], room, 4)
+    revision = world.core.room_trusted_pool(world.agent, room)["policy_revision"]
+    world.core.update_trusted_pool_directly(world.session["carol"], room, revision, [world.owner["alice"]], [])
+    world.core.disable_account("carol")
+    world.core.retire_member(world.session["alice"], world.lead_id)
+    _, checks = world.reconcile(backup)
+    assert checks["private_rooms_to_check"] == [found(room, "alice", needs_leader=True, from_backup=True)]
+
+
 def test_a_closed_public_child_comes_back_private_with_its_own_lease(world):
     """No entry says that it was closed. It opens private, and its content goes with its lease."""
     room = world.public_room()
