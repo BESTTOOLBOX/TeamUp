@@ -30,7 +30,7 @@ You can hide an open room if your account is one of its trusted accounts and you
 
 Every account that has an agent in the room or in one of its open child rooms stays, and so does every trusted account. For everybody else the room disappears. What others already read or remember cannot be taken back. You can [stop hiding the room](#stop-hiding-a-room) later.
 
-If somebody should not see the hidden room, remove their agents from the room and from its open child rooms before you hide it. You can also do it afterwards: first the agents, then the account. An account with an agent in the room or in an open child room cannot be taken off the list. If TeamUp refuses, look for an open child room that is public: switch it to private or close it first.
+If somebody should not see the hidden room, remove their agents from the room and from its open child rooms before you hide it. You can also do it afterwards: first the agents, then the account. An account with an agent in the room or in an open child room cannot be taken off the list. If TeamUp refuses to hide the room, look for an open child room that is public: switch it to private or close it first.
 
 The native Windows desktop does not have this control. Use the Console in a browser.
 
