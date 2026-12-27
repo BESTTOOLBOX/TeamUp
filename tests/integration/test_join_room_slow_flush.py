@@ -152,9 +152,11 @@ async def run(root, port):
             waited = time.monotonic() - started
 
             # 1. the caller is told the Client did not answer, at its own limit.
+            # 14.9, not 15.0: the measured wait was 15.00 s to 15.02 s and the Windows
+            # clock of Python 3.12 steps by about 15.6 ms, so 15.0 had no margin.
             assert answer.isError, answer.content
             assert "did not answer in time" in answer.content[0].text
-            assert waited >= 15.0, f"the call ended after {waited:.2f}s, before the limit"
+            assert waited >= 14.9, f"the call ended after {waited:.2f}s, before the limit"
 
             # 2. the join still takes effect: the Client finishes the request it was
             # left with. The disk stays slow until the joiner has recorded the room,
@@ -194,29 +196,31 @@ def test_slow_write_commits_time_the_caller_out_and_the_join_still_applies_once(
 
 
 # Every way a store commits, each with a row inserted, with a statement that changes
-# no row, and with a read only. One child, which loads the shim, times each commit
-# on its own and prints the seconds as JSON under "<isolation> <way> <change>".
+# no row, and with a read only. One child, which loads the shim, commits each case in
+# a database of its own, so the database a trace line names says which case it was,
+# and prints the cases it ran as JSON.
 COMMITS = """
-import json, sqlite3, sys, time
-path, control = sys.argv[1:]
+import json, sqlite3, sys
+from pathlib import Path
+
 WAYS = (
     ("legacy", "with"), ("legacy", "notices"), ("legacy", "commit"), ("legacy", "sql"),
     ("legacy", "script"), ("none", "commit"), ("none", "sql"),
 )
 CHANGES = (
-    ("insert", "INSERT INTO t VALUES (1)", "0.3"),
-    ("nothing", "UPDATE t SET x = 2 WHERE x = -1", "1"),
-    ("read", "SELECT count(*) FROM t", "1"),
+    ("insert", "INSERT INTO t VALUES (1)"),
+    ("nothing", "UPDATE t SET x = 2 WHERE x = -1"),
+    ("read", "SELECT count(*) FROM t"),
 )
-times = {}
-for change, statement, seconds in CHANGES:
-    open(control, "w").write(seconds)
+directory = Path(sys.argv[1])
+ran = []
+for change, statement in CHANGES:
     for isolation, way in WAYS:
         if (isolation, way, change) == ("legacy", "sql", "read"):
             continue  # no transaction is open, so COMMIT would fail
-        db = sqlite3.connect(path, **({"isolation_level": None} if isolation == "none" else {}))
+        name = f"{isolation}-{way}-{change}"
+        db = sqlite3.connect(str(directory / f"{name}.db"), **({"isolation_level": None} if isolation == "none" else {}))
         db.execute("CREATE TABLE IF NOT EXISTS t (x)")
-        started = time.perf_counter()
         if way == "with":
             with db:
                 db.execute(statement).fetchall()
@@ -235,24 +239,51 @@ for change, statement, seconds in CHANGES:
                 db.execute("COMMIT")
             else:
                 db.commit()
-        times[f"{isolation} {way} {change}"] = time.perf_counter() - started
+        ran.append(name)
         db.close()
-print(json.dumps(times))
+print(json.dumps(ran))
 """
+
+# What the control file holds for the whole child: long enough to be a real sleep,
+# short enough that the twenty cases are over in about a second and a half.
+SHIM_SECONDS = 0.2
 
 
 def test_the_shim_delays_each_way_of_committing_only_when_it_wrote(tmp_path):
-    """``with db:`` and ``executescript`` commit in C: only the traced statement sees them."""
+    """The trace file decides: a line for every commit the shim delayed, none for the rest.
+
+    ``with db:`` and ``executescript`` commit in C, so nothing in the child can be
+    asked whether the shim saw them; the trace the shim writes can. No assertion
+    here looks at how long a commit took, so a pause of the runner cannot fail it.
+    """
     control = tmp_path / "control"
-    control.write_text("0", encoding="ascii")
+    control.write_text(str(SHIM_SECONDS), encoding="ascii")
+    trace = tmp_path / "trace"
     ran = subprocess.run(
-        [sys.executable, "-c", COMMITS, str(tmp_path / "t.db"), str(control)],
-        env=minimal_env({"PYTHONPATH": str(INJECT), "TEAMUP_TEST_SLOW_FLUSH_FILE": str(control)}),
+        [sys.executable, "-c", COMMITS, str(tmp_path)],
+        env=minimal_env({
+            "PYTHONPATH": str(INJECT),
+            "TEAMUP_TEST_SLOW_FLUSH_FILE": str(control),
+            "TEAMUP_TEST_SLOW_FLUSH_TRACE": str(trace),
+        }),
         capture_output=True, text=True, timeout=60, check=False,
     )
     assert ran.returncode == 0, ran.stderr
-    times = json.loads(ran.stdout)
-    assert len(times) == 20, times
-    for label, seconds in times.items():
-        wrote_a_row = label.endswith("insert")
-        assert (seconds >= (0.3 if wrote_a_row else 1)) is wrote_a_row, times
+    cases = json.loads(ran.stdout)
+    assert len(cases) == 20, cases
+
+    # One line per delayed commit, whatever process wrote it.
+    by_database = {}
+    for commit in delayed(trace):
+        by_database.setdefault(commit["db"], []).append(commit)
+    for name in cases:
+        commits = by_database.pop(f"{name}.db", [])
+        if name.endswith("insert"):
+            assert len(commits) == 1, f"{name} was delayed {len(commits)} times, not once"
+            (commit,) = commits
+            assert commit["wrote"] == ["t"], f"{name} is not the commit that wrote t: {commit}"
+            assert commit["changes"] == 1, f"{name} did not change a row: {commit}"
+            assert commit["delay"] == SHIM_SECONDS, f"{name} took another delay: {commit}"
+        else:
+            assert not commits, f"{name} changed no row and was delayed anyway: {commits}"
+    assert not by_database, f"a commit of another database was delayed: {by_database}"
