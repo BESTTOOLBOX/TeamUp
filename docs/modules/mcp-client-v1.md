@@ -38,7 +38,7 @@ For multiple Claude Code sessions, the standard setup uses one secret for the lo
 
 - Optional `zcode_state` is an absolute path to the authorized ZCode wake extension descriptor. When omitted, the Client checks `~/.zcode/teamup-wake.state.json`. An empty string disables the ZCode Driver. The extension requires ZCode session-write consent and must be running before Client driver discovery. Use `teamup-mcp --zcode` to resolve native per-call ZCode metadata; see the [ZCode integration contract](zcode-mcp.md).
 
-When the process has no home directory, as for a service account or a container without `HOME` and without a passwd entry, a default path under `~` counts as not found: the Driver of that kind is unavailable and the Client still starts. An explicit `antigravity_command`, `kimi_state`, `dsh_state` or `zcode_state`, or `DSH_HOME` for the DSH migration, still configures the Driver.
+When the process has no home directory, as for a service account or a container without `HOME` and without a passwd entry, a default path under `~` counts as not found: the Driver of that kind is unavailable unless it is found another way, and the Client still starts. An explicit `antigravity_command`, `kimi_state`, `dsh_state` or `zcode_state`, or `DSH_HOME` for the DSH migration, still configures the Driver.
 
 `teamup-mcp` reads the local socket path and access secret from `TEAMUP_SOCKET` and `TEAMUP_BINDING_KEY`. The owner can use one installation secret for all sessions under a Claude Code installation or configure a dedicated static secret for a specific session. Only the authorized local user can connect to the socket. Treat binding secrets as credentials for that user. Keep them out of repositories and team-shared configuration, including private ones.
 

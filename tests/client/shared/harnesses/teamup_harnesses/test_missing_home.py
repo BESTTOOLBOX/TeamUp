@@ -121,10 +121,12 @@ def test_client_starts_without_a_home_directory():
     listed = client_process("-c", LIST_HARNESSES, json.dumps(HOME_DEFAULTS_ONLY))
     assert listed.returncode == 0, listed.stderr
     harnesses = json.loads(listed.stdout)
-    # Not expected on a normal runner: the child has no home variable and no
-    # passwd entry. It keeps the test from claiming something it did not see.
-    if harnesses["home"]:
-        pytest.skip("The child found a home directory although it should have none")
+    # The child has no home variable and no passwd entry, so it must report
+    # none: a stand-in that stopped working fails here instead of quietly
+    # removing the coverage this test exists for.
+    assert not harnesses["home"], (
+        "The child found a home directory although it should have none"
+    )
     assert harnesses["kinds"] == ["claude-code"]
 
     started = client_process("-c", START_CLIENT, "init-binding")
