@@ -10221,6 +10221,65 @@ class Collaboration:
             (root_room_id,),
         )]
 
+    def _replay_fence(
+        self, connection: sqlite3.Connection, room_id: str, owner_id: str, fenced_at: str, now_text: str
+    ) -> int:
+        """Hold an account out of a room as its forced removal did; return the number of new fences.
+
+        A fence does not depend on the account being listed: a revoke keeps it, so it is put
+        back for an account the list no longer holds too.
+        """
+        if connection.execute(
+            """
+            SELECT 1 FROM rooms AS r JOIN accounts AS a ON a.owner_id = ?2
+            WHERE r.room_id = ?1 AND r.archived_at IS NULL
+            """,
+            (room_id, owner_id),
+        ).fetchone() is None:
+            return 0
+        if not _visible_to_enabled(connection, room_id):
+            # Open at this point: an ordinary forced removal, which a later hiding
+            # and the revival of a closed child turn into a fence.
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO room_share_owner_fences (room_id, owner_id, blocked_through)
+                VALUES (?1, ?2, COALESCE((SELECT MAX(sequence) FROM room_shares WHERE room_id = ?1), 0))
+                """,
+                (room_id, owner_id),
+            )
+            return 0
+        fenced = connection.execute(
+            """
+            INSERT OR IGNORE INTO room_visible_to_fences (room_id, owner_id, fenced_at_us)
+            VALUES (?, ?, ?)
+            """,
+            (room_id, owner_id, _utc_micros(_parse_rfc3339(fenced_at))),
+        ).rowcount
+        covered = (
+            self._visible_family(connection, room_id)
+            if _visible_root(connection, room_id) == room_id else [room_id]
+        )
+        connection.execute(
+            f"""
+            UPDATE room_invitations SET status = 'revoked', resolved_at = ?
+            WHERE status = 'pending' AND room_id IN ({",".join("?" for _ in covered)})
+                AND invitee_member_id IN (SELECT member_id FROM members WHERE owner_id = ?)
+            """,
+            (now_text, *covered, owner_id),
+        )
+        return fenced
+
+    @staticmethod
+    def _trusted_in_hidden(connection: sqlite3.Connection, room_id: str, owner_id: str) -> bool:
+        """Whether an open hidden room trusts the account, which no fence binds then."""
+        return connection.execute(
+            """
+            SELECT 1 FROM room_trusted_pool AS p JOIN rooms AS r USING (room_id)
+            WHERE p.room_id = ? AND p.owner_id = ? AND r.visible_to_enabled = 1 AND r.archived_at IS NULL
+            """,
+            (room_id, owner_id),
+        ).fetchone() is not None
+
     @staticmethod
     def _set_conversion_fences(
         connection: sqlite3.Connection, fenced: Mapping[str, list[str]], at_us: int
@@ -12642,65 +12701,6 @@ class Collaboration:
             raise CollaborationError("unavailable")
         assert result is not None
         return result
-
-    def _replay_fence(
-        self, connection: sqlite3.Connection, room_id: str, owner_id: str, fenced_at: str, now_text: str
-    ) -> int:
-        """Hold an account out of a room as its forced removal did; return the number of new fences.
-
-        A fence does not depend on the account being listed: a revoke keeps it, so it is put
-        back for an account the list no longer holds too.
-        """
-        if connection.execute(
-            """
-            SELECT 1 FROM rooms AS r JOIN accounts AS a ON a.owner_id = ?2
-            WHERE r.room_id = ?1 AND r.archived_at IS NULL
-            """,
-            (room_id, owner_id),
-        ).fetchone() is None:
-            return 0
-        if not _visible_to_enabled(connection, room_id):
-            # Open at this point: an ordinary forced removal, which a later hiding
-            # and the revival of a closed child turn into a fence.
-            connection.execute(
-                """
-                INSERT OR IGNORE INTO room_share_owner_fences (room_id, owner_id, blocked_through)
-                VALUES (?1, ?2, COALESCE((SELECT MAX(sequence) FROM room_shares WHERE room_id = ?1), 0))
-                """,
-                (room_id, owner_id),
-            )
-            return 0
-        fenced = connection.execute(
-            """
-            INSERT OR IGNORE INTO room_visible_to_fences (room_id, owner_id, fenced_at_us)
-            VALUES (?, ?, ?)
-            """,
-            (room_id, owner_id, _utc_micros(_parse_rfc3339(fenced_at))),
-        ).rowcount
-        covered = (
-            self._visible_family(connection, room_id)
-            if _visible_root(connection, room_id) == room_id else [room_id]
-        )
-        connection.execute(
-            f"""
-            UPDATE room_invitations SET status = 'revoked', resolved_at = ?
-            WHERE status = 'pending' AND room_id IN ({",".join("?" for _ in covered)})
-                AND invitee_member_id IN (SELECT member_id FROM members WHERE owner_id = ?)
-            """,
-            (now_text, *covered, owner_id),
-        )
-        return fenced
-
-    @staticmethod
-    def _trusted_in_hidden(connection: sqlite3.Connection, room_id: str, owner_id: str) -> bool:
-        """Whether an open hidden room trusts the account, which no fence binds then."""
-        return connection.execute(
-            """
-            SELECT 1 FROM room_trusted_pool AS p JOIN rooms AS r USING (room_id)
-            WHERE p.room_id = ? AND p.owner_id = ? AND r.visible_to_enabled = 1 AND r.archived_at IS NULL
-            """,
-            (room_id, owner_id),
-        ).fetchone() is not None
 
     def reconcile_restored_database(
         self,
