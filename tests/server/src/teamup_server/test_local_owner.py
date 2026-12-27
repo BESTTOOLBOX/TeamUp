@@ -93,6 +93,59 @@ def test_a_revoked_token_does_not_come_back(personal, tmp_path):
     assert code(personal.account_capabilities, token) == "unauthorized"
 
 
+@pytest.mark.parametrize("guarded, category", [
+    (False, "database_busy"), (True, "private_path_database_busy"),
+])
+def test_a_busy_database_is_not_taken_for_a_shared_one(
+    personal, tmp_path, monkeypatch, guarded, category
+):
+    personal.ensure_local_owner()
+    path = tmp_path / "team.sqlite3"
+    assert Collaboration.is_personal_database(path) is True
+    personal.close()
+    with closing(sqlite3.connect(path, isolation_level=None)) as holder:
+        holder.execute("PRAGMA locking_mode = EXCLUSIVE")
+        holder.execute("BEGIN EXCLUSIVE")
+        with monkeypatch.context() as patched:
+            connect = sqlite3.connect  # SQLite's own lock wait, cut from five seconds.
+            patched.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **{**k, "timeout": 0.05}))
+            assert code(Collaboration.is_personal_database, path, guarded=guarded) == category
+        holder.execute("ROLLBACK")
+    assert Collaboration.is_personal_database(path) is True
+
+
+def test_a_shared_server_starts_while_a_backup_reads_its_database(tmp_path):
+    path = tmp_path / "team.sqlite3"
+    with live_server(path):
+        pass
+    with closing(sqlite3.connect(path, isolation_level=None)) as backup:
+        backup.execute("BEGIN")
+        backup.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        with live_server(path) as (http, _):
+            assert http.get("/v1/version").status_code == 200
+        backup.execute("COMMIT")
+
+
+@pytest.mark.parametrize("keep_shm", [True, False])
+def test_a_shared_server_starts_again_after_a_kill(tmp_path, keep_shm):
+    path = tmp_path / "team.sqlite3"
+    wal, shm = (tmp_path / f"team.sqlite3{end}" for end in ("-wal", "-shm"))
+    with live_server(path) as (_, process):
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute("CREATE TABLE kept (x)")
+            writer.execute("INSERT INTO kept VALUES ('committed')")
+            writer.commit()
+        process.kill()
+        process.wait()
+    assert wal.stat().st_size  # What was committed is still in there.
+    if not keep_shm:
+        shm.unlink()
+    with live_server(path) as (http, _):
+        assert http.get("/v1/version").status_code == 200
+    with closing(sqlite3.connect(path)) as database:
+        assert database.execute("SELECT x FROM kept").fetchall() == [("committed",)]
+
+
 def test_a_room_alone_keeps_a_database_shared(tmp_path):
     with closing(sqlite3.connect(tmp_path / "team.sqlite3")) as database:
         database.row_factory = sqlite3.Row

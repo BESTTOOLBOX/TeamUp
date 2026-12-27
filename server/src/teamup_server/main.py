@@ -132,7 +132,8 @@ def _compose(
         archive = Path(private_archive_dir) if private_archive_dir is not None else None
         setup = _require_windows_database(Path(db_path), archive, allow_create=True)
     # Opening it would first update its schema, which an older desktop could then not open.
-    if not local_owner and Collaboration.is_personal_database(db_path):
+    guard = _storage_guard(setup)
+    if not local_owner and Collaboration.is_personal_database(db_path, guarded=guard is not None):
         raise ValueError(personal.SHARED_REFUSAL)
     collaboration = Collaboration(
         db_path,
@@ -149,7 +150,7 @@ def _compose(
         private_archive_policy_summary=private_archive_policy_summary,
         ordinary_backup_summary=ordinary_backup_summary,
         reconciliation_ledger_path=reconciliation_ledger_path,
-        storage_guard=_storage_guard(setup),
+        storage_guard=guard,
         allow_create=bool(setup.get("allow_create")),
     )
     try:
