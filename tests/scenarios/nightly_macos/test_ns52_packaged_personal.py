@@ -24,7 +24,7 @@ from tests.scenarios.nightly_macos.test_ns31_packaged_client import (
 @pytest.mark.scenario("NS-52", "The packaged macOS app starts its own Server and keeps it across an update")
 def test_the_packaged_app_runs_a_personal_server(ws, packaged_zip):  # noqa: F811
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    profile, data = home / ".config/teamup", home / ".local/share/teamup/personal"
+    profile, data = home / ".config/teamup", home / ".teamup/personal"
     for path in (profile, data):
         assert not os.path.lexists(path), "the disposable macOS account already has TeamUp data"
     app = ws.path("installed") / "TeamUp.app"

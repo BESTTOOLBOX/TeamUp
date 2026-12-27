@@ -27,7 +27,7 @@ uv run --no-sync pytest -q tests/integration/test_loop.py
 
 ```json
 {
-  "personal_server": "/Users/alex/.local/share/teamup/personal",
+  "personal_server": "/Users/alex/.teamup/personal",
   "socket_path": "/private/path/teamup.sock",
   "bindings": []
 }

@@ -19,7 +19,7 @@ const texts = {
   runtime_missing: "TeamUp could not start the local Client: its runtime is missing or cannot be run. " +
     "Install the TeamUp Client again (on Windows, inside WSL), then try again.",
   personal_server_unavailable: "TeamUp could not start its own Server on this computer. " +
-    "Choose Try again. If it keeps failing, check that the folder .local/share/teamup/personal in your home folder " +
+    "Choose Try again. If it keeps failing, check that the folder .teamup/personal in your home folder " +
     "belongs to you and that nobody else can open it.",
 };
 // Away from the page's own scripts, like a preload script.

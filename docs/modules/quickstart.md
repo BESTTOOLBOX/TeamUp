@@ -27,7 +27,7 @@ From a checkout, write a private Client configuration with a data directory in p
 
 ```json
 {
-  "personal_server": "/Users/alex/.local/share/teamup/personal",
+  "personal_server": "/Users/alex/.teamup/personal",
   "socket_path": "/private/path/teamup.sock",
   "bindings": []
 }

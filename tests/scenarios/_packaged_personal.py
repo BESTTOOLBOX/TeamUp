@@ -90,7 +90,7 @@ async def drive(ws, app, home, *, flags=(), replace=lambda: None, picture=None):
     from playwright.async_api import expect
 
     runtime = app / "Contents/Resources/runtime/bin"
-    path, data_dir = home / ".config/teamup/client.json", home / ".local/share/teamup/personal"
+    path, data_dir = home / ".config/teamup/client.json", home / ".teamup/personal"
     assert not path.exists() and not data_dir.exists()
     async with window(ws, app, home, flags) as (page, process):
         setup = page.locator("#connection-setup")

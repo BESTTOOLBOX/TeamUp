@@ -88,7 +88,7 @@ PERSONAL_FORM: dict = {
             "and other computers cannot reach it.",
     "fields": [],
 }
-PERSONAL_DIRECTORY = "~/.local/share/teamup/personal"
+PERSONAL_DIRECTORY = "~/.teamup/personal"
 
 
 def forms():

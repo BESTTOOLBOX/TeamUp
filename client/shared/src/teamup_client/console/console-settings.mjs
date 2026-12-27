@@ -24,7 +24,7 @@ const messages = {
   profile_in_use: "The profile is gone, but its TeamUp Client is still running in the background. Restart this computer, then remove the connection again.",
   update_required: "Update the TeamUp Client runtime, then try again.",
   personal_server_unavailable: "TeamUp could not start its Server on this computer. Try again. If it keeps failing, restart this computer.",
-  personal_server_refused: "TeamUp cannot use the folder where it keeps its Server on this computer. The folder .local/share/teamup/personal in your home folder must belong to you and be open to nobody else, and its path must not be too long.",
+  personal_server_refused: "TeamUp cannot use the folder where it keeps its Server on this computer. The folder .teamup/personal in your home folder must belong to you and be open to nobody else, and its path must not be too long.",
   personal_server_unproven: "Another program answered in place of TeamUp's Server on this computer, so TeamUp sent it nothing. Restart this computer, then try again.",
   switching: "TeamUp is already opening a connection.",
 };

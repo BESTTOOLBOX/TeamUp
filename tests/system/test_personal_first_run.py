@@ -29,7 +29,7 @@ class Home:
         self.path.mkdir(0o700)
         self.env = minimal_env() | {"HOME": str(self.path)}
         self.profile = self.path / ".config/teamup/client.json"
-        self.data_dir = self.path / ".local/share/teamup/personal"
+        self.data_dir = self.path / ".teamup/personal"
         self.state = self.path / "state"
 
     def helper(self, op, **request):
@@ -104,6 +104,16 @@ def test_a_refused_folder_has_its_own_status_and_code(home, desktop):
     assert launched.returncode == 84 and launched.stdout == ""
     home.data_dir.chmod(0o700)
     assert state(home.launch(desktop)) == ("ready", 200)
+
+
+def test_a_group_writable_local_directory_does_not_stop_the_first_run(home):
+    """With umask 002, which is common on Linux, the group can write to ~/.local."""
+    (home.path / ".local/share").mkdir(parents=True)
+    for directory in (".local", ".local/share"):
+        (home.path / directory).chmod(0o775)
+    assert home.personal("setup") == {"state": "ready"}
+    assert state(home.launch(MACOS)) == ("ready", 200)
+    assert home.data_dir.parent.stat().st_mode & 0o777 == 0o700
 
 
 def test_two_launchers_at_once_start_one_client_and_one_server(home):
