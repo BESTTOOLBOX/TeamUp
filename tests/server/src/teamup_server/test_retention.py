@@ -10,6 +10,7 @@ from time import monotonic
 
 import httpx
 import pytest
+from _command import run_command
 from teamup_core import collaboration as collaboration_module
 from teamup_server.collaboration import Collaboration, RetentionPass
 from test_contract import (
@@ -83,14 +84,7 @@ def next_event_line(lines, timeout=5):
 def test_cli_guards_room_retention_hours(tmp_path):
     db_path = tmp_path / "team.sqlite3"
     for invalid in ("0", "-3", "876001", "1000000000000", "abc", "2.5"):
-        result = subprocess.run(
-            [*server_command(db_path), "--room-retention-hours", invalid],
-            env=server_env(),
-            capture_output=True,
-            text=True,
-            timeout=PROCESS_START_TIMEOUT,
-            check=False,
-        )
+        result = run_command("--db", db_path, "--room-retention-hours", invalid)
         assert result.returncode != 0, invalid
         assert "--room-retention-hours" in result.stderr, invalid
     accepted = subprocess.run(
