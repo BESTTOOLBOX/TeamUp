@@ -149,7 +149,7 @@ A Client that serves a personal profile keeps its Server running:
 1. It starts the `teamup-server` command installed beside its own Python, with `--stop-with-stdin`. If the command is missing, it can still use a Server that already runs.
 2. If that process exits with status 3, another process runs the Server, and the Client uses that one.
 3. It waits for the socket, checks its owner and mode, and runs the proof. Then the transport is ready.
-4. It remembers which socket file was proven: device, inode and change time. Before each request, and again on every new connection before the first byte is written, it checks that the path still names that file and that the peer is this OS user. If the file changed or the Server went away, the transport is closed until a new proof succeeds, and the Client starts at step 1 again. The wait between attempts grows from half a second to 30 seconds.
+4. It remembers which socket file was proven: device, inode and change time. Before each request, and again on every new connection before the first byte is written, it checks that the path still names that file and that the peer is this OS user. If the file changed or the Server went away, the transport is closed until a new proof succeeds, and the Client starts at step 1 again. The wait between attempts grows from half a second to 30 seconds. It starts over only after a Server that stayed for at least five seconds.
 
 So the Client sends no account token and no member token to a listener that has not proven itself.
 
@@ -174,7 +174,7 @@ The Client opens the local session before it serves the Console or agents, and s
 
 A Server that is not there and one that fails the proof look the same to a person: the personal Server is unavailable. TeamUp keeps trying. It never falls back to a password form and never sends a secret.
 
-- With a saved token the Client starts anyway and shows the Server as unavailable until the proof succeeds.
+- With a saved token the Client waits up to 20 seconds as well, because the Server may replace that token only at this moment. Then it starts anyway and shows the Server as unavailable until the proof succeeds.
 - Without one, on the very first start, the Client waits up to 20 seconds for its Server and otherwise ends with status 84. The desktop shows a message of its own and tries again.
 
 If the Server answers a proven Client with a new token while it runs, its database was replaced. The transport stays closed until the Client restarts.

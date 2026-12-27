@@ -40,6 +40,7 @@ NO_PERSONAL_SERVER = 84
 START_SECONDS = 20
 _STOP_SECONDS = 45  # Longer than a Server's own limits for its last requests and storage.
 _PROOF_SECONDS = 10
+_STEADY_SECONDS = 5  # A Server that ends sooner after its proof counts as one that did not start.
 _RENEW_SECONDS = 3600
 _ORIGIN = "http://localhost"
 _SERVER_LABEL = b"teamup-personal-server-v1"
@@ -255,11 +256,11 @@ class PersonalServer:
     async def _supervise(self):
         delay = 0.5
         while True:
-            process = None
+            process = proven_at = None
             try:
                 process = await self._start()
                 await self._reach(process)
-                delay = 0.5
+                proven_at = time.monotonic()
                 self._settled.set()
                 await self._watch(process)
             except PersonalServerError as error:
@@ -275,6 +276,8 @@ class PersonalServer:
             if self.error == REFUSED:
                 self._settled.set()
                 return
+            if proven_at is not None and time.monotonic() - proven_at >= _STEADY_SECONDS:
+                delay = 0.5
             await asyncio.sleep(delay)
             delay = min(30, delay * 2)
 
