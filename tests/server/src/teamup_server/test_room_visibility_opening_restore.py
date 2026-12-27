@@ -8,7 +8,9 @@ R and F a revoke and a forced removal in that period, U the opening, H2 the seco
 from __future__ import annotations
 
 import json
+import tempfile
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,6 +18,7 @@ import pytest
 from teamup_server.collaboration import Collaboration
 from teamup_server.reconciliation_ledger import ReconciliationLedgerError
 
+from tests._private import private_data_dir
 from tests.fixtures.room_visibility import make_hidden_database as hidden_fixture
 from tests.server.src.teamup_server.test_room_visibility_conversion_restore import (
     Deployment,
@@ -29,8 +32,11 @@ from tests.server.src.teamup_server.test_room_visibility_conversion_restore impo
     names,
     rows,
 )
+from tests.server.src.teamup_server.visibility_world import Kept
 
 HIDDEN, OPEN = (1, "private"), (0, "private")
+
+pytestmark = pytest.mark.usefixtures("quick_password_hash")
 
 
 @pytest.fixture
@@ -57,6 +63,15 @@ class Story:
     backups: dict[str, Path] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        # Everything up to the backup "before U" is the same in each test, so it is built once.
+        assert rows(self.live.db, "SELECT member_id FROM member_bindings") == [(self.live.lead["member_id"],)]
+        assert rows(self.live.db, "SELECT 1 FROM rooms") == [], "a story begins on a new Server"
+        self.live.svc.close()
+        self.live.lead, self.people, self.room, backups = _kept_story(self.origin).put(self.live)
+        self.live.svc = self.live.serve(self.live.db)
+        self.backups = {name: self.live.root / f"{name}.db" for name in backups}
+
+    def build(self) -> None:
         live = self.live
         self.people = {
             name: live.enroll(name, name.title()) for name in ("bobby", "carol", "dave", "erin")
@@ -116,6 +131,17 @@ class Story:
 
     def members(self, *people: str) -> set[str]:
         return {self.live.lead["member_id"], *(self.people[name]["member_id"] for name in people)}
+
+
+@cache
+def _kept_story(origin: str) -> Kept:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
+        live = Deployment(private_data_dir(Path(root)))
+        story = Story.__new__(Story)
+        story.live, story.origin, story.backups = live, origin, {}
+        story.build()
+        live.svc.close()
+        return Kept.of(live, (live.lead, story.people, story.room, list(story.backups)))
 
 
 both_origins = pytest.mark.parametrize("origin", ["converted", "created"])

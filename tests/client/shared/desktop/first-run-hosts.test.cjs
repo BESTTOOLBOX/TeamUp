@@ -5,7 +5,7 @@
 // the settings helper process are replaced.
 const assert = require("node:assert/strict");
 const {EventEmitter} = require("node:events");
-const {mkdtemp, readFile, readdir, rm} = require("node:fs/promises");
+const {mkdtemp, readFile, readdir, rm, writeFile} = require("node:fs/promises");
 const {createRequire} = require("node:module");
 const {tmpdir} = require("node:os");
 const {dirname, join, resolve} = require("node:path");
@@ -31,7 +31,7 @@ function execFileStub(run) {
   return execFile;
 }
 
-async function start(t, name, platform, replacements, hold = null, earlier = undefined) {
+async function start(t, name, platform, replacements, hold = null, earlier = undefined, resumed = undefined) {
   const main = resolve(__dirname, "../../../../client", name, "desktop/main.cjs");
   const directory = earlier ?? await mkdtemp(join(tmpdir(), "teamup-first-run-host-"));
   t.after(() => rm(directory, {recursive: true, force: true}));
@@ -40,6 +40,7 @@ async function start(t, name, platform, replacements, hold = null, earlier = und
   const helper = async input => {
     run.helper.push(input.op);
     if (input.op === "describe") return {providers};
+    if (input.op === "resume") return resumed;
     if (input.op === "missing") {
       run.asked = input;
       return {state: "undecided"};
@@ -376,6 +377,30 @@ async function removesAMissingConnection(t, name, platform, replacements) {
 for (const [label, ...host] of [["WSL", "windows-wsl", "win32", wsl], ["macOS", "macos", "darwin", macos]]) {
   test(`the ${label} host removes the selected connection whose profile is gone and shows the original one`,
     t => removesAMissingConnection(t, ...host));
+}
+
+// A change of connection was open when the app ended (#577).
+async function waitsForAnOpenChange(t, name, platform, replacements) {
+  const first = await start(t, name, platform, replacements);
+  await first.send("/api/settings", {op: "list"});
+  first.published = true;
+  await first.send("/api/settings", {op: "save", name: "Work", provider: "http", fields: draft.fields});
+  const [file] = (await readdir(first.directory)).filter(entry => /^connections-.*\.json$/.test(entry));
+  const path = join(first.directory, file), catalog = JSON.parse(await readFile(path, "utf8"));
+  await writeFile(path, JSON.stringify({...catalog, changing: [catalog.profiles[0].config]}));
+  let settle;
+  const resumed = new Promise(done => { settle = done; });
+  const run = await start(t, name, platform, replacements, null, first.directory, resumed);
+  const answer = run.send("/api/connection");
+  await new Promise(done => setTimeout(done, 50));
+  assert.deepEqual([run.helper, run.launches], [["resume"], 0]);
+  settle({state: "unchanged", provider: "http", fields: draft.fields});
+  await (await answer).json();
+  assert.equal(run.launches, 1);
+}
+
+for (const [label, ...host] of [["WSL", "windows-wsl", "win32", wsl], ["macOS", "macos", "darwin", macos]]) {
+  test(`the ${label} host starts no Client before an open change is settled`, t => waitsForAnOpenChange(t, ...host));
 }
 
 test("the WSL host reads the launcher's setup answer and asks the launcher again after the first-run save", async t => {
