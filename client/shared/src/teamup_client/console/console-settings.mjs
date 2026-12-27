@@ -371,7 +371,7 @@ export function startSettings() {
     panel.setAttribute("aria-busy", "true");
     showStatus(working);
     try { await operation(); }
-    catch (error) { showStatus(report(error, changing ? "https" : form.elements?.namedItem?.("provider")?.value), true); }
+    catch (error) { showStatus(report(error, error.provider ?? (changing ? "https" : form.elements?.namedItem?.("provider")?.value)), true); }
     finally {
       busy = false;
       get("profile-fields").disabled = false;
@@ -449,7 +449,8 @@ export function startSettings() {
     return [button(label, () => {
       if (!window.confirm(label + "? TeamUp restarts its Client. Agents and rooms stay as they are, and you enter your password once.")) return;
       void run(async () => {
-        await request("return");
+        // What fails is the earlier connection, not the one that the form shows.
+        await request("return").catch(error => { throw Object.assign(error, {provider: previous?.transport}); });
         showStatus("Opening the earlier connection…");
       }, "Checking the earlier connection…");
     })];
