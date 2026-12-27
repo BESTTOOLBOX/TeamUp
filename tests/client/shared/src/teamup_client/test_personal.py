@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import socket
 import sys
 import time
 
@@ -340,6 +341,48 @@ def test_a_refused_start_is_not_repeated(socket_dir, data_dir, monkeypatch):
             assert (socket_dir / "starts").read_text() == "x"
 
     asyncio.run(scenario())
+
+
+def test_a_refusal_counts_although_a_stranger_failed_the_proof_first(socket_dir, data_dir, monkeypatch):
+    write_key(data_dir)
+    starts = socket_dir / "starts"
+    program = fake_server(socket_dir, f"import time; open({str(starts)!r}, 'a').write('x'); time.sleep(1); sys.exit(2)")
+    monkeypatch.setattr(_personal, "server_command", lambda: program)
+
+    async def scenario():
+        async with PersonalServer(data_dir, None, adopt=True) as personal:
+            await personal.signed_in(10)
+            assert personal.error == "personal_server_refused"
+            await asyncio.sleep(1.2)
+            assert starts.read_text() == "x"
+
+    with server.recording_listener(data_dir / "server.sock", lambda body: {"server_nonce": "wrong"}):
+        asyncio.run(scenario())
+
+
+def test_a_busy_listener_does_not_stop_the_client(socket_dir, data_dir, monkeypatch):
+    """The probe of a shared Server returns at once, also while its queue is full."""
+    personal = PersonalServer(data_dir, None)
+    longest = []
+
+    class Busy(socket.socket):
+        def connect(self, path):
+            if self.gettimeout() != 0:
+                time.sleep(self.gettimeout())
+                raise TimeoutError
+            longest.append(path)
+            raise BlockingIOError
+
+    monkeypatch.setattr(_personal.socket, "socket", Busy)
+    monkeypatch.setattr(personal, "available", lambda: not longest)
+
+    async def scenario():
+        with pytest.raises(PersonalServerError) as ended:
+            await asyncio.wait_for(personal._watch(None), 5)
+        assert ended.value.code == "personal_server_unavailable"
+
+    asyncio.run(scenario())
+    assert longest == [str(data_dir / "server.sock")]
 
 
 def test_the_server_gets_no_enrollment_keys_and_no_update_runner(socket_dir, data_dir, monkeypatch):

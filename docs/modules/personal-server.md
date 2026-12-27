@@ -38,13 +38,13 @@ With `--stop-with-stdin` the Server stops in the ordinary way when its standard 
 
 The Server starts in this order. The first step that fails ends the start.
 
-1. Refuse native Windows, a set enrollment key, and a path that is not absolute.
+1. Refuse native Windows and every system other than macOS and Linux, a set enrollment key, and a path that is not absolute.
 2. Create the data directory, and every missing directory above it, with mode `0700`. Resolve the path. Refuse it unless it is a directory of this OS user that gives no access to the group or others, and unless every directory above it belongs to this user or root and cannot be written by the group or others (a sticky directory such as `/tmp` is accepted). The refusal names the directory above and the command that closes it. Refuse a path whose socket would be too long for the system.
 3. Look at `teamup.db` without writing. If it is a shared Server's database, refuse it before a lock or key file is created beside it.
 4. Take the lock. If another process holds it, exit with status 3 and change nothing. So two starts at once give one Server.
 5. Read the key, or create it. See [The key](#the-key).
 6. Look at the database again, now under the lock, then open it and make sure that it is a personal one. See [Local owner](#local-owner).
-7. Remove a socket that an ended Server left, bind a new one with mode `0600`, and serve.
+7. Remove a socket that an ended Server left, bind a new one with mode `0600`, and serve. Refuse if the system does not allow it.
 
 | Exit status | Meaning |
 | --- | --- |
@@ -155,14 +155,14 @@ So the Client sends no account token and no member token to a listener that has 
 
 | What happens | What the Client does | Code |
 | --- | --- | --- |
-| The Server exits with status 2 | Stops trying until the Client restarts. The Server's log holds the reason | `personal_server_refused` |
+| The Server exits with status 2, also when another listener failed the proof meanwhile | Stops trying until the Client restarts. The Server's log holds the reason | `personal_server_refused` |
 | It exits with status 3 | Uses the running Server, with the same proof | none |
 | It exits with another status, or its command is missing and no Server runs | Tries again | `personal_server_unavailable` |
-| No socket within 20 seconds, or one that is not owner-only | Stops the Server it started and tries again | `personal_server_unavailable` |
+| No socket within 20 seconds, one that is not owner-only, or a listener that does not answer within 10 seconds. A Server that is only slow looks the same | Stops the Server it started and tries again | `personal_server_unavailable` |
 | `owner.key` is missing or not private, or the challenge or its answer is wrong in any way | Sends nothing more and tries again | `personal_server_unproven` |
 | The session request answers anything but 200 with a valid token | Tries again | `personal_server_unproven` |
 
-The code goes to the local log and to the **Test connection** result. It carries no path, key or token. The Server's own output goes to `personal-server.log` beside the Client's socket, mode `0600`, and starts anew at each start.
+The code goes to the local log and to the **Test connection** result. It carries no path, key or token. The Server's own output goes to a file beside the Client's socket, named like the socket with `.personal-server.log` added, mode `0600`. Each Client has its own. The file starts anew at each start.
 
 When the Client stops, it closes the pipe and waits for its Server to end. The Client keeps running after the desktop window closes, and so does the Server. If two Clients use one data directory and the one that started the Server stops, the other starts it again.
 

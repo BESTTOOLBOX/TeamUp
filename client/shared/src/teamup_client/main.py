@@ -327,7 +327,7 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                 if config.personal_server is not None:
                     personal = await runtime.enter_async_context(PersonalServer(
                         config.personal_server, config.account_token, adopt=True,
-                        log=config.socket_path.with_name("personal-server.log"),
+                        log=config.socket_path.with_name(config.socket_path.name + ".personal-server.log"),
                     ))
                     config = await _personal_session(path, config, personal)
                     transport_ready = personal.available

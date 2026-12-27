@@ -285,6 +285,8 @@ class PersonalServer:
                 self._proven = None
                 if process is not None:
                     await self._stop(process)
+            if process is not None and process.returncode == 2:
+                self.error = REFUSED  # Also when another listener failed the proof first.
             if self.error == REFUSED:
                 self._settled.set()
                 return
@@ -344,10 +346,10 @@ class PersonalServer:
                 checked = time.monotonic()
                 # A killed Server leaves its socket file, but nobody accepts there.
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-                    probe.settimeout(0.5)
+                    probe.setblocking(False)  # The event loop serves the agents meanwhile.
                     try:
                         probe.connect(str(self._socket))
-                    except TimeoutError:
+                    except BlockingIOError:
                         pass  # Busy, but there.
                     except OSError:
                         break

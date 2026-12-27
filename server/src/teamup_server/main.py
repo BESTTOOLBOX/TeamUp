@@ -381,7 +381,10 @@ def _serve_personal(argv: list[str]) -> None:
         server = _Server(
             config, gateway, storage_close=storage_close, stopped=data.remove_socket
         )
-        listener = data.listen()
+        try:
+            listener = data.listen()
+        except OSError as exc:
+            personal.refuse(f"server.sock cannot be created ({exc.strerror}).")
         if options.stop_with_stdin:
             personal.stop_with_stdin(server)
         _run(server, sockets=[listener])
