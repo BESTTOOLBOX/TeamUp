@@ -4,6 +4,7 @@ import os
 import sqlite3
 import sys
 from contextlib import closing
+from time import monotonic, sleep
 
 import pytest
 from teamup_core import collaboration as core
@@ -126,6 +127,23 @@ def test_a_shared_server_starts_while_a_backup_reads_its_database(tmp_path):
         backup.execute("COMMIT")
 
 
+def released(path, aside):
+    """Move ``path`` away as soon as the killed Server no longer uses it.
+
+    On Windows the killed process is Python's launcher. The Server behind it ends a
+    moment later, and until then the system refuses to move a file that it has open.
+    """
+    deadline = monotonic() + 10
+    while True:
+        try:
+            path.rename(aside)
+            return
+        except PermissionError:
+            if monotonic() >= deadline:
+                raise
+            sleep(0.05)
+
+
 @pytest.mark.parametrize("keep_shm", [True, False])
 def test_a_shared_server_starts_again_after_a_kill(tmp_path, keep_shm):
     path = tmp_path / "team.sqlite3"
@@ -138,8 +156,10 @@ def test_a_shared_server_starts_again_after_a_kill(tmp_path, keep_shm):
         process.kill()
         process.wait()
     assert wal.stat().st_size  # What was committed is still in there.
-    if not keep_shm:
-        shm.unlink()
+    aside = shm.with_name("aside")
+    released(shm, aside)
+    if keep_shm:
+        aside.rename(shm)
     with live_server(path) as (http, _):
         assert http.get("/v1/version").status_code == 200
     with closing(sqlite3.connect(path)) as database:
