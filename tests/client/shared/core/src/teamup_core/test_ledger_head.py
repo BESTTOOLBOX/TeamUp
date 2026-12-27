@@ -1,0 +1,122 @@
+"""The recorded head of a ledger and its witness file (#816)."""
+
+import hashlib
+import json
+import os
+
+import pytest
+from teamup_core._ledger_head import (
+    EMPTY_HEAD,
+    HeadCheck,
+    LedgerHead,
+    WitnessError,
+    read_witness,
+    witness_path,
+    write_witness,
+)
+from teamup_core.reconciliation_ledger import VALID_DECISION_KINDS, ReconciliationLedger
+
+LINES = [b'{"seq":1}\n', b'{"seq":2}\n', b'{"seq":3}\n']
+
+
+def head_of(lines):
+    return LedgerHead(len(lines), hashlib.sha256(b"".join(lines)).hexdigest())
+
+
+def missing(lines, *recorded):
+    check = HeadCheck(recorded)
+    for line in lines:
+        check.add(line)
+    assert check.head == head_of(lines)
+    return check.missing
+
+
+@pytest.mark.parametrize("held", range(4))
+def test_a_ledger_that_is_whole_or_ahead_holds_the_recorded_head(held):
+    assert missing(LINES, head_of(LINES[:held])) == []
+
+
+@pytest.mark.parametrize("lines", [
+    [], LINES[:1], LINES[:2], LINES[1:], [*LINES[:2], b'{"seq":4}\n'],
+    [LINES[0], LINES[2], LINES[1]], [LINES[0], b'{"seq":2} \n', LINES[2]],
+], ids=["emptied", "cut", "cut by one", "first gone", "replaced", "reordered", "one byte more"])
+def test_any_other_ledger_lacks_it(lines):
+    assert missing(lines, head_of(LINES)) == [head_of(LINES)]
+
+
+def test_each_recorded_head_is_judged_by_itself():
+    assert missing(LINES[:2], EMPTY_HEAD, head_of(LINES[:1]), head_of(LINES)) == [head_of(LINES)]
+    other = LedgerHead(2, "0" * 64)  # two histories of the same length
+    assert missing(LINES, head_of(LINES[:2]), other) == [other]
+
+
+def test_the_head_covers_the_bytes_that_the_ledger_writes(tmp_path):
+    path = tmp_path / "ledger"
+    ledger = ReconciliationLedger(path, "pilot")
+    for kind in sorted(VALID_DECISION_KINDS):
+        ledger.append(kind, {"before": [], "later": {"field": 1}}, "2026-12-27T00:00:00Z")
+    lines = path.read_bytes().splitlines(keepends=True)
+    assert len(lines) == len(VALID_DECISION_KINDS)
+    assert missing(lines, head_of(lines)) == []
+    # A field that this release ignores is protected too.
+    changed = json.dumps({**json.loads(lines[0]), "replaces": 1}).encode() + b"\n"
+    assert missing([changed, *lines[1:]], head_of(lines)) == [head_of(lines)]
+
+
+def test_the_witness_keeps_every_head_and_no_file_is_no_head(tmp_path):
+    ledger = tmp_path / "ledger"
+    assert read_witness(ledger, "pilot") == []
+    write_witness(ledger, "pilot", [head_of(LINES[:1])])
+    write_witness(ledger, "pilot", [head_of(LINES), head_of(LINES[:2]), head_of(LINES)])
+    assert read_witness(ledger, "pilot") == [head_of(LINES), head_of(LINES[:2])]
+    assert not ledger.exists()
+    assert [path.name for path in tmp_path.iterdir()] == ["ledger.head"]
+
+
+def test_a_link_and_its_target_have_one_witness(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "ledger").touch()
+    try:
+        (tmp_path / "link").symlink_to(real / "ledger")
+    except OSError:
+        pytest.skip("this account may not create links")
+    write_witness(tmp_path / "link", "pilot", [head_of(LINES)])
+    assert read_witness(real / "ledger", "pilot") == [head_of(LINES)]
+
+
+def test_a_witness_that_proves_nothing_is_named(tmp_path):
+    ledger = tmp_path / "ledger"
+    write_witness(ledger, "pilot", [head_of(LINES)])
+    path = witness_path(ledger)
+    whole = path.read_bytes()
+    with pytest.raises(WitnessError, match="another deployment"):
+        read_witness(ledger, "other")
+    changed = whole.replace(b"[[3,", b"[[4,")
+    assert changed != whole
+    for data in (b"", b"\xff", b"[]", b"{}", b"null", whole[:-5], changed):
+        path.write_bytes(data)
+        with pytest.raises(WitnessError, match="damaged"):
+            read_witness(ledger, "pilot")
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(WitnessError, match="could not be read"):
+        read_witness(ledger, "pilot")
+
+
+@pytest.mark.parametrize("step", ["open", "fsync", "replace"])
+def test_a_failed_write_keeps_the_witness_before_it(tmp_path, monkeypatch, step):
+    ledger = tmp_path / "ledger"
+    write_witness(ledger, "pilot", [head_of(LINES[:1])])
+
+    def fail(*_args, **_options):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, step, fail)
+        with pytest.raises(OSError, match="No space"):
+            write_witness(ledger, "pilot", [head_of(LINES)])
+    assert read_witness(ledger, "pilot") == [head_of(LINES[:1])]
+    assert [path.name for path in tmp_path.iterdir()] == ["ledger.head"]
+    write_witness(ledger, "pilot", [head_of(LINES)])
+    assert read_witness(ledger, "pilot") == [head_of(LINES)]
