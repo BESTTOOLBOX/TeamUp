@@ -30,6 +30,7 @@ VALID_DECISION_KINDS = frozenset(
         "invitation_finalized",
         "visible_to_revoked",
         "visible_to_fenced",
+        "visible_to_enabled",
         "visible_to_trusted",
     }
 )
