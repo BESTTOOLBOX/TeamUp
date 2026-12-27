@@ -111,6 +111,46 @@ def refused(data_dir, *extra, **options):
     return done.returncode, done.stderr
 
 
+_REFUSALS = """
+import json, os, signal, sys
+from teamup_server import main
+cases, seconds = json.loads(sys.argv[1]), int(sys.argv[2])
+started = []
+for output, directory, options, variables in cases:
+    pid = os.fork()
+    if pid == 0:
+        signal.alarm(seconds)  # Ends a case that is served instead of refused.
+        os.dup2(os.open(output, os.O_CREAT | os.O_WRONLY, 0o600), 2)
+        os.environ.update(variables)
+        sys.argv = ["teamup-server", "personal", "--data-dir", directory, *options]
+        main.main()
+        sys.exit(0)
+    started.append(pid)
+print(json.dumps([os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) for pid in started]))
+"""
+
+
+def refusals(folder, cases):
+    """``refused`` for several starts, each in its own process. Python is loaded only once.
+
+    A case is a directory, or a directory with its options and environment variables.
+    """
+    outputs = [folder / f"refusal-{number}" for number in range(len(cases))]
+    cases = [case if isinstance(case, tuple) else (case, [], {}) for case in cases]
+    done = subprocess.run(
+        [sys.executable, "-c", _REFUSALS, json.dumps([
+            (str(output), str(directory), options, variables)
+            for output, (directory, options, variables) in zip(outputs, cases, strict=True)
+        ]), str(int(PROCESS_START_TIMEOUT))],
+        check=True, env=minimal_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+        cwd=folder, timeout=2 * PROCESS_START_TIMEOUT,
+    )
+    return [
+        (status, output.read_text())
+        for status, output in zip(json.loads(done.stdout), outputs, strict=True)
+    ]
+
+
 def challenge(http, client_nonce=None):
     client_nonce = client_nonce or nonce()
     response = http.post("/v1/personal/challenge", json={"client_nonce": client_nonce})

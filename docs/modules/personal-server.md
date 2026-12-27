@@ -136,7 +136,7 @@ A web page cannot open a Unix socket. As a second line, the personal Server answ
 }
 ```
 
-`personal_server` is the absolute path of a data directory, and it is what makes a profile personal. It excludes `server_url`, `server_socket`, `managed_ssh`, `ca_file`, `enrollment_key` and the three fields of a [connection change](client-console.md#changing-a-workspaces-connection-577), which a personal profile never offers; a profile with both is refused. `account_token` holds the current session as for other profiles. A Client that predates the field refuses the profile.
+`personal_server` is the absolute path of a data directory, and it is what makes a profile personal. It excludes `server_url`, `server_socket`, `managed_ssh`, `ca_file`, `enrollment_key` and the three fields of a [connection change](client-console.md#changing-a-workspaces-connection-577), which a personal profile never offers; a profile with both is refused. So is one whose `socket_path` is the Server's own `server.sock`. `account_token` holds the current session as for other profiles. A Client that predates the field refuses the profile.
 
 **Address.** The address of a personal profile, which [keys the saved credentials of agents](mcp-client-v1.md), is `personal` with the resolved data directory. Two directories are two Servers, so no member token of one reaches the other. For HTTP the origin is always `http://localhost`, on the socket. It is no address and is never dialled over TCP. The profile has no `remember_scope`: **Remember me** and offline reading stay off, because the Server is on the same computer.
 
@@ -186,7 +186,7 @@ The desktop opens the [Admin Console](admin-console.md) in its own window, which
 
 ### Switching to a shared Server
 
-Switching selects another profile, as in [Settings](client-console.md#settings-and-connection-profiles-359). The shared profile has its own socket, bindings and sign-in form. Nothing is copied from the personal one, and `owner.key` is not opened. A profile that somebody edits by hand from personal to shared keeps its `account_token`, and one-shot commands then send it to the shared address. The token is of no use there, because it opens only a personal Server behind its owner-only socket. Remove the field when you edit a profile by hand.
+Switching selects another profile, as in [Settings](client-console.md#settings-and-connection-profiles-359). The shared profile has its own socket, bindings and sign-in form. Nothing is copied from the personal one, and `owner.key` is not opened. If both profiles use one `socket_path`, the member credentials of each stay withheld from the other, and [`server-moved`](mcp-client-v1.md#owner-commands) refuses to move them. It still accepts another personal directory, for a data directory that was moved. A profile that somebody edits by hand from personal to shared keeps its `account_token`, and one-shot commands then send it to the shared address. The token is of no use there, because it opens only a personal Server behind its owner-only socket. Remove the field when you edit a profile by hand.
 
 ## Desktop
 

@@ -76,8 +76,12 @@ def desk(ws):
     desk = Desk(ws)
     yield desk
     for pidfile in desk.home.glob("state*/*/client.pid"):
-        with suppress(ProcessLookupError):
-            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+        pid = pidfile.read_text().strip()
+        # A Client that ended leaves its file, and its number may be another program's by now.
+        shown = subprocess.run(["ps", "-ww", "-o", "command=", "-p", pid], check=False, capture_output=True, text=True)
+        if str(desk.profile) in shown.stdout:
+            with suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
 
 
 def launch(desk, launcher, client):

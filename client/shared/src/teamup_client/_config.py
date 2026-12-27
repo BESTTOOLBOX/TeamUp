@@ -397,6 +397,10 @@ def _parse(path, data, *, load_trust=True):
     # The Host of a personal Server's requests. They only ever go to its socket.
     server_url = "http://localhost" if personal_server else server_origin(data["server_url"])
     server_socket = personal_server / "server.sock" if personal_server else None
+    if personal_server and socket_path.name == "server.sock" and (
+        _personal_server(str(socket_path.parent)) == personal_server
+    ):
+        raise ConfigError("socket_path is the socket of the personal Server. Use another name")
     if "server_socket" in data:
         server_socket = _socket_path(data["server_socket"], "server_socket")
         if not server_url.startswith("http://") or server_socket == socket_path:

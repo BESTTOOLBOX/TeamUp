@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import shutil
 import signal
 import socket
 import sqlite3
@@ -17,7 +18,7 @@ from time import monotonic, sleep
 import pytest
 
 from tests import _personal as personal
-from tests._env import PROCESS_START_TIMEOUT, minimal_env
+from tests._env import PROCESS_START_TIMEOUT, minimal_env, short_socket_dir
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Native Windows is refused")
 
@@ -51,10 +52,32 @@ def data_dir(socket_dir):
     return socket_dir / "personal"
 
 
+@pytest.fixture(scope="module")
+def first_start(tmp_path_factory):
+    """What a Server leaves after its first start and its end. To copy from."""
+    kept = tmp_path_factory.mktemp("first-start") / "personal"
+    with short_socket_dir() as directory:
+        with personal.personal_server(directory / "personal"):
+            pass
+        shutil.copytree(directory / "personal", kept)
+    return kept
+
+
 @pytest.fixture
-def served(data_dir):
-    with personal.personal_server(data_dir) as process, personal.client(data_dir) as http:
-        yield data_dir, http, process
+def used_dir(first_start, data_dir):
+    """The directory of a personal Server that ran before."""
+    shutil.copytree(first_start, data_dir)
+    assert mode(data_dir) == 0o700 and mode(data_dir / "owner.key") == 0o600
+    return data_dir
+
+
+@pytest.fixture(scope="module")
+def served():
+    """One Server for the tests that only ask it something."""
+    with short_socket_dir() as directory:
+        data_dir = directory / "personal"
+        with personal.personal_server(data_dir) as process, personal.client(data_dir) as http:
+            yield data_dir, http, process
 
 
 def enroll(http, token, name):
@@ -399,14 +422,12 @@ def _linked_key(data_dir):
 
 
 @pytest.mark.parametrize("damage", [_open_key, _short_key, _linked_key])
-def test_a_key_file_that_is_not_private_is_refused_and_kept(data_dir, damage):
-    with personal.personal_server(data_dir):
-        pass
-    damage(data_dir)
-    before = identity(data_dir / "owner.key"), personal.key(data_dir)
-    status, message = personal.refused(data_dir)
+def test_a_key_file_that_is_not_private_is_refused_and_kept(used_dir, damage):
+    damage(used_dir)
+    before = identity(used_dir / "owner.key"), personal.key(used_dir)
+    status, message = personal.refused(used_dir)
     assert status == 2 and "owner.key" in message and before[1] not in message
-    assert (identity(data_dir / "owner.key"), personal.key(data_dir)) == before
+    assert (identity(used_dir / "owner.key"), personal.key(used_dir)) == before
 
 
 def test_a_directory_that_others_can_use_is_refused(socket_dir):
@@ -427,12 +448,13 @@ def test_a_directory_that_others_can_use_is_refused(socket_dir):
 
 def test_bad_options_are_refused(socket_dir):
     data_dir = socket_dir / "personal"
-    assert personal.refused("relative", cwd=socket_dir)[0] == 2
-    assert personal.refused(socket_dir / ("x" * 120))[0] == 2
-    for option in (["--host", "127.0.0.1"], ["--port", "0"], ["--db", str(socket_dir / "x.db")]):
-        assert personal.refused(data_dir, *option)[0] == 2
-    keys = minimal_env({"TEAMUP_ENROLLMENT_KEYS": json.dumps({"alice": personal.nonce()})})
-    assert personal.refused(data_dir, env=keys)[0] == 2
+    answers = personal.refusals(socket_dir, [
+        "relative", socket_dir / ("x" * 120),
+        (data_dir, ["--host", "127.0.0.1"], {}), (data_dir, ["--port", "0"], {}),
+        (data_dir, ["--db", str(socket_dir / "x.db")], {}),
+        (data_dir, [], {"TEAMUP_ENROLLMENT_KEYS": json.dumps({"alice": personal.nonce()})}),
+    ])
+    assert [status for status, _ in answers] == [2] * 6, answers
     assert not data_dir.exists()
 
 
@@ -451,14 +473,12 @@ def older(database):
     return database.read_bytes()
 
 
-def test_a_shared_server_refuses_a_personal_database_and_leaves_it_unchanged(data_dir):
-    with personal.personal_server(data_dir):
-        pass
-    before = older(data_dir / "teamup.db")
-    done = run_server("--db", data_dir / "teamup.db", "--port", 0)
+def test_a_shared_server_refuses_a_personal_database_and_leaves_it_unchanged(used_dir):
+    before = older(used_dir / "teamup.db")
+    done = run_server("--db", used_dir / "teamup.db", "--port", 0)
     assert done.returncode == 2 and "personal" in done.stderr
-    assert (data_dir / "teamup.db").read_bytes() == before
-    with personal.personal_server(data_dir):  # The refusal left it usable.
+    assert (used_dir / "teamup.db").read_bytes() == before
+    with personal.personal_server(used_dir):  # The refusal left it usable.
         pass
 
 
@@ -476,50 +496,49 @@ def test_the_personal_mode_refuses_a_shared_database(data_dir):
     assert not {"owner.key", "server.lock", "server.sock"} & {path.name for path in data_dir.iterdir()}
 
 
-@pytest.mark.parametrize("statements", [
-    ["CREATE TABLE notes (text)", "INSERT INTO notes VALUES ('mine')", "PRAGMA user_version = 3"],
-    ["CREATE TABLE members (id)", "CREATE TABLE rooms (id)", "CREATE TABLE accounts (id)"],
-    ["PRAGMA journal_mode = WAL", "CREATE TABLE notes (text)"],
-    ["PRAGMA user_version = 99"],
-    ["CREATE TABLE notes (text)", "DROP TABLE notes"],
-], ids=["rows", "names like ours", "WAL", "a mark only", "a dropped table"])
-def test_the_personal_mode_leaves_the_file_of_another_program_unchanged(data_dir, statements):
-    data_dir.mkdir(0o700)
-    database = data_dir / "teamup.db"
-    with closing(sqlite3.connect(database)) as other:
-        for statement in statements:
-            other.execute(statement)
-        other.commit()
-    database.chmod(0o600)
-    before = database.read_bytes()
-    assert before
-    status, message = personal.refused(data_dir)
-    assert status == 2 and "another program" in message and "Traceback" not in message
-    assert database.read_bytes() == before
-    assert not {"owner.key", "server.lock", "server.sock"} & {path.name for path in data_dir.iterdir()}
+def test_the_personal_mode_leaves_the_file_of_another_program_unchanged(socket_dir):
+    before = {}
+    for name, statements in {
+        "rows": ["CREATE TABLE notes (text)", "INSERT INTO notes VALUES ('mine')", "PRAGMA user_version = 3"],
+        "names like ours": ["CREATE TABLE members (id)", "CREATE TABLE rooms (id)", "CREATE TABLE accounts (id)"],
+        "WAL": ["PRAGMA journal_mode = WAL", "CREATE TABLE notes (text)"],
+        "a mark only": ["PRAGMA user_version = 99"],
+        "a dropped table": ["CREATE TABLE notes (text)", "DROP TABLE notes"],
+    }.items():
+        database = socket_dir / name / "teamup.db"
+        database.parent.mkdir(0o700)
+        with closing(sqlite3.connect(database)) as other:
+            for statement in statements:
+                other.execute(statement)
+            other.commit()
+        database.chmod(0o600)
+        before[database] = database.read_bytes()
+        assert before[database]
+    answers = personal.refusals(socket_dir, [database.parent for database in before])
+    for (database, content), (status, message) in zip(before.items(), answers, strict=True):
+        name = database.parent.name
+        assert status == 2 and "another program" in message and "Traceback" not in message, (name, message)
+        assert database.read_bytes() == content, name
+        assert not {"owner.key", "server.lock", "server.sock"} & {path.name for path in database.parent.iterdir()}, name
 
 
-def test_a_database_without_its_owner_is_refused_unchanged(data_dir):
-    with personal.personal_server(data_dir):
-        pass
-    database = data_dir / "teamup.db"
+def test_a_database_without_its_owner_is_refused_unchanged(used_dir):
+    database = used_dir / "teamup.db"
     with closing(sqlite3.connect(database)) as damage:
         damage.execute("DELETE FROM accounts")
         damage.execute("DELETE FROM local_owner")
         damage.commit()
     before = older(database)
-    status, message = personal.refused(data_dir)
+    status, message = personal.refused(used_dir)
     assert status == 2 and "Traceback" not in message
     assert database.read_bytes() == before
 
 
-def test_the_command_line_cannot_disable_the_local_owner(data_dir):
-    with personal.personal_server(data_dir):
-        pass
-    done = run_server("accounts", "--db", data_dir / "teamup.db", "disable", "owner")
+def test_the_command_line_cannot_disable_the_local_owner(used_dir):
+    done = run_server("accounts", "--db", used_dir / "teamup.db", "disable", "owner")
     assert done.returncode == 2 and "local owner" in done.stderr
-    with personal.personal_server(data_dir), personal.client(data_dir) as http:
-        assert personal.session(http, personal.key(data_dir)).status_code == 200
+    with personal.personal_server(used_dir), personal.client(used_dir) as http:
+        assert personal.session(http, personal.key(used_dir)).status_code == 200
 
 
 def test_the_socket_path_of_another_file_survives_the_stop(data_dir):
@@ -571,9 +590,7 @@ def _missing_table(database):
 
 
 @pytest.mark.parametrize("damage", [_garbage, _directory, _truncated, _missing_table])
-def test_a_damaged_database_is_refused_in_plain_words(data_dir, damage):
-    with personal.personal_server(data_dir):
-        pass
-    damage(data_dir / "teamup.db")
-    status, message = personal.refused(data_dir)
+def test_a_damaged_database_is_refused_in_plain_words(used_dir, damage):
+    damage(used_dir / "teamup.db")
+    status, message = personal.refused(used_dir)
     assert status == 2 and "teamup.db cannot be" in message and "Traceback" not in message
