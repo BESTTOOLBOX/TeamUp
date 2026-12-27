@@ -520,35 +520,43 @@ class Traffic:
         """
         history, after = [], 0
         while page := self.api.history(self.peer, self.room, after=after):
-            history += [row["text"] for row in page]
+            history += page
             after = page[-1]["message_id"]
         for kind, sent in (("post ", self.posts), ("mention ", self.mentions)):
-            assert [text for text in history if text.startswith(kind)] == sent
+            assert [row["text"] for row in history if row["text"].startswith(kind)] == sent
 
-        notices = await self._notices()
+        texts = {row["message_id"]: row["text"] for row in history}
         deadline = time.monotonic() + allow(60)
-        while any(state in ("waiting", "submitting") for _, state in notices):
+        while any(state in ("waiting", "submitting") for state in self._states().values()):
             assert time.monotonic() < deadline, "a mention still waits for its wake"
             await asyncio.sleep(0.5)
-            notices = await self._notices()
-        assert [text for text, _ in notices] == self.mentions
+        assert [texts[message] for message in await self._mentioned()] == self.mentions
         prompts = "\n".join(wake_prompts(self.harness))
-        silent = [(text, state) for text, state in notices if text not in prompts]
-        assert all(state in ("unknown", "failed") for _, state in silent), silent
+        silent = {
+            texts[message]: state for message, state in self._states().items()
+            if texts[message] not in prompts
+        }
+        assert set(silent.values()) <= {"unknown", "failed"}, silent
         assert len(silent) <= stops, silent
         return len(silent)
 
-    async def _notices(self):
-        """Every mention the Client holds for the agent, by the agent's own tool."""
+    async def _mentioned(self):
+        """The message of every mention that the agent's own tool returns, in order."""
         found, after = [], 0
         while True:
             page = (await self.agent("notifications", after=after, limit=50))["notifications"]
-            found += [
-                (row["preview"], row["harness_state"]) for row in page if "kind" not in row
-            ]
+            found += [row["message_id"] for row in page if "kind" not in row]
             if len(page) < 50:
                 return found
             after = page[-1]["event_id"]
+
+    def _states(self):
+        """What became of each wake. Only the Client's store says so."""
+        import sqlite3
+
+        path = self.stand.desk.directory / "client.sock.notices.sqlite3"
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+            return dict(db.execute("SELECT message_id, harness_state FROM notices"))
 
     def close(self):
         self.api.close()
