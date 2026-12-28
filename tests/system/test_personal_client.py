@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import signal
 import socket
 import sqlite3
@@ -159,6 +160,30 @@ def test_a_running_client_reports_why_its_server_cannot_be_used(ws):
         wait_for(lambda: answer() == broken, http.process, 20, "the reason")
         desk.data_dir.chmod(0o700)
         wait_for(lambda: answer() == {"destination": {"transport": "personal"}}, http.process, 60, "its end")
+
+
+def test_a_copy_of_the_folder_is_restored_as_the_quickstart_says(ws):
+    """No `reconcile-restore` and no new sign-in: the agents go on in the rooms of the copy."""
+    desk = Desk(ws)
+    copy, old = ws.path("copy"), ws.path("personal-old")
+    with desk.console():
+        room = talk(desk)
+    shutil.copytree(desk.data_dir, copy, ignore=shutil.ignore_patterns("owner.key"))
+    with desk.console() as http:
+        desk.ask(0, "send_message", room_id=room, text="Hello after the copy", client_message_id="later")
+        # The Client ends without a chance to close the database, so its sidecars stay.
+        for pid in (*server_pids(desk.data_dir), http.process.child.pid):
+            os.kill(pid, signal.SIGKILL)
+    assert (desk.data_dir / "teamup.db-wal").stat().st_size > 0
+    desk.data_dir.rename(old)
+    shutil.copytree(copy, desk.data_dir)
+    subprocess.run(["chmod", "-R", "go=", str(desk.data_dir)], check=True, env=minimal_env())
+    with desk.console() as http:
+        assert works(http)
+        assert heard(desk, 1, room) == BOTH
+        desk.ask(0, "send_message", room_id=room, text="Hello again", client_message_id="again")
+        assert heard(desk, 1, room) == [*BOTH, "Hello again"]
+    assert (desk.data_dir / "owner.key").read_text() != (old / "owner.key").read_text()
 
 
 @pytest.mark.parametrize("answer", ["nothing", "wrong key"])

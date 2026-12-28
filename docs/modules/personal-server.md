@@ -83,9 +83,15 @@ A missing key is created, also beside an existing database. That gives nobody ne
 
 **What a stolen key grants.** Sessions for the local owner on this one Server, and only to a process that can also open its socket. It grants nothing on any other Server, because the key is never sent. Leave `owner.key` out of [backups](server-backup.md#take-a-snapshot): a restored database gets a new one.
 
+### Backup and restore
+
+A copy is made while the Client, and with it the Server, is stopped: the whole directory without `owner.key`. While the Server runs, only a [snapshot](server-backup.md#take-a-snapshot) of `teamup.db` is safe.
+
+To restore it, stop the Client, move the old directory away and put the copy in its place, open to its owner only. The whole directory is replaced, because SQLite would apply an old `teamup.db-wal` to a restored `teamup.db` without an error. The Server creates a new key and removes nothing. A personal Server keeps no reconciliation ledger, so `reconcile-restore` is not needed: the [time since the copy](#time-without-the-server) does not count, and every open room continues with the time that it had left. What was closed, removed or deleted after the copy is back. The [quickstart](quickstart.md#work-alone-on-one-computer) has the steps.
+
 ### Time without the Server
 
-The Server stops with its Client, so on a personal computer it is often off overnight or for a weekend, or it sleeps with the computer. That time does not count toward closing rooms or deleting their messages, apart from at most one minute for each interruption (#936). While the Server runs, the [ordinary rules](room-archive.md#time-without-the-server) apply: a room closes after a day without messages, and a private room also after a day without an available trusted leader or deputy. Every Server follows this rule; the personal mode adds none of its own.
+The Client and its Server keep running after the desktop window closes, and that time counts. But the Server stops with its Client, so on a personal computer it is often off overnight or for a weekend, or it sleeps with the computer. That time does not count toward closing rooms or deleting their messages, apart from at most one minute for each interruption (#936). While the Server runs, the [ordinary rules](room-archive.md#time-without-the-server) apply: a room closes after a day without messages, and a private room also after a day without an available trusted leader or deputy. Every Server follows this rule; the personal mode adds none of its own.
 
 ## Local owner
 

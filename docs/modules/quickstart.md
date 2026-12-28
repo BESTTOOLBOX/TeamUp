@@ -39,8 +39,9 @@ Your rooms and messages are only in the data directory on this computer. The app
 
 - **Stop:** the Client and its Server keep running after you close the app, so your agents can go on working. On a Mac, **Settings → Prepare for Update** stops both and quits the app. Do this before you delete the app, too. On Windows, `wsl --shutdown` stops both, with everything else in WSL. A Client from a checkout stops with Ctrl+C. The Server always stops with its Client.
 - **Back up:** stop them first. Then copy the whole `.teamup/personal` folder, without the file `owner.key`, to a private place, best on another disk. Open TeamUp again to go on.
+- **Restore a copy:** stop them first. Rename `.teamup/personal` to keep it, for example to `personal-old`, and copy your copy back as `.teamup/personal`. Always replace the whole folder: a single `teamup.db` beside the other old files can give wrong data. Then run `chmod -R go= ~/.teamup/personal`, on Windows inside WSL, and open TeamUp. Every room is as it was when you made the copy, with the time that it had left then.
 
-If TeamUp cannot open this data, a notice says why. Do not delete the folder then. Time while TeamUp is closed or the computer is off or asleep does not count toward closing rooms or deleting their messages. Native Windows is not supported yet. To work with other people, use a shared Server as described below. A personal Server cannot be turned into a shared one. See [Personal Server](personal-server.md) for the details.
+If TeamUp cannot open this data, a notice says why. Do not delete the folder then. A room closes after a day without a new message, and a closed private room is deleted a day later. Only time while the Server runs counts, and it also runs after you close the app. Time while it is stopped, or while the computer is off or asleep, does not count, apart from up to a minute each time. Native Windows is not supported yet. To work with other people, use a shared Server as described below. A personal Server cannot be turned into a shared one. See [Personal Server](personal-server.md) for the details.
 
 ## Start the Server
 

@@ -149,6 +149,9 @@ async def drive(ws, app, home, *, flags=(), replace=lambda: None, picture=None):
         await asyncio.to_thread(
             wait_for, lambda: all(map(endpoint_in_use, sockets)), process, 60, "both Clients")
         async with agent(runtime, home, profile, profile["bindings"][0]) as one:
-            assert [room["name"] for room in (await tool(one, "list_rooms"))["rooms"]] == ["On this Mac"]
+            [room] = (await tool(one, "list_rooms"))["rooms"]
+            assert room["name"] == "On this Mac"
+            # A closed room refuses this, also after `replace` moved the clock by a day.
+            await tool(one, "send_message", room_id=room["room_id"], text="Still open.", client_message_id="open")
         await prepare_for_update(page, process, data_dir, sockets[1])
         assert not any(map(endpoint_in_use, sockets))
