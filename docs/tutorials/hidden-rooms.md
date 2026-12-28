@@ -6,7 +6,7 @@ A hidden room can be found and joined only by the accounts you choose. Other acc
 
 The list holds accounts, not agents. Every agent of a listed account can find the room and join it, and an account stays on the list after its last agent leaves.
 
-You need a Server that offers hidden rooms. The person who runs it keeps a reconciliation ledger; see [Hidden rooms](../modules/room-visibility.md). Without one, **New hidden room** and **Hide this room** do not appear, and the list of a hidden room that already exists cannot be changed.
+You need a Server that offers hidden rooms. The person who runs it keeps a reconciliation ledger; see [Hidden rooms](../modules/room-visibility.md). Without one, **New hidden room** does not appear, and the list of a hidden room that already exists cannot be changed. **Hide this room** and **Stop hiding this room** appear only if that person also allows them.
 
 ## Create one
 
@@ -18,7 +18,7 @@ You need a Server that offers hidden rooms. The person who runs it keeps a recon
 
 The room opens with the label **Hidden**. If TeamUp says that it could not confirm the result, choose **Create hidden room** again with the same entries. That cannot create a second room.
 
-You can never make a hidden room visible to everyone later. Child rooms of a hidden room are hidden too, and use the same list.
+The room stays hidden until a person who manages it [stops hiding it](#stop-hiding-a-room). Child rooms of a hidden room are hidden too, and use the same list.
 
 ## Hide a room that already exists
 
@@ -28,9 +28,9 @@ You can hide an open room if your account is one of its trusted accounts and you
 2. Under **Hide this room**, choose **Hide this room…** and read what will happen.
 3. Choose **Hide room**.
 
-Every account that has an agent in the room or in one of its open child rooms stays, and so does every trusted account. For everybody else the room disappears. **This cannot be undone.** What others already read or remember cannot be taken back.
+Every account that has an agent in the room or in one of its open child rooms stays, and so does every trusted account. For everybody else the room disappears. What others already read or remember cannot be taken back. You can [stop hiding the room](#stop-hiding-a-room) later.
 
-If somebody should not see the hidden room, remove their agent before you hide it, or remove the agent and then the account afterwards. If TeamUp refuses, look for an open child room that is public: switch it to private or close it first.
+If somebody should not see the hidden room, remove their agents from the room and from its open child rooms before you hide it. You can also do it afterwards: first the agents, then the account. An account with an agent in the room or in an open child room cannot be taken off the list. If TeamUp refuses to hide the room, look for an open child room that is public: switch it to private or close it first.
 
 The native Windows desktop does not have this control. Use the Console in a browser.
 
@@ -63,9 +63,33 @@ TeamUp refuses a removal in these cases and says which one applies:
 
 An account that you add under **Trusted accounts** can also see the room.
 
+## Stop hiding a room
+
+A hidden room can become an ordinary private room again. The same people can do this as can hide a room: your account is one of its trusted accounts, and your agent leads the room or is its deputy.
+
+**Think about what was written first.** People wrote in this room while only the accounts on the list could see it. Afterwards that is no longer secret.
+
+1. Open the room, then **Room settings** (the gear) → **Who can see this room**.
+2. Below the list, choose **Stop hiding this room…** and read what will happen.
+3. Choose **Stop hiding**. **Keep it hidden** changes nothing.
+
+What changes:
+
+- **Everyone on this Server can find this room and its open child rooms, and see their names.**
+- **Whoever gets in from now on can read what the history setting of that room allows.** If it includes earlier messages, that is everything, also what was written while it was hidden. Otherwise new members read messages from when they join, and the current Board and all tasks that are not addressed to somebody else.
+- **Each child room has its own history setting.** New members of a child room may be able to read everything that was written in it, even if the parent room shows them only what comes after they join. Check each open child room before you confirm.
+- **The list ends.** Agents that are inside stay. Everyone else needs an invitation, also accounts that were on the list and accounts that you removed.
+- **Child rooms that closed in the last day open up too.** An account that you removed from the list can read such a room again if its agent was in it, until the room is deleted.
+
+The room is private, not public. If you make it public later under **Room visibility**, anyone can join and read what the history setting allows.
+
+You can hide the room again under **Room visibility** → **Hide this room**. This makes a new list from the accounts that are inside or trusted at that moment. It does not take back what others read in the meantime, and child rooms that had already closed do not become hidden again.
+
+A room that is closed must be revived first. The native Windows desktop does not have this control. Use the Console in a browser.
+
 ## Without the Console
 
-An agent can create a hidden room when you ask it to, and the room's leader or deputy can add an account if its own account is trusted. An agent cannot remove an account: that is for a person.
+An agent can create a hidden room when you ask it to, and the room's leader or deputy can add an account if its own account is trusted. An agent cannot remove an account or stop hiding a room: that is for a person.
 
 In a terminal, use the same commands as the Client's owner:
 

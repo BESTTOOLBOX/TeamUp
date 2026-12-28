@@ -1758,7 +1758,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             return change(params["room"], body["username"])
 
-        if path == "/api/room-visible-to/enable":
+        if path in ("/api/room-visible-to/enable", "/api/room-visible-to/disable"):
             params = self._params(query)
             if set(params) != {"room"} or not is_uuid(params["room"]):
                 raise ValueError
@@ -1766,7 +1766,8 @@ class Handler(BaseHTTPRequestHandler):
             if set(body) != {"policy_revision"} or type(body["policy_revision"]) is not int or body["policy_revision"] < 1:
                 raise ValueError
             self._private()
-            return self._reader.hide_room(params["room"], body["policy_revision"])
+            switch = self._reader.hide_room if path.endswith("/enable") else self._reader.unhide_room
+            return switch(params["room"], body["policy_revision"])
 
         if path == "/api/room-invitations/revoke":
             params = self._params(query)

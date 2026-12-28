@@ -209,19 +209,20 @@ def test_one_capability_answer_serves_every_session_until_the_connection_changes
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(("answer", "expected"), [
-    ({"room_visibility": True, "room_hiding": True}, True),
-    ({"room_visibility": True}, None),
-    ({"room_visibility": True, "room_hiding": "yes"}, None),
-    ({"room_hiding": True}, None),
+@pytest.mark.parametrize("key", ["room_hiding", "room_unhiding"])
+@pytest.mark.parametrize(("visibility", "value", "expected"), [
+    (True, True, True), (True, None, None), (True, "yes", None), (None, True, None),
 ])
-def test_hiding_an_existing_room_is_offered_only_where_the_server_says_so(answer, expected):
+def test_hiding_and_opening_are_each_offered_only_where_the_server_says_so(key, visibility, value, expected):
+    answer = {name: said for name, said in (("room_visibility", visibility), (key, value)) if said is not None}
+
     class Answers(Server):
         async def __call__(self, method, path, token, **request):
             return answer if path == CAPABILITIES else await super().__call__(method, path, token, **request)
 
     workspace = asyncio.run(console(Answers(), own={OWN}).workspace())
-    assert [session.get("room_hiding") for session in workspace["sessions"]] == [expected] * 2
+    for name in ("room_hiding", "room_unhiding"):
+        assert [session.get(name) for session in workspace["sessions"]] == [expected if name == key else None] * 2
 
 
 @pytest.mark.parametrize(("answer", "asked"), [

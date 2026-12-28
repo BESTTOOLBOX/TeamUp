@@ -142,7 +142,7 @@ test("relays named reads and writes with the main process credential", async (t)
   const focusedScope = "?room=01234567-89ab-4cde-8123-456789abcdef&session=local";
   const focusedReads = ["/api/child-rooms", "/api/room-leadership", "/api/room-visible-to"].map(path => path + focusedScope);
   const focusedActions = ["/api/child-rooms", "/api/room-leadership", "/api/room-invitations", "/api/room-lease"].map(path => path + focusedScope)
-    .concat("/api/hidden-rooms?session=local", ["grant", "revoke", "enable"].map(action => `/api/room-visible-to/${action}?room=01234567-89ab-4cde-8123-456789abcdef`));
+    .concat("/api/hidden-rooms?session=local", ["grant", "revoke", "enable", "disable"].map(action => `/api/room-visible-to/${action}?room=01234567-89ab-4cde-8123-456789abcdef`));
   for (const route of focusedReads) {
     assert.equal((await handle(consoleRequest(route))).status, 200);
     assert.equal((await handle(consoleRequest(route, {}, "https://example.com"))).status, 403);

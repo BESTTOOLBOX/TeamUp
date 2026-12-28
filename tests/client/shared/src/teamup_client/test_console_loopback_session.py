@@ -384,6 +384,7 @@ PRIVATE_WRITES = [
     ("/api/room-visible-to/grant", {"room": ROOM}, {"username": "bob"}),
     ("/api/room-visible-to/revoke", {"room": ROOM}, {"username": "bob"}),
     ("/api/room-visible-to/enable", {"room": ROOM}, {"policy_revision": 1}),
+    ("/api/room-visible-to/disable", {"room": ROOM}, {"policy_revision": 1}),
     ("/api/private-retention-approvals", {}, {"member_id": OTHER, "policy_digest": "digest"}),
 ]
 PUBLIC_WRITE = ("/api/child-rooms", IN_ROOM, {"name": "Public", "client_request_id": "nested"})

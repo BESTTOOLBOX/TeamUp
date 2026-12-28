@@ -541,7 +541,8 @@ export function focusedRoomPanel(context) {
 
   function enter(room, actor) {
     reset();
-    scope = {room: room.id, actor: actor.id, member: actor.member_id, visibility: room.visibility};
+    // Hiding a room or opening it moves its policy revision, so what was read before does not hold.
+    scope = {room: room.id, actor: actor.id, member: actor.member_id, visibility: room.visibility, hidden: isHidden(room)};
   }
 
   function leader(room, actor) {
@@ -1556,7 +1557,7 @@ export function focusedRoomPanel(context) {
       return;
     }
     if (scope?.room !== room.id || scope.actor !== actor.id ||
-        scope.member !== actor.member_id || scope.visibility !== room.visibility) {
+        scope.member !== actor.member_id || scope.visibility !== room.visibility || scope.hidden !== isHidden(room)) {
       enter(room, actor);
     }
     render();

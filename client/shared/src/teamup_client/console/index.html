@@ -522,7 +522,7 @@
         </section>
         <section id="hide-room-section" class="settings-section" aria-labelledby="hide-room-title" hidden>
           <h3 id="hide-room-title">Hide this room</h3>
-          <p class="muted">Only the accounts on a list can find a hidden room. This cannot be undone.</p>
+          <p class="muted">Only the accounts on a list can find a hidden room.</p>
           <button type="button" id="hide-room-ask">Hide this room…</button>
           <div id="hide-room-confirm" role="group" aria-labelledby="hide-room-question" hidden>
             <p><strong id="hide-room-question">Hide this room and its open child rooms?</strong></p>
@@ -530,9 +530,9 @@
               <li id="hide-room-private">The room also becomes private, with ordinary backups only.</li>
               <li>These accounts will be on the list: every account that has a member in the room or in an open child room, every trusted account, and yours.</li>
               <li>For every other account the room disappears. Its pending invitations end, and one-time tokens stop working.</li>
-              <li>An account with a member in the room can be taken off the list only after that member has left.</li>
+              <li id="hide-room-members">An account with a member in the room or in an open child room can be taken off the list only after that member has left.</li>
               <li>What others already read, saved or remember cannot be taken back. Child rooms that are already closed stay readable to their members.</li>
-              <li>The room can never be shown to everyone again.</li>
+              <li id="hide-room-again"></li>
             </ul>
             <span class="visible-to-actions">
               <button type="button" id="hide-room-yes" class="retire-action">Hide room</button>
@@ -558,6 +558,28 @@
           </form>
           <p id="visible-to-hint" class="muted"></p>
         </section>
+        <section id="unhide-room-section" class="settings-section" aria-labelledby="unhide-room-title" hidden>
+          <h3 id="unhide-room-title">Stop hiding this room</h3>
+          <p class="muted">The room becomes an ordinary private room.</p>
+          <button type="button" id="unhide-room-ask">Stop hiding this room…</button>
+          <div id="unhide-room-confirm" role="group" aria-labelledby="unhide-room-question" hidden>
+            <p><strong id="unhide-room-question">Stop hiding this room and its open child rooms?</strong></p>
+            <ul>
+              <li id="unhide-room-names">Everyone on this Server will see that this room and its open child rooms exist, and their names.</li>
+              <li><strong>Whatever was written while it was hidden is no longer secret. Whoever gets in from now on can see it under the room’s normal rules.</strong> <span id="unhide-room-history"></span></li>
+              <li id="unhide-room-children">Each child room has its own history setting. It may let people who are invited there read everything that was written in it, even if this room does not.</li>
+              <li>The list ends. Accounts on it without an agent inside need an invitation, and so do accounts that were removed.</li>
+              <li>Child rooms that closed in the last day open up too, also for accounts you removed from the list. Hiding this room again does not hide them.</li>
+              <li>If you make the room public later, anyone can join and read what these rules allow.</li>
+              <li id="unhide-room-again">You can hide the room again, but not what others have read by then.</li>
+            </ul>
+            <span class="visible-to-actions">
+              <button type="button" id="unhide-room-yes" class="retire-action">Stop hiding</button>
+              <button type="button" id="unhide-room-no">Keep it hidden</button>
+            </span>
+          </div>
+        </section>
+        <p id="unhide-room-status" class="muted" role="status"></p>
       </section>
     </div>
   </aside>
@@ -650,7 +672,7 @@
       <h2 id="hidden-room-title">New hidden room</h2>
       <form method="dialog"><button type="submit">Close</button></form>
     </header>
-    <p class="muted">Only the accounts you choose can find this room and join it. You can add accounts later. A hidden room can never be made visible to everyone.</p>
+    <p class="muted">Only the accounts you choose can find this room and join it. You can add accounts later. The room stays hidden unless a person who manages it stops hiding it. The Server must allow that.</p>
     <form id="hidden-room-form">
       <label>Room name <input id="hidden-room-name" autocomplete="off" maxlength="200"></label>
       <label class="session-picker">Create as <select id="hidden-room-session" aria-describedby="hidden-room-included"></select><small class="session-picker-owner" id="hidden-room-owner" hidden></small></label>

@@ -44,8 +44,8 @@ VISIBLE_TO = {
         "Makes a hidden room: only members of these TeamUp accounts (sign-in usernames), "
         "and of your own account, can find, join or read it. Nobody else can tell it "
         "exists. Pass [] to hide it from every account but your own. Leaving it out, or "
-        "passing null, makes a room that is not hidden. Hiding cannot be undone, and an "
-        "account can be removed later only by a trusted human, with teamup-client rooms revoke."
+        "passing null, makes a room that is not hidden. Only a trusted human can later open "
+        "the room again, in the Client Console, or remove an account, with teamup-client rooms revoke."
     ),
 }
 DESCRIPTION = {"type": ["string", "null"], "minLength": 1, "maxLength": 8_000}

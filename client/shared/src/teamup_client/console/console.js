@@ -716,7 +716,8 @@ const hideRoom = roomHiding({
   subject: () => {
     const room = activeRoom();
     const session = sessionFor(state.focusActor);
-    return state.page === "room" && room && session ? {room, session} : null;
+    return state.page === "room" && room && session
+      ? {room, session, history: room.history_policy ?? members.historyPolicy()} : null;
   },
 });
 
@@ -863,7 +864,7 @@ function renderRoomView() {
   get("settings-open-board").hidden = !joined || !supports("board");
   get("settings-open-pool").hidden = !joined || !supports("focused_rooms");
   get("settings-open-invite").hidden = !joined;
-  // A hidden room can never be public, so its list replaces the public/private switch.
+  // A hidden room cannot be public, so its list replaces the public/private switch.
   const hidden = isHidden(activeRoom());
   get("settings-open-visibility").hidden = !joined || hidden;
   get("settings-open-visible-to").hidden = !joined || !hidden || !supports("focused_rooms");
@@ -931,6 +932,7 @@ function openRoomSettingsDrawer(pane) {
   if (pane === "visible-to") {
     get("room-settings-close").focus();
     void visibleTo.refresh();
+    void focused.refresh({forceSettings: true});  // Who may stop hiding the room.
   } else if (pane === "board") {
     void boardPanel.openEditor();
   } else {
@@ -2011,10 +2013,18 @@ function applyWorkspace(snapshot, {revalidate = false, background = false} = {})
         hideRoom.reset();
         visibleTo.announce(active.id, "This room is now hidden. Only these accounts can find it.");
         openRoomSettingsDrawer("visible-to");
+      } else if (activeSettingsPane === "visible-to" && !isHidden(active)) {
+        // Somebody opened this room again, so it has the switch instead of a list.
+        renderRoomView();
+        visibleTo.reset();
+        hideRoom.announce(active.id, "This room is no longer hidden. Everyone on this Server can find it by name.");
+        openRoomSettingsDrawer("visibility");
+        get("room-settings-close").focus();
       } else if (activeSettingsPane === "pool" || activeSettingsPane === "invite" || activeSettingsPane === "visibility") {
         void focused.refresh({forceSettings: true});
       } else if (activeSettingsPane === "visible-to") {
         void visibleTo.refresh();
+        void focused.refresh({forceSettings: true});
       }
     }
     return taskRead ?? refreshRoomView({revalidate, background});
