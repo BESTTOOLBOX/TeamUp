@@ -2,14 +2,18 @@
 
 The children append their dumps to ``TEAMUP_TEST_STALL_DUMP_LOG`` and the
 parent appends the ``=== <test>`` header before it asks for them. Both go
-through :func:`append`, so while the lock is taken a header cannot land inside
-a dump. Windows seeks to the end and then writes, which is why this is a
-byte-range lock on a side file rather than append mode alone. A writer that
-cannot take the lock within ``LOG_TURN_SECONDS``, or cannot open the lock file
-at all, still appends its block, under an ``=== unlocked`` header that says the
-block was written without the lock and may interleave with another writer's, and
-says so on stderr. An unlocked block, or a missing or damaged one, is not evidence that
-a process failed to answer.
+through :func:`append`. Windows seeks to the end and then writes, which is why
+this is a byte-range lock on a side file rather than append mode alone: writers
+that hold the lock cannot land inside each other's block. A writer that cannot
+take the lock within ``LOG_TURN_SECONDS``, or cannot open the lock file at all,
+still appends its block, under a ``--- unlocked:`` line that says the block was
+written without the lock, and says so on stderr.
+
+An unlocked write normally happens exactly while another process holds the
+lock. Because Windows seeks to the end and then writes, it can land inside that
+writer's block or overwrite part of it, and that block carries no mark. The
+trade-off is accepted (#640): a reader gets the entry, and an unlocked, missing
+or damaged one is not evidence that a process failed to answer.
 """
 
 import sys
@@ -18,8 +22,8 @@ from contextlib import contextmanager
 
 # Well below the 5 seconds a test waits for the dump.
 LOG_TURN_SECONDS = 2
-# The header a block written without the lock carries, in the parent's shape.
-UNLOCKED_HEADER = "=== unlocked: written without the lock, may interleave"
+# Not the parent's "=== " shape: a marker must not read as a test header.
+UNLOCKED_HEADER = "--- unlocked: written without the lock, may interleave"
 
 
 @contextmanager

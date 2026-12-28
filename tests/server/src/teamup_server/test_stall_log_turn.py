@@ -36,10 +36,12 @@ def test_append_marks_the_block_when_it_cannot_take_the_lock(
     monkeypatch.setattr(module, "turn", busy)
     kept = tmp_path / "stalls.log"
     module.append(kept, "--- -c, pid 1: a dump\n")
-    # The reader finds the entry, under a header that says it may interleave.
+    # The reader finds the entry, under a marker that says it may interleave.
     assert kept.exists()
     header, _, block = kept.read_text(encoding="utf-8").partition("\n")
-    assert header.startswith("=== ") and "unlocked" in header
+    assert header.startswith("--- unlocked:")
+    # Not the parent's shape: a marker must not read as the header of a test.
+    assert not header.startswith("=== ")
     assert block == "--- -c, pid 1: a dump\n"
     assert "stall-watch: shared log written unlocked (" in capsys.readouterr().err
 
