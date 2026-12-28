@@ -1,5 +1,6 @@
 """Real Clients on their personal Server (docs/modules/personal-server.md, #574)."""
 
+import asyncio
 import json
 import os
 import shutil
@@ -9,10 +10,13 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing
 
+import httpx
 import pytest
+from teamup_client import settings
 from teamup_client.ipc import ClientError
 
 from tests import _personal as server
@@ -130,6 +134,34 @@ def test_two_clients_at_once_share_one_server_and_the_last_one_keeps_it(ws):
     desk, expected = (first, [*BOTH, "Hello from three"]) if other is processes[0] else (second, ["Hello from three"])
     assert eventually(other, lambda: heard(desk, 0, room), "the messages") == expected
     assert len(server_pids(first.data_dir)) == 1
+
+
+def test_prepare_for_update_waits_for_a_server_that_outlives_the_console(ws):
+    """The Client's Console closes first. The package may be replaced only after the Server has ended too."""
+    desk, stopped = Desk(ws), []
+    with desk.console() as http:
+        [pid] = server_pids(desk.data_dir)
+        os.kill(pid, signal.SIGSTOP)  # It cannot end yet.
+        try:
+            waiting = threading.Thread(
+                target=lambda: stopped.append(asyncio.run(settings._stop_personal(str(desk.profile)))), daemon=True,
+            )
+            waiting.start()
+
+            def closed():
+                try:
+                    http.get("/api/destination")
+                except httpx.TransportError:
+                    return True
+                return False
+
+            wait_for(closed, timeout=20, what="the Console's end")
+            time.sleep(1)  # Ten more looks at the endpoint.
+            assert (stopped, server_pids(desk.data_dir)) == ([], [pid])
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        waiting.join(40)
+        assert (stopped, server_pids(desk.data_dir)) == ([True], [])
 
 
 def ended(process):

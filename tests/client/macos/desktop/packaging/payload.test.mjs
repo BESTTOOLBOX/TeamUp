@@ -41,6 +41,15 @@ test("archives exclude Server provisioning even when nested inside resources or 
   );
 });
 
+test("archives hold the personal Server in the runtime and nowhere else", () => {
+  const site = "runtime/lib/python3.12/site-packages/teamup_server";
+  assert.doesNotThrow(() => validatePayload([...resources, site, `${site}/main.py`], app));
+  for (const extra of ["teamup-server", "server/src/teamup_server/main.py", "runtime/teamup_server", "runtime/bin/old/teamup-server"]) {
+    assert.throws(() => validatePayload([...resources, extra], app), /second Server/);
+  }
+  assert.throws(() => validatePayload(resources, [...app, "/teamup_server/main.py"]), /second Server/);
+});
+
 test("the checksum must authenticate the ZIP passed to the verifier", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "teamup-package-check-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

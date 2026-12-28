@@ -28,6 +28,11 @@ export function validatePayload(resources, app) {
   )) {
     throw new Error("The macOS archive contains Server provisioning files.");
   }
+  // The personal Server (#574) belongs in the runtime and nowhere else.
+  const stray = [...resources, ...app].find((name) =>
+    /(?:^|\/)teamup[-_]server(?:\/|$)/.test(name) &&
+    !/^runtime\/(?:bin\/teamup-server$|lib\/python3\.\d+\/site-packages\/teamup_server(?:\/|$))/.test(name));
+  if (stray) throw new Error(`The macOS archive contains a second Server at ${stray}.`);
 }
 
 export async function verifyApp(app) {
