@@ -8,7 +8,7 @@ import secrets
 import signal
 import subprocess
 import sys
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 
 import httpx
 from mcp import ClientSession, StdioServerParameters
@@ -168,7 +168,8 @@ def foreign_service(data_dir, answer=None):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 for pid in server_pids(data_dir):
-                    os.kill(pid, signal.SIGKILL)
+                    with suppress(ProcessLookupError):  # It ended by itself meanwhile.
+                        os.kill(pid, signal.SIGKILL)
                 return False
             return True
 

@@ -328,9 +328,13 @@ def test_the_repeated_creation_of_a_child_answers_as_it_did(world: World) -> Non
     root = world.hidden_room(lead)
     body = {"name": "Side", "client_request_id": str(uuid4()), "visible_to": []}
     first = world.ok(lead, "POST", f"/v1/rooms/{root}/children", body)
+    # Nobody is named in vain, also not in a request that is known already.
+    named = {**body, "visible_to": ["bobby"]}
+    assert _error(world.post(lead, f"/v1/rooms/{root}/children", named)) == CONFLICT
     assert _open(world, lead.account, root).status_code == 200
     again = world.ok(lead, "POST", f"/v1/rooms/{root}/children", body)
     assert again["room_id"] == first["room_id"] and "visible_to" not in again
+    assert _error(world.post(lead, f"/v1/rooms/{root}/children", named)) == CONFLICT
     # A new request must not be answered with a room that everybody can find.
     fresh = {**body, "client_request_id": str(uuid4())}
     assert _error(world.post(lead, f"/v1/rooms/{root}/children", fresh)) == CONFLICT

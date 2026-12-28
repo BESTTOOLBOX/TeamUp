@@ -609,11 +609,13 @@ def test_an_unproven_listener_cannot_fill_the_memory(data_dir):
         listener.bind(str(path))
         path.chmod(0o600)
         listener.listen()
-        thread = Thread(target=serve, args=(listener,))
+        listener.settimeout(10)  # A proof that fails earlier never connects.
+        thread = Thread(target=serve, args=(listener,), daemon=True)
         thread.start()
         with pytest.raises(PersonalServerError) as refusal:
             asyncio.run(PersonalServer(data_dir, TOKEN).prove())
-        thread.join(10)
+        thread.join(12)
+        assert not thread.is_alive()
     assert refusal.value.code == "personal_server_unproven"
     assert sum(sent) < 4 << 20
 
