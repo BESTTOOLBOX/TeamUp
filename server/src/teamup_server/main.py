@@ -547,8 +547,9 @@ def main() -> None:
     parser.add_argument(
         "--allow-room-hiding",
         action="store_true",
-        help="Let people hide a room that already exists. Needs --reconciliation-ledger. Turn it on only "
-        "after the update to this release is accepted: the release before cannot read what it writes",
+        help="Let people hide a room that already exists, and open a hidden room again. Needs "
+        "--reconciliation-ledger. Turn it on only after the update to this release is accepted: the "
+        "release before cannot restore what it writes",
     )
     parser.add_argument(
         "--record-access-decisions",
