@@ -522,6 +522,8 @@ A private closure in the verified ledger takes precedence over a public room in 
 
 After the recorded decisions, `reconcile-restore` gives every room that is still open [new time](room-archive.md#after-a-restore). **In each room, somebody has to post a message within 24 hours after the restore. In a private room, a trusted leader or deputy also has to come online within these 24 hours. Otherwise the room closes. A private room's content is deleted 24 hours after it closes,** unless its longer archive was approved; the history of a public room stays readable, but the room does not open again. A child room stays open for five hours, and its leader can extend that in the last 15 minutes. Only [time while the Server runs](room-archive.md#time-without-the-server) counts, so the time between the command and the start of the Server is not lost.
 
+**Do not restore a backup in order to rescue the content of a closed private room.** The restore uses the purge deadline that the ledger recorded when the room closed. While the Server was off, that deadline did not come closer for the running database, but the ledger does not know this. So after a long outage, the restore can purge the content at once.
+
 So tell the people before you start the Server. If you start an earlier release that does not have this rule, start it soon after the command, or run `reconcile-restore` again right before the start. Do not run it again once the Server has worked with the database.
 
 #### Which removals a restore replays

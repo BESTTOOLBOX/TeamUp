@@ -21,7 +21,7 @@ Time during which the Server does not run counts toward none of these four deadl
 - **Error.** Each interruption can count as up to one minute of running time, so a room can close up to one minute early for each. In the other direction there is normally no error: only if the Server ran without any write transaction for more than a minute, for example behind a stuck write, does the time beyond that minute not count.
 - **Restarts.** Because an interruption can count as up to a minute, a Server that starts again and again still closes its unused rooms: after a day if it is back within a minute each time, and after at most 1,440 longer interruptions otherwise.
 - **Passed deadlines.** A deadline that passed while the Server was off gets the time back that was left. One that had already passed at the last record stays passed. A purge that has begun, and a purged room, are never changed.
-- **Limit.** After a move, no deadline is further away than its full time in the table; for a child room that is five hours.
+- **Limits.** A move for time off never makes a deadline earlier. It also moves none to more than its full time in the table from now, five hours for a child room. A deadline that is already further away stays as it is.
 - **Sleep.** A computer that sleeps freezes the Server, so the next record comes late and the same rule applies. A computer that wakes briefly in its sleep loses up to one minute for each of these times. Until the first write after waking, within 15 seconds, a read can still judge by the unmoved deadline and refuse a room that is still open. It closes and deletes nothing.
 - **Wrong clock.** A clock that jumps ahead is treated as time without the Server. If it goes back by more than a minute, the deadlines go back with it. So a jump, and its later correction, neither close a room early nor keep it open. A smaller step back changes nothing until the clock has passed the record again.
 
@@ -33,7 +33,7 @@ Time during which the Server does not run counts toward none of these four deadl
 
 **Earlier releases.** The table is an addition and the schema version stays 20, so a rollback works. An earlier release ignores the record and closes rooms by the wall clock, but it keeps deadlines that were already moved. When this release returns, the time under the earlier one counts as time without the Server, with the same limit of the full time.
 
-**Commands on a stopped Server.** `teamup-server accounts` applies the rule before it works, because disabling an account judges the private rooms that trusted it. `reconcile-restore` does not move deadlines; it sets the record, as described next.
+**Commands on a stopped Server.** `teamup-server accounts disable` applies the rule first, because it judges the private rooms that trusted the account. `reconcile-restore` does not move deadlines; it sets the record, as described next.
 
 ### After a restore
 
@@ -45,7 +45,7 @@ A backup holds the time that each room had left when it was made. After a restor
 
 While the decisions are replayed, no room closes for its trusted accounts, its leadership, its inactivity or its lease; only recorded closures are applied, exactly as recorded. After the new start, a private room that trusts no enabled account closes with its private children, and the answer of the command names them. A closed room and its deadlines stay exactly as they are, and nobody becomes a member or trusted. Only a restore gives new time, never an ordinary start of the Server.
 
-In the same transaction, the command sets the [record](#time-without-the-server) to the time of the restore. So the time since the backup is not added to any deadline, and the time from the restore to the start of the Server does not count. The ledger keeps the deadline that a private room got when it closed. If time without the Server moved it later, a restore goes back to the recorded one, and the content can be purged earlier than was shown.
+In the same transaction, the command sets the [record](#time-without-the-server) to the time of the restore. So the time since the backup is not added to any deadline, and the time from the restore to the start of the Server does not count. The ledger keeps the deadline that a private room got when it closed. If time without the Server moved it later, a restore goes back to the recorded one, and the content can be purged earlier than was shown, even during the restore.
 
 ## Ownership and storage
 
