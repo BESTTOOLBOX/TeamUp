@@ -379,6 +379,9 @@ class Pause(asyncio.Event):
         return await super().wait()
 
 
+STILL_HIDDEN = {"room_id": ROOM, "visible_to_enabled": True}
+
+
 async def one_check(client, session, upstream):
     """Run the watch until its first check is over, whichever way it ended."""
     pause = Pause()
@@ -393,10 +396,10 @@ async def one_check(client, session, upstream):
 
 @pytest.mark.parametrize(("change", "gone"), [
     ({}, True),
-    ({("GET", "/rooms"): {"rooms": [{"room_id": ROOM}]}}, False),
-    ({("GET", "/room-directory"): {"rooms": [{"room_id": ROOM}], "next_after": None}}, False),
+    ({("GET", "/rooms"): {"rooms": [STILL_HIDDEN]}}, False),
+    ({("GET", "/room-directory"): {"rooms": [STILL_HIDDEN], "next_after": None}}, False),
     ({("GET", "/room-directory"): {"rooms": [{"room_id": OTHER}], "next_after": None}}, True),
-    ({("GET", f"/rooms/{ROOM}"): {"room_id": ROOM, "archived_at": "x"}}, False),
+    ({("GET", f"/rooms/{ROOM}"): {**STILL_HIDDEN, "archived_at": "x"}}, False),
     ({("GET", f"/rooms/{ROOM}"): ClientError("unavailable", "x")}, False),
     ({("GET", "/room-directory"): ClientError("not_found", "x")}, False),
     ({("GET", "/rooms"): ClientError("unavailable", "x")}, False),
@@ -591,6 +594,99 @@ def test_rooms_an_older_client_stored_are_looked_up_once(tmp_path):
             assert asked == ["00000000-0000-4000-8000-000000000004"]
 
     asyncio.run(scenario())
+
+
+OPENED = {"room_id": ROOM, "name": "Launch plan"}
+NAMED_AS_OPEN = pytest.mark.parametrize("named", [
+    {("GET", "/rooms"): {"rooms": [OPENED]}},
+    {("GET", "/room-directory"): {"rooms": [OPENED], "next_after": None}},
+    {("GET", f"/rooms/{ROOM}"): {**OPENED, "archived_at": "x"}},
+], ids=["joined", "listed", "closed"])
+
+
+@pytest.mark.parametrize(("action", "needs"), [("hide", "room_hiding"), ("unhide", "room_unhiding")])
+def test_hiding_and_opening_each_need_their_own_offer(tmp_path, action, needs):
+    """A Server that offers ``room_hiding`` alone is asked to hide rooms and never to open one."""
+    async def scenario():
+        async with running(tmp_path) as app:
+            change = getattr(app.client, f"console_{action}_room")
+            asked = ("GET", "/auth/capabilities")
+            for only in ("room_hiding", "room_unhiding"):
+                app.upstream.results[asked] = {"room_visibility": True, only: True}
+                app.upstream.calls.clear()
+                if only == needs:
+                    await change(ROOM, 4)
+                else:
+                    with pytest.raises(ClientError) as refused:
+                        await change(ROOM, 4)
+                    assert refused.value.code == "unsupported_capability"
+                sent = [call[:2] for call in app.upstream.calls if call[0] == "POST"]
+                word = "enable" if action == "hide" else "disable"
+                assert sent == ([("POST", f"/account/rooms/{ROOM}/visible-to/{word}")] if only == needs else [])
+
+    asyncio.run(scenario())
+
+
+@NAMED_AS_OPEN
+def test_what_is_stored_about_a_room_that_was_opened_again_stays_when_it_is_gone(tmp_path, named):
+    """Its closed-room notice and its saved pages are those of an ordinary room by then."""
+    async def scenario():
+        async with running(tmp_path, {**GONE, **named}) as app:
+            await app.client._verify_member(app.session)
+            fill(app.notices, app.session.scope, app.client.bindings.state_profile)
+            erased = []
+            app.client.set_saved_room_eraser(erased.append)
+            before = naming(app.notices, ROOM)
+            await one_check(app.client, app.session, app.upstream)
+            assert ROOM not in app.notices.hidden_rooms(app.session.scope)
+            app.upstream.results |= GONE  # it closed, and it was purged
+            await one_check(app.client, app.session, app.upstream)
+            assert naming(app.notices, ROOM) == before and ROOM not in erased
+
+    asyncio.run(scenario())
+
+
+@NAMED_AS_OPEN
+@pytest.mark.parametrize("way", ["the Agent lists it", "the Console lists it"])
+def test_an_older_answer_does_not_clear_a_mark_that_was_set_meanwhile(tmp_path, named, way):
+    """The room was opened and hidden again: the check still holds the answer from between."""
+    async def scenario():
+        async with running(tmp_path, {**GONE, **named}) as app:
+            app.notices.remember_hidden_rooms(app.scope, {ROOM})  # it was marked before, too
+            ((_, late),) = named
+            fresh = True
+
+            class Slow:
+                @staticmethod
+                async def request(verb, path, token=None, **options):
+                    nonlocal fresh
+                    answer = await app.upstream.request(verb, path, token, **options)
+                    if path == late and fresh:
+                        fresh = False
+                        if way == "the Agent lists it":
+                            app.client._remember_rooms(app.session, "list_rooms", {"rooms": [HIDDEN]})
+                        else:
+                            app.client.console_saw_hidden_rooms(app.client._console_id(IDENTITY), {ROOM})
+                    return answer
+
+            await one_check(app.client, app.session, Slow)
+            assert app.notices.hidden_rooms(app.scope) == {ROOM}
+            await one_check(app.client, app.session, Slow)  # this one began after it
+            assert app.notices.hidden_rooms(app.scope) == set()
+
+    asyncio.run(scenario())
+
+
+def test_a_mark_from_an_earlier_run_of_the_client_is_cleared_too(tmp_path):
+    with open_store(tmp_path / "c.sock") as notices:
+        notices.remember_hidden_rooms("scope", {ROOM, OTHER})
+    with open_store(tmp_path / "c.sock") as notices:
+        before = notices.hidden_marks()
+        notices.remember_hidden_rooms("scope", {OTHER})
+        notices.unmark_hidden_rooms("scope", {ROOM, OTHER}, before)
+        assert notices.hidden_rooms("scope") == {OTHER}
+        notices.remember_hidden_rooms("scope", {ROOM})  # hidden again
+        assert notices.hidden_rooms("scope") == {ROOM, OTHER}
 
 
 def test_forgetting_a_room_also_ends_its_queued_commands(tmp_path):
@@ -1011,6 +1107,62 @@ def test_another_session_of_the_account_looks_after_the_rooms_of_an_ended_one(tm
             assert not app.shown() and any("lunch" in view for view in saved(tmp_path / "c.sock"))
             # Nothing of it stays for the ended session's member either.
             assert naming(app.notices, ROOM) == []
+
+    asyncio.run(scenario())
+
+
+@ENDINGS
+@NAMED_AS_OPEN
+def test_the_mark_of_an_ended_session_goes_too_when_the_room_was_opened(tmp_path, way, named):
+    """Otherwise the next check would take the mark over again."""
+    async def scenario():
+        async with two_sessions(tmp_path, results={**GONE, **named}) as app:
+            app.notices.remember_room(app.scope, ROOM, "Launch plan")
+            end(app, app.session, way)
+            await one_check(app.client, app.second, app.upstream)
+            for scope in (app.scope, app.second.scope):
+                assert app.notices.hidden_rooms(scope) == set()
+            app.upstream.results |= GONE
+            await one_check(app.client, app.second, app.upstream)
+            assert app.shown() and app.notices.room_name(app.scope, ROOM) == "Launch plan"
+
+    asyncio.run(scenario())
+
+
+@ENDINGS
+def test_an_older_answer_does_not_clear_the_newer_mark_of_a_session_that_ended_meanwhile(tmp_path, way):
+    """The room was hidden again: what is stored about it must still go with the account's access."""
+    async def scenario():
+        named = {("GET", "/rooms"): {"rooms": [OPENED]}}
+        async with two_sessions(tmp_path, results={**GONE, **named}) as app:
+            app.notices.remember_room(app.scope, ROOM, "Launch plan")
+
+            class Slow:
+                @staticmethod
+                async def request(verb, path, token=None, **options):
+                    answer = await app.upstream.request(verb, path, token, **options)
+                    if path == "/rooms":
+                        app.client._remember_rooms(app.session, "list_rooms", {"rooms": [HIDDEN]})
+                        end(app, app.session, way)
+                    return answer
+
+            await one_check(app.client, app.second, Slow)
+            assert app.notices.hidden_rooms(app.scope) == {ROOM}
+            app.upstream.results |= {("GET", "/rooms"): {"rooms": []}, **GONE}
+            await one_check(app.client, app.second, app.upstream)
+            assert not app.shown() and naming(app.notices, ROOM) == []
+
+    asyncio.run(scenario())
+
+
+def test_the_answer_to_one_account_leaves_the_marks_of_another(tmp_path):
+    async def scenario():
+        named = {("GET", "/rooms"): {"rooms": [OPENED]}}
+        async with two_sessions(tmp_path, ("alice", "bobby"), {**GONE, **named}) as app:
+            app.client.set_saved_room_eraser(None)
+            end(app, app.session, "retired")
+            await one_check(app.client, app.second, app.upstream)
+            assert app.notices.hidden_rooms(app.scope) == {ROOM}
 
     asyncio.run(scenario())
 

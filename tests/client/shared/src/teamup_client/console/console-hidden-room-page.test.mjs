@@ -458,7 +458,8 @@ test("a lost connection keeps the creation dialog and its entries", async (t) =>
 const later = () => { let answer; const promise = new Promise((resolve) => { answer = resolve; }); return {promise, answer}; };
 async function refuseChatDuring(page, path, begin) {
   const [write, chat] = [later(), later()];
-  page.server.planned = {[path]: write.promise, "/api/room": chat.promise};
+  const policy = page.server.planned["/api/room-trusted-pool"];
+  page.server.planned = {[path]: write.promise, "/api/room": chat.promise, "/api/room-trusted-pool": policy};
   const seen = page.server.requests.length;
   void page.refresh();
   await settle();
@@ -574,4 +575,175 @@ test("a room that is hidden while its settings are open shows its list instead o
   assert.equal(c.get("room-settings-drawer").hidden, false);
   assert.match(c.get("visible-to-status").textContent, /^This room is now hidden/);
   assert.match(c.get("visible-to-list").textContent, /dana/);
+});
+
+for (const who of ["this person", "somebody else"]) {
+  test("a hidden room that is opened by " + who + " shows the switch, and can be hidden again without a reload", async (t) => {
+    const c = await openConsole(t);
+    Object.assign(c.server.workspace.sessions[0], {room_hiding: true, room_unhiding: true});
+    const root = c.server.workspace.rooms[0];
+    root.history_policy = "retained";
+    const policy = (revision) => {
+      c.server.planned["/api/room-trusted-pool"] = Promise.resolve(
+        {state: "ready", policy_revision: revision, visibility: "private", can_manage_pool: true, accounts: [], proposals: []});
+    };
+    policy(7);
+    c.server.planned["/api/room-visible-to/disable"] = Promise.resolve({state: "ready"});
+    c.server.planned["/api/room-visible-to/enable"] = Promise.resolve({state: "ready"});
+    await c.update();
+    // It is hidden from this page first, so the page's own memory of that is in play.
+    delete root.visible_to_enabled;
+    await c.update();
+    await c.open(HIDDEN, "visibility");
+    await c.get("hide-room-ask").fire("click");
+    root.visible_to_enabled = true;
+    await c.get("hide-room-yes").fire("click");
+    assert.equal(c.get("settings-pane-visible-to").hidden, false);
+    assert.equal(c.get("unhide-room-section").hidden, false);
+    await c.get("unhide-room-ask").fire("click");
+    assert.equal(document.activeElement, c.get("unhide-room-no"));
+    assert.match(c.get("unhide-room-history").textContent, /all earlier messages/);
+    c.server.writes.length = 0;
+    delete root.visible_to_enabled;
+    policy(8);
+    if (who === "this person") {
+      await c.get("unhide-room-yes").fire("click");
+      assert.deepEqual(c.server.writes, [["/api/room-visible-to/disable", {room: HIDDEN}, {policy_revision: 7}]]);
+    } else await c.update();
+    await settle();
+    assert.deepEqual(["visibility", "visible-to"].map((pane) => c.get("settings-pane-" + pane).hidden), [false, true]);
+    assert.match(c.get("hide-room-status").textContent, /^This room is no longer hidden/);
+    assert.equal(c.get("unhide-room-status").textContent, "");
+    assert.equal(document.activeElement, c.get("room-settings-close"));
+    assert.equal(c.get("visible-to-list").textContent, "");
+    assert.equal(c.get("hide-room-section").hidden, false);
+    await c.get("hide-room-ask").fire("click");
+    await c.get("hide-room-yes").fire("click");
+    assert.deepEqual(c.server.writes.at(-1), ["/api/room-visible-to/enable", {room: HIDDEN}, {policy_revision: 8}]);
+  });
+}
+
+test("after a room was opened, hiding it is offered only with the policy that was read since", async (t) => {
+  const c = await openConsole(t);
+  Object.assign(c.server.workspace.sessions[0], {room_hiding: true, room_unhiding: true});
+  const root = c.server.workspace.rooms[0];
+  root.history_policy = "retained";
+  const policy = {state: "ready", visibility: "private", can_manage_pool: true, accounts: [], proposals: []};
+  c.server.planned["/api/room-trusted-pool"] = Promise.resolve({...policy, policy_revision: 7});
+  c.server.planned["/api/room-visible-to/disable"] = Promise.resolve({state: "ready"});
+  await c.update();
+  await c.open(HIDDEN, "visible-to");
+  await c.get("unhide-room-ask").fire("click");
+  delete root.visible_to_enabled;
+  const read = later();
+  c.server.planned["/api/room-trusted-pool"] = read.promise;
+  await c.get("unhide-room-yes").fire("click");
+  assert.equal(c.get("settings-pane-visibility").hidden, false);
+  // A question about revision 7 would be taken back as soon as revision 8 arrives.
+  assert.equal(c.get("hide-room-section").hidden, true);
+  read.answer({...policy, policy_revision: 8});
+  await settle();
+  assert.equal(c.get("hide-room-section").hidden, false);
+  assert.match(c.get("hide-room-status").textContent, /^This room is no longer hidden/);
+});
+
+test("no page text says that hiding cannot be undone", async () => {
+  const html = await readFile(join(consoleDir, "index.html"), "utf8");
+  assert.doesNotMatch(html, /cannot be undone|never be (shown|made visible) to everyone/);
+});
+
+// A hidden room that this person may open again, with the question on the screen.
+async function askedToOpen(t, {history = "since_joining", ...rest} = {}) {
+  const c = await openConsole(t);
+  Object.assign(c.server.workspace.sessions[0], {room_hiding: true, room_unhiding: true});
+  const root = c.server.workspace.rooms[0];
+  if (history) root.history_policy = history;
+  const plan = (revision) => {
+    c.server.planned["/api/room-trusted-pool"] = Promise.resolve(
+      {state: "ready", policy_revision: revision, visibility: "private", can_manage_pool: true, accounts: [], proposals: []});
+  };
+  plan(7);
+  Object.assign(c.server.planned, rest.planned);
+  await c.update();
+  await c.open(HIDDEN, "visible-to");
+  await c.get("unhide-room-ask").fire("click");
+  assert.equal(c.get("unhide-room-confirm").hidden, false);
+  c.server.writes.length = 0;
+  return {c, root, plan};
+}
+
+test("the question is true for a child room that shows more than its parent", async (t) => {
+  const {c} = await askedToOpen(t);
+  c.server.workspace.rooms[1].history_policy = "retained";
+  await c.update();
+  // The root's sentence speaks of the root alone, and the page itself says what a child may show.
+  assert.match(c.get("unhide-room-history").textContent, /^New members of this room read messages from when they join/);
+  const html = await readFile(join(consoleDir, "index.html"), "utf8");
+  const question = /<div id="unhide-room-confirm"[\s\S]*?<\/div>/.exec(html)[0];
+  assert.match(question, /<li id="unhide-room-children">Each child room has its own history setting\. It may let people who are invited there read everything that was written in it, even if this room does not\.<\/li>/);
+});
+
+test("both questions name the open child rooms where they count too", async () => {
+  const html = await readFile(join(consoleDir, "index.html"), "utf8");
+  const said = (id) => new RegExp(`<li id="${id}">([^<]*)</li>`).exec(html)?.[1];
+  assert.equal(said("unhide-room-names"),
+    "Everyone on this Server will see that this room and its open child rooms exist, and their names.");
+  assert.equal(said("hide-room-members"),
+    "An account with a member in the room or in an open child room can be taken off the list only after that member has left.");
+});
+
+test("a room that is hidden again before the page saw it open keeps its control", async (t) => {
+  const {c, plan} = await askedToOpen(t);
+  c.server.planned["/api/room-visible-to/disable"] = Promise.resolve({state: "ready", policy_revision: 8});
+  plan(9);  // Somebody hid it again: the Workspace never shows it open.
+  await c.get("unhide-room-yes").fire("click");
+  await settle();
+  assert.match(c.get("unhide-room-status").textContent, /^This room was changed again/);
+  assert.equal(c.get("unhide-room-section").hidden, false);
+  await c.get("unhide-room-ask").fire("click");
+  await c.get("unhide-room-yes").fire("click");
+  assert.deepEqual(c.server.writes.map(([, , body]) => body), [{policy_revision: 7}, {policy_revision: 9}]);
+});
+
+test("the opening keeps its answer when a room read is refused meanwhile", async (t) => {
+  const {c} = await askedToOpen(t);
+  const write = await refuseChatDuring(c, "/api/room-visible-to/disable", () => c.get("unhide-room-yes").fire("click"));
+  write.answer({status: 403, state: "forbidden"});
+  await settle();
+  assert.match(c.get("unhide-room-status").textContent, /leads this room, or is its deputy/);
+});
+
+test("a policy that changed while the question is open is read with the Workspace", async (t) => {
+  const {c, plan} = await askedToOpen(t);
+  plan(8);
+  await c.update();
+  assert.equal(c.get("unhide-room-confirm").hidden, true);
+  assert.match(c.get("unhide-room-status").textContent, /changed.*before you stop hiding/);
+  assert.deepEqual(c.server.writes, []);
+});
+
+test("the room's member list says what new members read when the Workspace does not", async (t) => {
+  const {c} = await askedToOpen(t, {history: null, planned: {"/api/room-members":
+    Promise.resolve({state: "ready", history_policy: "retained", members: [], next_after: null})}});
+  assert.match(c.get("unhide-room-history").textContent, /all earlier messages/);
+});
+
+test("another profile discards the answer of an opening under way, and its control is not stuck", async (t) => {
+  const {c, plan} = await askedToOpen(t);
+  const answer = later();
+  c.server.planned["/api/room-visible-to/disable"] = answer.promise;
+  void c.get("unhide-room-yes").fire("click");
+  await settle();
+  c.server.workspace = {...workspace(), room_history_epoch: "another", sessions: [
+    {...session, member_id: "other", owner_username: "sam", room_hiding: true, room_unhiding: true}]};
+  c.server.workspace.rooms[0].history_policy = "retained";
+  plan(3);
+  await c.update();
+  assert.equal(c.get("unhide-room-status").textContent, "");
+  answer.answer({state: "ready", policy_revision: 8});
+  await settle();
+  assert.equal(c.get("unhide-room-status").textContent, "");
+  assert.equal(c.server.writes.length, 1);
+  await c.open(HIDDEN, "visible-to");
+  assert.deepEqual([c.get("unhide-room-section").hidden, c.get("unhide-room-ask").disabled], [false, false]);
 });

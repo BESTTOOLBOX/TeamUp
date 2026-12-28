@@ -833,7 +833,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .hidden-room-add input { flex: 1; }
 .hidden-room-add button { flex: none; }
 /* Out of the layout but never display: none, so a screen reader announces the first text. */
-:is(#hidden-room-connection, #hidden-room-status, #visible-to-status, #hide-room-status):empty { position: absolute; }
+:is(#hidden-room-connection, #hidden-room-status, #visible-to-status, #hide-room-status, #unhide-room-status):empty { position: absolute; }
 #visible-to-hint:empty { display: none; }
 #hidden-room-dialog :is(button, input, select, textarea):disabled { cursor: default; opacity: .55; }
 #hidden-room-dialog summary { margin-top: 12px; cursor: pointer; }
@@ -841,7 +841,8 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .visible-to-account { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
 .visible-to-account small { display: block; color: var(--muted); }
 .visible-to-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-#visible-to-parent { justify-self: start; color: var(--accent); }
+.visible-to-actions button { scroll-margin-block: 20px; }
+#visible-to-parent, #hide-room-ask, #unhide-room-ask { justify-self: start; color: var(--accent); }
 .room-hidden-label {
   display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid #4d6a62;
   border-radius: 999px; background: #1e312d; color: #9ad1be; font-size: 10.5px; font-weight: 500;
