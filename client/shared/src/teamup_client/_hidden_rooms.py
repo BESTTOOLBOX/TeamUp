@@ -137,6 +137,11 @@ def hiding_offered(capabilities: object) -> bool:
     return isinstance(capabilities, dict) and offered(capabilities) and capabilities.get("room_hiding") is True
 
 
+def unhiding_offered(capabilities: object) -> bool:
+    """Whether people can open a hidden room again."""
+    return isinstance(capabilities, dict) and offered(capabilities) and capabilities.get("room_unhiding") is True
+
+
 async def require_offered(read, offers=offered) -> None:
     """Refuse locally unless the Server offers hidden rooms; ``read`` gets its capabilities.
 
