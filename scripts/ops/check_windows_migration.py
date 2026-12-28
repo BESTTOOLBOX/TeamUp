@@ -38,14 +38,14 @@ def _size(path: Path) -> int | None:
 def _regular(path: Path) -> bool | None:
     """Whether a regular file has this name, following links; None if the look failed.
 
-    False answers what ``Path.is_file`` answered False for: nothing has the
-    name, or something that is not a regular file does. Only a definite "not
-    found" means absent, as in ``_size``, and a link is there even if its
-    target is not. Any other failure to look is None, which is no answer about
-    the database (#844). ``Path.is_file`` let such a failure through on Python
-    3.12 and 3.13 unless it ignored the error, and answered False for it
-    otherwise and on 3.14; a name it answered False for was refused as a
-    database that is not there, and now answers ``unavailable``.
+    False is what ``main`` refuses as a database that is not there: nothing
+    has the name, something that is not a regular file has it, or a link has
+    it and the file it points to is not found, which ``_not_found`` decides
+    as in ``_size``. Any other failure to look is None, which is no answer
+    about the database (#844) and answers ``unavailable``. ``Path.is_file``
+    let such a failure through on Python 3.12 and 3.13 unless it ignored the
+    error, and answered False for it otherwise and on 3.14, which refused a
+    database that cannot be looked at as one that is not there.
     """
     try:
         path.lstat()
