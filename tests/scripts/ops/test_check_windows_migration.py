@@ -213,3 +213,21 @@ def test_a_database_that_is_not_there_is_still_refused(tmp_path, monkeypatch, ca
         out, err = capsys.readouterr()
         assert out == ""
         assert "--db must point to an existing TeamUp database" in err
+
+
+def test_a_look_that_fails_inside_the_check_is_unavailable(
+    tmp_path, failed_look, monkeypatch, capsys
+):
+    database = _database(tmp_path)
+    detour = database.parent / "detour"
+    detour.mkdir()
+    # main looks at the name it is given and check() at the name it resolves
+    # to, so the first look answers and the one that reads the size fails.
+    given = detour / ".." / database.name
+    failed_look(given.resolve(), "EACCES")
+    assert check_windows_migration._regular(given) is True
+    assert _main(monkeypatch, given) == 2
+    out, err = capsys.readouterr()
+    assert json.loads(out) == {"status": "unavailable"}
+    assert err == ""
+    assert str(database) not in out
