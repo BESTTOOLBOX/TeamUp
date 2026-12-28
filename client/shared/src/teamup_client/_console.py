@@ -429,9 +429,12 @@ class ConsoleSession:
                 # the Server has answered, and before the first request it was not asked.
                 step = exchange_step.get() if limit.expired() else None
                 if step == "waiting":
-                    reportable = self._note_exchange(about, began, timed_out=True)
-                    if reportable and self.destination == about:
-                        return {"state": "unavailable", "failure": CONNECTION_FAILED}
+                    step = CONNECTION_FAILED
+                if step in FAILURES:
+                    ended = ClientError("unavailable", "The sign-in reached its time limit")
+                    ended.failure = step
+                    if self._note_exchange(about, began, ended) and self.destination == about:
+                        return {"state": "unavailable", "failure": step}
                 elif step == "answered":
                     self._note_exchange(about, began)
                 return {"state": "unavailable"}

@@ -64,6 +64,13 @@ def unavailable(failure=None, *, refusal=None):
     return error
 
 
+def _unreached(error):
+    """The class is kept: closing the connections can still reach the caller's time limit."""
+    failure = transport_failure(error)
+    exchange_step.set(failure)
+    return unavailable(failure)
+
+
 def not_sent(refusal=None):
     return ClientError(
         "not_sent",
@@ -704,14 +711,14 @@ class Upstream:
                     raise (not_sent() if isinstance(exc, httpx.ConnectError)
                            else outcome_unknown()) from None
                 if method != "GET" or attempt:
-                    raise unavailable(transport_failure(exc)) from None
+                    raise _unreached(exc) from None
             except httpx.PoolTimeout:
                 raise (not_sent() if send else NoTurn()) from None
             except httpx.ConnectTimeout as exc:
                 self._connection_failed()
-                raise (not_sent() if send else unavailable(transport_failure(exc))) from None
+                raise (not_sent() if send else _unreached(exc)) from None
             except httpx.HTTPError as exc:
-                raise (outcome_unknown() if send else unavailable(transport_failure(exc))) from None
+                raise (outcome_unknown() if send else _unreached(exc)) from None
             except RuntimeError:
                 if not client.is_closed:
                     raise

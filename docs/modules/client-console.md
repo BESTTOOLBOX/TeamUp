@@ -1539,7 +1539,7 @@ never get a class from this rule; their codes and states are unchanged.
 
 | What happened | Class |
 | --- | --- |
-| `ssl.SSLCertVerificationError` anywhere in the exception's cause or context chain | `certificate_untrusted` |
+| `ssl.SSLCertVerificationError` anywhere in the exception's cause or context chain, also when the time limit of the sign-in ends the closing of the connections after it | `certificate_untrusted` |
 | Any other transport exception: name lookup failure, refused or reset connection, connect or read timeout, a response that breaks off or cannot be decoded as HTTP, a TLS handshake that fails for another reason (for example plain HTTP on the port) | `connection_failed` |
 | One of the Console's account checks (4 seconds) reaches its time limit before any answer | `connection_failed` |
 | A whole sign-in (15 seconds) reaches its time limit while it waits for the Server, for example because an answer trickles in | `connection_failed` |

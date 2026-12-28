@@ -9,10 +9,11 @@ import json
 import secrets
 import sys
 import threading
+import time
 from contextlib import asynccontextmanager, contextmanager, suppress
 
 import httpx
-from teamup_client import _console
+from teamup_client import _console, _upstream
 from teamup_client import main as client_main
 
 from tests._env import isolated_client_config, short_socket_dir
@@ -57,7 +58,26 @@ async def client(monkeypatch, profile):
             await daemon
 
 
+def causes(monkeypatch):
+    """What each attempt met, for the message of a failed comparison: types only."""
+    met = []
+    classify = _upstream.transport_failure
+
+    def recorded(error):
+        chain, current = [], error
+        while current is not None and len(chain) < 8:
+            chain.append(type(current).__name__)
+            current = current.__cause__ or current.__context__
+        met.append(" < ".join(chain))
+        return classify(error)
+
+    monkeypatch.setattr(_upstream, "transport_failure", recorded)
+    return met
+
+
 def test_a_running_https_client_tells_the_three_failures_from_a_rejected_password(tmp_path, monkeypatch):
+    met = causes(monkeypatch)
+
     async def scenario(root):
         trusted, unknown = Authority(root, "trusted"), Authority(root, "unknown")
         port = closed_port()
@@ -72,7 +92,10 @@ def test_a_running_https_client_tells_the_three_failures_from_a_rejected_passwor
                 return (await console.get("/api/destination")).json()
 
             async def attempt():
+                met.clear()
+                began = time.monotonic()
                 answer = await console.post("/api/login", json=CREDENTIALS)
+                met.append(f"{time.monotonic() - began:.1f} s")
                 return answer.status_code, answer.json(), await shown()
 
             def failed(failure):
@@ -82,14 +105,14 @@ def test_a_running_https_client_tells_the_three_failures_from_a_rejected_passwor
 
             assert await shown() == {"destination": destination}
             # 1. Nothing listens at the address.
-            assert await attempt() == failed("connection_failed")
+            assert await attempt() == failed("connection_failed"), met
             # 2. A listener whose certificate the profile's CA did not sign: nothing is sent.
             with listener(tls=unknown.server_context(), port=port) as (_port, seen):
-                assert await attempt() == failed("certificate_untrusted")
+                assert await attempt() == failed("certificate_untrusted"), met
                 assert seen == []
             # 3. A verified listener that is not a TeamUp Server.
             with listener(lambda _h: (502, b"<html>Bad gateway</html>"), tls=trusted.server_context(), port=port):
-                assert await attempt() == failed("server_unavailable")
+                assert await attempt() == failed("server_unavailable"), met
             # A Server that refuses the sign-in with a code about sessions has answered, so
             # the failure before it is over. That it ends no saved account is pinned in
             # test_console_failure.py: this Console offers a sign-in only without one.
@@ -155,6 +178,47 @@ def test_a_sign_in_whose_answer_trickles_in_until_the_time_limit_is_a_connection
             finally:
                 finished.set()
             assert [row["path"] for row in seen] == ["/v1/auth/login"]
+
+    with private_root(tmp_path) as root:
+        asyncio.run(scenario(root))
+
+
+def test_a_refused_certificate_stays_the_reason_when_the_time_limit_ends_the_closing(tmp_path, monkeypatch):
+    """The Client knows the reason by then, and "connection_failed" would send people to their network."""
+    monkeypatch.setattr(_console, "CONSOLE_LOGIN_SECONDS", 3600)
+    limits = []
+    timeout = asyncio.timeout
+
+    def recorded(delay):
+        limit = timeout(delay)
+        if delay == 3600:
+            limits.append(limit)
+        return limit
+
+    async def never_closed(_upstream):
+        [limit] = limits
+        limit.reschedule(asyncio.get_running_loop().time())
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio, "timeout", recorded)
+    monkeypatch.setattr(_upstream.Upstream, "end_requests", never_closed)
+
+    async def scenario(root):
+        trusted, unknown = Authority(root, "trusted"), Authority(root, "unknown")
+        with listener(tls=unknown.server_context()) as (port, seen):
+            origin = f"https://127.0.0.1:{port}"
+            write_profile(root / "client.json", {
+                "server_url": origin, "socket_path": str(root / "client.sock"), "ca_file": str(trusted.ca_file),
+            })
+            async with client(monkeypatch, root / "client.json") as console:
+                answer = await console.post("/api/login", json=CREDENTIALS)
+                assert (answer.status_code, answer.json()) == (
+                    503, {"state": "unavailable", "failure": "certificate_untrusted"},
+                )
+                assert (await console.get("/api/destination")).json() == {
+                    "destination": {"transport": "https", "origin": origin}, "failure": "certificate_untrusted",
+                }
+            assert seen == []
 
     with private_root(tmp_path) as root:
         asyncio.run(scenario(root))
