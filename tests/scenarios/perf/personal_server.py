@@ -175,7 +175,7 @@ def serving(data_dir):
 
 
 def last_release(data_dir, reference):
-    """Give the directory's database the schema of the last release, with everything in it."""
+    """Give the directory's database the schema of the last release, with everything in it. Returns its version."""
     def columns(database):
         return [row[1] for row in database.execute("PRAGMA table_info(rooms)")]
 
@@ -186,8 +186,9 @@ def last_release(data_dir, reference):
         for column in set(columns(database)) - set(columns(old)):
             database.execute(f"ALTER TABLE rooms DROP COLUMN {column}")
         assert columns(database) == columns(old)
-        database.execute(f"PRAGMA user_version = {int(recorded['user_version'])}")
+        database.execute(f"PRAGMA user_version = {(version := int(recorded['user_version']))}")
         database.commit()
+    return version
 
 
 def updates(ws, rounds):
@@ -195,12 +196,13 @@ def updates(ws, rounds):
     data_dir = ws.path("updated-data")
     desk = Desk(ws, "updated", data_dir)
     room = token = accounts = kept = None
+    released = 0
     for build in range(rounds + 1):
         python = installation(ws, f"build-{build}")
         desk.python = str(python)
         if build:
-            last_release(data_dir, ws.path(f"last-release-{build}.db"))
-            assert counts(data_dir) == (19, kept)
+            released = last_release(data_dir, ws.path(f"last-release-{build}.db"))
+            assert counts(data_dir) == (released, kept)
         with desk.console() as http:
             assert works(http)
             assert str(python.parent.parent) in serving(data_dir), "the old build still serves"
@@ -210,7 +212,7 @@ def updates(ws, rounds):
             assert desk.saved()["account_token"] == token and owner(data_dir) == accounts
         gone(data_dir)
         version, now = counts(data_dir)
-        assert version > 19 and now == (kept or now), (version, now, kept)
+        assert version > released and now == (kept or now), (version, now, kept)
         kept = now
     return rounds
 

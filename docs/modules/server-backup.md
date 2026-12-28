@@ -554,7 +554,7 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 
 **First look for a complete copy,** for example in the [scheduled backups](#backing-up-the-reconciliation-ledger-897). Put it at the place of the original and start the Server. If it is refused, or if there is no copy, go on here. If a Server update has just ended as `rollback_failed`, follow [these steps](server-update-worker.md#when-the-ledger-is-lost-for-good) instead.
 
-1. Stop the Server, and keep a copy of the database with its sidecars (`-wal` and `-shm`, if they are there), the ledger and the witness. After a crash the `-wal` file holds decisions that the main file lacks.
+1. Stop the Server, and keep a copy of the database with its sidecars (`-wal`, `-shm` and `-journal`, if they are there), the ledger and the witness. After a crash the `-wal` file holds decisions that the main file lacks.
 2. Put the newest copy of the ledger at the place of the original. Leave the witness there. If you have no copy, create an empty file. Either way the file must belong to the Server's user and have mode `0600`: a Server that cannot write it starts, and then refuses every decision.
 3. Run this once, on the database that you want to use. It may be the live database of the stopped Server or a restored one:
 

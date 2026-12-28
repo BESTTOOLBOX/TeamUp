@@ -482,7 +482,7 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 
 **请先寻找完整的副本，** 例如[定时备份](#备份对账账本897)中的副本。把它放到原始账本的位置，然后启动 Server。如果它被拒绝，或者没有副本，请按以下步骤操作。如果 Server 更新刚刚以 `rollback_failed` 结束，请改为按照[这些步骤](server-update-worker.md#when-the-ledger-is-lost-for-good)操作。
 
-1. 停止 Server，并保留数据库及其附属文件（`-wal` 和 `-shm`，如果存在）、账本和见证文件的副本。Server 崩溃后，`-wal` 文件中会有主文件缺少的决定。
+1. 停止 Server，并保留数据库及其附属文件（`-wal`、`-shm` 和 `-journal`，如果存在）、账本和见证文件的副本。Server 崩溃后，`-wal` 文件中会有主文件缺少的决定。
 2. 把最新的账本副本放到原始账本的位置，见证文件留在原处。如果没有副本，请创建一个空文件。无论哪种情况，该文件都必须属于 Server 的运行用户，权限为 `0600`：如果 Server 无法写入它，仍能启动，但之后会拒绝每一个决定。
 3. 对您要使用的数据库运行一次以下命令。它可以是已停止的 Server 的线上数据库，也可以是恢复出的数据库：
 
