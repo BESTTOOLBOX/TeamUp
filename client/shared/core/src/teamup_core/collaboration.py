@@ -14098,6 +14098,13 @@ class Collaboration:
                         if entry.seq in undone_removals or held["membership_id"] in revoked_memberships:
                             continue
                         members_to_check.append({"room_id": rid, "member_id": mid})
+                    state = _room_leader(connection, rid)
+                    if state is not None and state["leader_member_id"] == mid:
+                        # The membership is still there, as on the live departure of a
+                        # leader: the room never goes on naming somebody who is not a member.
+                        self._departing_room_leader(
+                            connection, state, notified_reconcile, reason="left", actor=mid
+                        )
                     cur = connection.execute(
                         "DELETE FROM room_members WHERE room_id = ? AND member_id = ?",
                         (rid, mid),
@@ -14217,6 +14224,16 @@ class Collaboration:
                             """,
                             (oid, *family),
                         ).fetchall():
+                            state = _room_leader(connection, stale["room_id"])
+                            if state is not None and state["leader_member_id"] == stale["member_id"]:
+                                # The membership is still there, as on the live departure
+                                # of a leader: the room never goes on naming somebody who
+                                # is not a member. The account left the trusted pool above,
+                                # so nobody that this revoke removes can succeed.
+                                self._departing_room_leader(
+                                    connection, state, notified_reconcile,
+                                    reason="left", actor=stale["member_id"],
+                                )
                             connection.execute(
                                 "DELETE FROM room_members WHERE room_id = ? AND member_id = ?",
                                 (stale["room_id"], stale["member_id"]),
@@ -14269,6 +14286,30 @@ class Collaboration:
                     replaying=True,
                 )
                 cleaned_accounts += 1
+            # A snapshot can already name a leader whose membership row it does not hold:
+            # the replays above only see the rows that are still there. The leadership of
+            # such a room ends here the way a departure of a leader ends it, so that no
+            # restored room goes on naming somebody who is not one of its members. An
+            # archived room is left alone, as the live succession leaves it: retiring a
+            # member ends its rows there too, and that is not damage.
+            for state in connection.execute(
+                """
+                SELECT l.* FROM room_leadership AS l JOIN rooms AS r USING (room_id)
+                WHERE l.leader_member_id IS NOT NULL AND r.archived_at IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM room_members AS rm
+                        WHERE rm.room_id = l.room_id AND rm.member_id = l.leader_member_id
+                    )
+                ORDER BY l.room_id
+                """
+            ).fetchall():
+                self._departing_room_leader(
+                    connection, state, notified_reconcile,
+                    reason="left", actor=state["leader_member_id"],
+                )
+                notified_reconcile.update(self._reconcile_room_roles(
+                    connection, state["room_id"], now_us, cause="restore_reconcile"
+                ))
             # Told as it is now that everything is applied. A room that a recorded closure
             # closed took its accounts from that entry, so there is nothing to check in it.
             closed = {str(entry.payload["room_id"]) for entry in entries if entry.kind == "private_room_closed"}

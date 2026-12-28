@@ -67,6 +67,7 @@ class Deployment:
         self.history = History()
         self.live = root / "live.db"
         database, accounts = prepared_database()
+        self.accounts = accounts
         self.live.write_bytes(database)
         self.open(self.live)
         self.members = {}
@@ -151,6 +152,33 @@ class Deployment:
             connection.execute("DELETE FROM room_log")
         self.history.tied.clear()
 
+    def wake(self, user: str) -> None:
+        """A heartbeat, which is what makes a member available."""
+        self.svc.record_leadership_heartbeat(self.members[user][1])
+
+    def trust(self, user: str, room: str) -> None:
+        """Put the member's account into the room's trusted pool, as its leader does."""
+        room_id = self.rooms[room]
+        pool = self.svc.room_trusted_pool(self.members["alice"][1], room_id)
+        self.svc.update_trusted_pool_directly(
+            self.accounts["alice"].session, room_id, pool["policy_revision"],
+            [self.accounts[user].owner_id], [],
+        )
+
+    def hand_over(self, user: str, room: str) -> None:
+        """Make another member the leader, as the room's leader does."""
+        room_id, member_id = self.key(user, room)
+        self.wake(user)
+        epoch = self.svc.room_leadership_candidates(self.members["alice"][1], room_id)["leadership_epoch"]
+        self.svc.handoff_room_leadership(
+            self.members["alice"][1], room_id, epoch, "choose",
+            member_id=member_id, membership_id=memberships(self.live)[(room_id, member_id)],
+        )
+
+    def leave(self, user: str, room: str) -> None:
+        """End a membership the way a leader's own membership ends."""
+        self.svc.leave_room(self.members[user][1], self.rooms[room])
+
     def entries(self) -> list:
         with closing(sqlite3.connect(self.live)) as connection:
             (deployment,) = connection.execute("SELECT deployment_id FROM deployment_identity").fetchone()
@@ -193,6 +221,36 @@ def memberships(database: Path) -> dict[Key, str]:
                 "SELECT room_id, member_id, membership_id FROM room_members"
             )
         }
+
+
+def roles(database: Path, room_id: str) -> tuple:
+    """What one room's leadership row says: who leads, who led before it, the deputy and
+    its source, the emergency deputy, the recorded acting leader and the epoch."""
+    with closing(sqlite3.connect(database)) as connection:
+        return connection.execute(
+            """
+            SELECT leader_member_id, previous_member_id, deputy_member_id, deputy_source,
+                emergency_member_id, acting_member_id, leadership_epoch
+            FROM room_leadership WHERE room_id = ?
+            """,
+            (room_id,),
+        ).fetchone()
+
+
+def named_leader(database: Path, room_id: str) -> str | None:
+    return roles(database, room_id)[0]
+
+
+def members_of(database: Path, room_id: str) -> set[str]:
+    return {member for room, member in memberships(database) if room == room_id}
+
+
+def lose_leader_row(database: Path, room_id: str, member_id: str) -> None:
+    """Take the leader's membership row out of a database, as a restore before this fix left it."""
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "DELETE FROM room_members WHERE room_id = ? AND member_id = ?", (room_id, member_id)
+        )
 
 
 @pytest.mark.parametrize("room", ["private", "public"])
@@ -520,3 +578,149 @@ def test_generated_histories_agree_with_the_model(tmp_path: Path) -> None:
         root.mkdir()
         seen |= check_history(root, seed)
     assert seen == {"member", "rejoined", "removed", "named"}
+
+
+# --- A removed leader is never left named (#836) ---------------------------------------
+
+
+def test_a_replayed_removal_of_the_leader_ends_as_the_live_removal_does(tmp_path: Path) -> None:
+    """The snapshot names bobby as leader; a later ledger entry revokes that membership."""
+    world = Deployment(tmp_path)
+    world.join("bobby", "public")
+    world.trust("bobby", "public")
+    world.hand_over("bobby", "public")
+    world.wake("alice")
+    room_id, removed = world.key("bobby", "public")
+    assert named_leader(world.live, room_id) == removed
+    backup = world.backup()
+
+    world.leave("bobby", "public")
+    live = roles(world.live, room_id)
+    assert live[0] is not None and live[0] != removed
+
+    summary = world.restore(backup)
+
+    assert summary["applied_membership_revocations"] == 1
+    assert removed not in members_of(world.live, room_id)
+    leader = named_leader(world.live, room_id)
+    assert leader is None or leader in members_of(world.live, room_id)
+    assert roles(world.live, room_id) == live
+
+
+def test_a_replayed_removal_without_a_successor_leaves_the_room_vacant(tmp_path: Path) -> None:
+    """Nobody can succeed, so the room names nobody rather than a member who is gone."""
+    world = Deployment(tmp_path)
+    world.join("bobby", "public")
+    world.trust("bobby", "public")
+    world.hand_over("bobby", "public")
+    world.leave("alice", "public")
+    room_id, removed = world.key("bobby", "public")
+    assert named_leader(world.live, room_id) == removed
+    assert members_of(world.live, room_id) == {removed}
+    backup = world.backup()
+
+    world.leave("bobby", "public")
+    live = roles(world.live, room_id)
+    assert live[0] is None
+
+    world.restore(backup)
+
+    assert members_of(world.live, room_id) == set()
+    assert named_leader(world.live, room_id) is None
+    assert roles(world.live, room_id) == live
+
+
+def test_a_removed_leader_who_joins_again_is_an_ordinary_member(tmp_path: Path) -> None:
+    """An invitation after the restore admits the member again, and nothing more."""
+    world = Deployment(tmp_path)
+    world.join("bobby", "private")
+    world.trust("bobby", "private")
+    world.hand_over("bobby", "private")
+    world.wake("alice")
+    room_id, removed = world.key("bobby", "private")
+    backup = world.backup()
+
+    world.leave("bobby", "private")
+    live = roles(world.live, room_id)
+
+    world.restore(backup)
+    assert removed not in members_of(world.live, room_id)
+    assert named_leader(world.live, room_id) != removed
+    assert roles(world.live, room_id) == live
+
+    world.join("bobby", "private")
+
+    assert world.inside("bobby", "private")
+    assert named_leader(world.live, room_id) == live[0]
+    assert named_leader(world.live, room_id) != removed
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_snapshot_that_already_lost_the_leader_is_put_right(tmp_path: Path, recorded: bool) -> None:
+    """The replays see only the rows that are still there, so the room is put right at the end."""
+    world = Deployment(tmp_path)
+    world.join("bobby", "public")
+    world.trust("bobby", "public")
+    world.hand_over("bobby", "public")
+    world.wake("alice")
+    room_id, removed = world.key("bobby", "public")
+    backup = world.backup()
+    if recorded:
+        world.leave("bobby", "public")  # the ledger entry of a removal the snapshot lacks
+    lose_leader_row(backup.path, room_id, removed)
+
+    summary = world.restore(backup)
+
+    assert summary["applied_membership_revocations"] == 0
+    leader = named_leader(world.live, room_id)
+    assert leader is None or leader in members_of(world.live, room_id)
+    assert leader == world.members["alice"][0]
+
+
+def test_a_snapshot_whose_room_has_no_members_names_nobody(tmp_path: Path) -> None:
+    """Nobody is left to succeed, so the room names nobody."""
+    world = Deployment(tmp_path)
+    world.join("bobby", "public")
+    world.trust("bobby", "public")
+    world.hand_over("bobby", "public")
+    world.leave("alice", "public")
+    room_id, removed = world.key("bobby", "public")
+    backup = world.backup()
+    lose_leader_row(backup.path, room_id, removed)
+
+    world.restore(backup)
+
+    assert members_of(world.live, room_id) == set()
+    assert named_leader(world.live, room_id) is None
+
+
+def test_a_vacant_room_is_filled_by_the_ranking_when_the_removed_leader_joins_again(
+    tmp_path: Path,
+) -> None:
+    """The restore leaves no stale row, so the rejoin is an ordinary vacancy fill.
+
+    With no eligible successor the room is vacant after the restore. The removed leader
+    who joins again is then ranked like any other member, exactly as on the live Server:
+    the leadership comes from the ranking, never from the row the restore took away.
+    """
+    world = Deployment(tmp_path)
+    world.join("bobby", "public")
+    world.trust("bobby", "public")
+    world.hand_over("bobby", "public")
+    world.leave("alice", "public")
+    room_id, removed = world.key("bobby", "public")
+    backup = world.backup()
+
+    world.leave("bobby", "public")
+    assert named_leader(world.live, room_id) is None
+    world.wake("bobby")
+    world.join("bobby", "public")
+    live = roles(world.live, room_id)
+    assert live[0] == removed
+
+    world.restore(backup)
+    assert named_leader(world.live, room_id) is None
+    world.wake("bobby")
+    world.join("bobby", "public")
+
+    assert roles(world.live, room_id) == live
