@@ -166,13 +166,39 @@ def test_a_shared_server_starts_again_after_a_kill(tmp_path, keep_shm):
         assert database.execute("SELECT x FROM kept").fetchall() == [("committed",)]
 
 
+OURS = ["deployment_identity", "members", "rooms"]
+
+
 def test_a_room_alone_keeps_a_database_shared(tmp_path):
     with closing(sqlite3.connect(tmp_path / "team.sqlite3")) as database:
         database.row_factory = sqlite3.Row
-        database.execute("CREATE TABLE rooms (room_id TEXT)")
+        for table in OURS:
+            database.execute(f"CREATE TABLE {table} (member_id TEXT)")
         assert core._unused_database(database) is True
         database.execute("INSERT INTO rooms VALUES ('r')")
         assert core._unused_database(database) is False
+
+
+@pytest.mark.parametrize("statements, unused", [
+    ([], True),
+    (["PRAGMA journal_mode = WAL"], True),  # A first start that was cut off.
+    ([f"CREATE TABLE {name} (member_id TEXT)" for name in OURS], True),
+    ([f"CREATE TABLE {name} (member_id TEXT)" for name in OURS[1:]], False),
+    (["PRAGMA user_version = 7"], False),
+    (["PRAGMA application_id = 7"], False),
+    ([f"CREATE TABLE {name} (member_id TEXT, owner_id TEXT, username TEXT)"
+      for name in [*OURS, "accounts", "local_owner"]], False),
+])
+def test_another_programs_or_a_damaged_database_is_not_unused(tmp_path, statements, unused):
+    path = tmp_path / "team.sqlite3"
+    with closing(sqlite3.connect(path)) as database:
+        for statement in statements:
+            database.execute(statement)
+        database.commit()
+    if unused:
+        Collaboration.require_personal_database(path)
+    else:
+        assert code(Collaboration.require_personal_database, path) == "personal_database_required"
 
 
 def test_a_token_that_is_not_a_live_owner_session_is_replaced(personal):
@@ -196,6 +222,15 @@ def test_another_server_has_no_proof_routes(tmp_path):
     with live_server(tmp_path / "team.sqlite3") as (http, _):
         for route in ("challenge", "session"):
             assert http.post(f"/v1/personal/{route}", json={}).status_code == 404
+
+
+def test_a_system_without_a_peer_check_is_refused(monkeypatch, capsys, tmp_path):
+    from teamup_server import personal as mode_module
+
+    monkeypatch.setattr(sys, "platform", "freebsd14")
+    with pytest.raises(SystemExit) as stop:
+        mode_module.arguments(["--data-dir", os.fspath(tmp_path / "data")])
+    assert stop.value.code == 2 and "which user" in capsys.readouterr().err
 
 
 def test_native_windows_is_refused(monkeypatch, capsys, tmp_path):

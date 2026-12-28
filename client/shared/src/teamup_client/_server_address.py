@@ -3,6 +3,8 @@
 import hashlib
 from dataclasses import dataclass, replace
 
+_PERSONAL = "personal Server in "
+
 
 @dataclass(frozen=True)
 class ServerAddress:
@@ -29,6 +31,9 @@ def transport_address(config) -> ServerAddress:
     """What the transport in use says by itself, whatever the profile has frozen."""
     url, server_socket = config.server_url, getattr(config, "server_socket", None)
     ssh = getattr(config, "managed_ssh", None)
+    if (directory := getattr(config, "personal_server", None)) is not None:
+        key = hashlib.sha256(f"personal\0{directory}".encode()).hexdigest()
+        return ServerAddress(key, _PERSONAL + str(directory), key)
     if server_socket is None:
         return ServerAddress(url, url, url)
     if ssh is None:
@@ -56,6 +61,11 @@ def transport_address(config) -> ServerAddress:
     )
 
 
+def names_personal(label: str | None) -> bool:
+    """Whether an address with this label is a personal Server's (#574)."""
+    return label is not None and label.startswith(_PERSONAL)
+
+
 def frozen_scope(config) -> WorkspaceScope | None:
     """The frozen keys, if they cover the address in use. An edited address has its own."""
     scope = getattr(config, "workspace_scope", None)
@@ -80,6 +90,8 @@ def rooms_profile(config) -> str:
     scope = frozen_scope(config)
     if scope is not None:
         return scope.rooms
+    if getattr(config, "personal_server", None) is not None:
+        return transport_address(config).key  # Never that of a forwarded socket at the same path.
     if getattr(config, "managed_ssh", None) is not None:
         return config.remember_scope
     socket = getattr(config, "server_socket", None) or ""
