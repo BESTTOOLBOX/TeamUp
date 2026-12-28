@@ -565,7 +565,7 @@ class RoomCommands[ActiveBinding: Binding]:
         for one that never happened and send it again. Any other command stays
         `not_found`: one the Client never saw, another agent's included, one it stored
         without a receipt, one under the same retry key for a different request, one the
-        Server rejected and one whose result was already released.
+        Server rejected and one without a retry key whose result was already returned.
         """
         if self._binding_current(binding):
             return
