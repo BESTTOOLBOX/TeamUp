@@ -13651,6 +13651,8 @@ class Collaboration:
                 "Reconciliation blocked: the ledger is complete, so there is no loss to accept. Nothing was "
                 "changed. Run the command again without --accept-incomplete-ledger."
             )
+        # ``check`` has counted a whole last record that lacks only its newline, with the newline.
+        # So its head is also the head after the mending below.
         lost = _LostEntries(
             tuple(missing), check.head, lacking,
             applied_all_that_is_missing(recorded.own, recorded.witness, missing, check.head),

@@ -1577,8 +1577,17 @@ def test_a_folder_that_is_not_private_names_the_witness_too(world, monkeypatch):
         raise PrivatePathError("acl_not_private")
 
     monkeypatch.setattr(ledger_repair, "require_windows_private", refuse)
-    with pytest.raises(ValueError, match=r"Move the ledger and its witness ledger\.jsonl\.head together"):
-        ledger_repair.require_private_folder(world.ledger)
+    link = world.path / "link"
+    try:
+        link.symlink_to(world.ledger)
+    except OSError:  # Windows allows links only to some accounts
+        link = world.ledger
+    for named in (world.ledger, link):  # a link has no witness beside it
+        with pytest.raises(ValueError) as refused:
+            ledger_repair.require_private_folder(named)
+        assert f"Move the ledger {world.ledger.resolve()} and its witness ledger.jsonl.head together" in str(
+            refused.value
+        )
 
 
 def test_a_torn_line_alone_is_no_loss(world):

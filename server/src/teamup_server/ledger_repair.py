@@ -63,13 +63,14 @@ _ADVICE = {
 
 def require_private_folder(ledger: Path) -> None:
     """On Windows a saved line gets the access rules of the ledger's folder."""
+    ledger = ledger.resolve()  # The witness is beside the file itself, not beside a link to it.
     try:
-        require_windows_private(ledger.resolve().parent)
+        require_windows_private(ledger.parent)
     except PrivatePathError as exc:
         raise ValueError(
             f"{exc.category}: the removed line is saved in the ledger's folder, which is "
-            f"not private to your account. Nothing was changed. Move the ledger and its witness {ledger.name}.head "
-            "together to a private folder first"
+            f"not private to your account. Nothing was changed. Move the ledger {ledger} and its witness "
+            f"{ledger.name}.head together to a private folder first"
         ) from None
 
 
