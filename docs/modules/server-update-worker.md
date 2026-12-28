@@ -131,6 +131,8 @@ Set `TEAMUP_SERVER_UPDATE_SOCKET` in the application unit to the worker's config
 
    It prints the job, which files hold the candidate's writes, and what would be done.
 3. Run the same command with `--apply`. After an interruption or a failure, run it again; it goes on where it stopped.
+
+   For closed private rooms, the time since the snapshot counts, also while the Server was off. Content whose [time](room-archive.md#after-a-restore) has passed by then is purged from the restored database. The job directory still holds the databases from before.
 4. If the application service runs with `--reconciliation-ledger`, step 3 has [replayed the ledger](#rollback-and-the-reconciliation-ledger) with the previous release. The command prints the path of the result and the names of the lists to check. Do what [What to check afterwards](#rollback-and-the-reconciliation-ledger) says when the Server runs again.
 
    - **If step 3 asks for the ledger,** the job is from an older worker, which did not record it. Look at the start command of the service. Add `--ledger /absolute/reconciliation.jsonl` with the path after `--reconciliation-ledger` there, or `--no-ledger` if the service has no such option. Use `--ledger` also if the file has moved.

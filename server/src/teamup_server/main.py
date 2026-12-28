@@ -201,6 +201,7 @@ def _compose(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if collaboration.ledger_recorded is not None:  # said here, because uvicorn has set up its log now
             logging.getLogger("uvicorn.error").info(collaboration.ledger_recorded)
+        collaboration.leave_out_time_off()  # Before anything judges a room.
         collaboration.start_liveness()
         try:
             collaboration.hold_database_open()
@@ -557,6 +558,8 @@ def main() -> None:
                 record_access_decisions=args.record_access_decisions,
             ) as core:
                 account_cli.check_recording(args, core)
+                if args.command == "disable":
+                    core.leave_out_time_off()  # It judges the private rooms that trusted the account.
                 account_cli.run(args, core)
         except (ValueError, CollaborationError, PrivatePathError) as exc:
             parser.error(str(exc))

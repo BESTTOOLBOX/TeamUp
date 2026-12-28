@@ -290,7 +290,7 @@ A hidden room can become an ordinary private room again. Nothing written while i
 **Hiding it again** is the usual conversion: whoever is inside or trusted then is listed. The earlier list and grants do not return. Two details:
 
 - **Every forced removal counts again**, also one from before or during the first hidden period, and also when a trusted human had let the account back in. The Server keeps the record that it uses until the room is purged. The converting human sees `fenced: true` and can lift it.
-- **Child rooms that closed before stay ordinary**, as in every conversion. A person who was taken off the first list can go on reading such a room until its purge, within a day of its closing.
+- **Child rooms that closed before stay ordinary**, as in every conversion. A person who was taken off the first list can go on reading such a room until its purge, within a day of its closing. [Time without the Server](room-archive.md#time-without-the-server) does not count toward that day.
 
 ## Child rooms
 
@@ -427,7 +427,7 @@ What a restore gives, where **H1** is the first hiding or the creation of a hidd
 
 Stated limits:
 
-- **A room that was opened and then closed** can be lost. A backup from the hidden period holds it as hidden, one from before that period has it hidden by the replay, and the ledger only says that it closed. It is closed in the restored database and hidden with the old list, so an account that was trusted later cannot read or revive it. The restore does not open it: the closure could come from a trial of a backup that was given up. `hidden_rooms_to_check` names it, also a child. To keep such a room, restore a backup from after the opening before the room's 24 hours are over.
+- **A room that was opened and then closed** can be lost. A backup from the hidden period holds it as hidden, one from before that period has it hidden by the replay, and the ledger only says that it closed. It is closed in the restored database and hidden with the old list, so an account that was trusted later cannot read or revive it. The restore does not open it: the closure could come from a trial of a backup that was given up. `hidden_rooms_to_check` names it, also a child. To keep such a room, restore a backup from after the opening before the room's 24 hours are over. The restore uses the deadline in the ledger, so for it these hours [also run while the Server is off](server-backup.md#rooms-after-a-restore-936).
 - **A closed child of the first period** that the backup holds as hidden stays hidden, under the list of the second hiding.
 - **A first hiding that failed, was repeated and was then undone** is still in the ledger and was never noted. A restore of the open room hides it again.
 - **A trial of an old backup that was given up** can have hidden the room a second time. Over a backup that is already hidden, its entry adds nobody to the list of the backup. But the revokes that it replaces are not applied to that list, so an account that was revoked in the live room can stay if the trial had let it in again. Over a backup from before the first hiding, the trial's list decides, and can name somebody from the backup whom the live hiding had left out. The trial's entry can also make somebody whom the backup has inside a trusted account. The room is in `hidden_rooms_to_check` in all these cases.

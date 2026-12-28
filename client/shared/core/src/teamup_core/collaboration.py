@@ -328,6 +328,10 @@ _VISIBLE_TASK = """
     )
 """
 _ROOM_IDLE_MICROS = 24 * 60 * 60 * 1_000_000
+# Time without the Server (room-archive.md#time-without-the-server): how old the record gets
+# before it is renewed, and how much of the time between two records counts at most.
+_RUNNING_RECORD_MICROS = 15 * 1_000_000
+_RUNNING_COUNTED_MICROS = 60 * 1_000_000
 _ROOM_ARCHIVE_BATCH = 100
 # Purge of expired private rooms (room-archive.md#purge-in-bounded-batches-824).
 _PURGE_BATCH_ROWS = 1_000
@@ -3049,6 +3053,8 @@ class Collaboration:
         self._storage_release_failed = False
         # The Server's idle connection; see hold_database_open.
         self._serving = False
+        # Whether write transactions keep the record of the running time; see leave_out_time_off.
+        self._records_running = False
         self._held_connection: sqlite3.Connection | None = None
         self._checkpoint_due = False
         self._checkpointed_at = monotonic()
@@ -3081,6 +3087,8 @@ class Collaboration:
         self._write_lock = Lock()
         # The running write turn: its method's name and its monotonic start.
         self._write_turn: tuple[str, float] | None = None
+        # In a write transaction of a serving Server, the one time that everything in it uses.
+        self._transaction_time: ContextVar[datetime | None] = ContextVar("transaction_time", default=None)
         self._command_transaction: ContextVar[_CommandTransaction | None] = ContextVar(
             "room_command_transaction", default=None
         )
@@ -3464,6 +3472,15 @@ class Collaboration:
                 connection.execute("PRAGMA user_version = 19")
             self._migrate_access_decisions(connection)
             self._migrate_room_visibility(connection)
+            # An earlier release ignores this table, so the schema version stays.
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS server_running (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    recorded_us INTEGER NOT NULL
+                )
+                """
+            )
             if version < 20:
                 # A binary that predates hidden rooms would list them in the directory,
                 # so it must refuse this database (room-visibility.md#migration).
@@ -4683,6 +4700,97 @@ class Collaboration:
         if connection is not None:
             connection.close()
 
+    def leave_out_time_off(self) -> None:
+        """Move the room deadlines by the time without the Server, now and from here on.
+
+        The Server calls this before it serves, and an offline command before it judges a
+        room. From then on every write transaction does the same before anything else
+        (room-archive.md#time-without-the-server).
+        """
+        self._records_running = True
+        with self._transaction(write=True):
+            pass  # The transaction itself does the work.
+
+    def _keep_running_record(self, connection: sqlite3.Connection) -> None:
+        now_us = _utc_micros(self._now_datetime())
+        record = connection.execute("SELECT recorded_us FROM server_running").fetchone()
+        last_us = self._last_trace_of_running(connection, now_us) if record is None else record[0]
+        passed = 0 if last_us is None else now_us - last_us
+        if record is not None and -_RUNNING_COUNTED_MICROS <= passed < _RUNNING_RECORD_MICROS:
+            return
+        time_off = passed if passed < 0 else max(0, passed - _RUNNING_COUNTED_MICROS)
+        if time_off:
+            self._move_room_deadlines(connection, time_off, now_us)
+        self._write_running_record(connection, now_us)
+
+    @staticmethod
+    def _write_running_record(connection: sqlite3.Connection, now_us: int) -> None:
+        connection.execute(
+            "INSERT INTO server_running VALUES (1, ?) "
+            "ON CONFLICT (singleton) DO UPDATE SET recorded_us = excluded.recorded_us",
+            (now_us,),
+        )
+
+    @staticmethod
+    def _last_trace_of_running(connection: sqlite3.Connection, now_us: int) -> int | None:
+        """When an earlier release, which kept no record, last ran as far as the data shows."""
+        return connection.execute(
+            """
+            SELECT MAX(at) FROM (
+                SELECT MAX(observed_at) AS at FROM leadership_heartbeats WHERE observed_at <= ?1
+                UNION ALL SELECT teamup_expiry_micros(at) FROM (
+                    SELECT at FROM room_log ORDER BY log_id DESC LIMIT 1)
+                UNION ALL SELECT teamup_expiry_micros(created_at) FROM (
+                    SELECT created_at FROM messages ORDER BY message_id DESC LIMIT 1)
+            ) WHERE at <= ?1
+            """,
+            (now_us,),
+        ).fetchone()[0]
+
+    @staticmethod
+    def _move_room_deadlines(connection: sqlite3.Connection, time_off: int, now_us: int) -> None:
+        """Move the four room deadlines by ``time_off``, which is negative after a step back.
+
+        A move forward makes no deadline earlier, and none later than its full time from now.
+        """
+        def moved(column: str) -> str:
+            return f"CASE WHEN ?1 < 0 THEN {column} + ?1 ELSE MAX({column}, MIN({column} + ?1, ?2)) END"
+
+        connection.execute(
+            f"UPDATE rooms SET last_chat_at = {moved('last_chat_at')} WHERE archived_at IS NULL",
+            (time_off, now_us),
+        )
+        connection.execute(
+            f"UPDATE rooms SET leadership_grace_deadline_us = {moved('leadership_grace_deadline_us')} "
+            "WHERE archived_at IS NULL AND leadership_grace_deadline_us IS NOT NULL",
+            (time_off, now_us + _PRIVATE_GRACE_MICROS),
+        )
+        # Without the old offer the leader is told of the new deadline.
+        connection.execute(
+            f"UPDATE child_rooms SET expires_us = {moved('expires_us')}, "
+            "offered_epoch = NULL, offered_member_id = NULL "
+            "WHERE room_id IN (SELECT room_id FROM rooms WHERE archived_at IS NULL)",
+            (time_off, now_us + _CHILD_LEASE // timedelta(microseconds=1)),
+        )
+        # A negative deadline belongs to a purge that has begun. A step back can only make one
+        # negative that had passed already, and a passed deadline stays passed.
+        waiting = "archived_at IS NOT NULL AND purged_at IS NULL AND production_expires_us > 0"
+        connection.execute(
+            f"UPDATE rooms SET production_expires_us = {moved('production_expires_us')} WHERE {waiting}",
+            (time_off, now_us + _PRIVATE_PRODUCTION_RETENTION_MICROS),
+        )
+        connection.create_function(
+            "teamup_rfc3339", 1, lambda at: _rfc3339(_EPOCH + timedelta(microseconds=at)), deterministic=True
+        )
+        connection.execute(
+            f"""
+            UPDATE room_control_notices SET expires_at = teamup_rfc3339(r.production_expires_us),
+                detail = json_set(detail, '$.production_expires_at', teamup_rfc3339(r.production_expires_us))
+            FROM (SELECT room_id, production_expires_us FROM rooms WHERE {waiting}) AS r
+            WHERE room_control_notices.room_id = r.room_id AND kind = 'private_room_closed'
+            """
+        )
+
     def hold_database_open(self) -> None:
         """Server startup: keep one idle connection open until ``close``.
 
@@ -4884,6 +4992,7 @@ class Collaboration:
             self._take_write_turn() if write else nullcontext(),
             closing(connection),
         ):
+            fixed_time = None
             try:
                 if write:
                     self._verify_storage()
@@ -4894,6 +5003,10 @@ class Collaboration:
                 grouped = write and self._room_changes_ready
                 if grouped:
                     begin_room_change_group(connection, self._new_id)
+                if write and self._records_running:
+                    # A computer that sleeps after the record is read must not judge a room by the later time.
+                    fixed_time = self._transaction_time.set(self._now_datetime())
+                    self._keep_running_record(connection)
                 yield connection
                 if grouped:
                     end_room_change_group(connection)
@@ -4914,6 +5027,9 @@ class Collaboration:
             except BaseException:
                 connection.rollback()
                 raise
+            finally:
+                if fixed_time is not None:
+                    self._transaction_time.reset(fixed_time)
 
     @contextmanager
     def _take_write_turn(self) -> Iterator[None]:
@@ -4968,6 +5084,8 @@ class Collaboration:
         return self._id_factory(f"{purpose}:{index}")
 
     def _now_datetime(self) -> datetime:
+        if fixed := self._transaction_time.get():
+            return fixed
         value = self._clock()
         if value.tzinfo is None:
             value = value.replace(tzinfo=UTC)
@@ -13774,8 +13892,9 @@ class Collaboration:
             check = HeadCheck(recorded.required)
             entries = load_and_verify_ledger(ledger, expected_deployment_id=self._deployment_id, check=check)
             if lost is not None and lost.proven:
-                # Nothing is replayed and nothing ends. Without a ledger the Server may have been
-                # down for days, and then every open room would close at its start.
+                # Nothing is replayed and nothing ends. People get the full time to come back, as
+                # after every restore. The running record stays as it is: from it, the next start
+                # gives the closed rooms the time back that passed without the Server.
                 with self._transaction(write=True) as connection:
                     require_unchanged(connection)
                     now_dt = self._now_datetime()
@@ -13921,7 +14040,10 @@ class Collaboration:
                             applied_closures += 1
                         elif (
                             room["production_expires_us"] is None
-                            or room["production_expires_us"] > orig_exp
+                            # The snapshot's own deadline of this closure counts: time without
+                            # the Server can have moved it (room-archive.md#after-a-restore).
+                            or room["archived_at"] != payload["archived_at"]
+                            and room["production_expires_us"] > orig_exp
                         ):
                             connection.execute(
                                 "UPDATE rooms SET production_expires_us = ? WHERE room_id = ?",
@@ -14162,6 +14284,7 @@ class Collaboration:
                 self._forget_lost_decisions(connection, entries, lost)
                 self._end_all_access(connection, now_us, now_text, notified_reconcile)
             self._restart_open_room_deadlines(connection, now_us)
+            self._write_running_record(connection, now_us)
             lost_rooms = self._close_untrusted_rooms(connection, now_dt, notified_reconcile)
             # Also told as it is now: a later entry can have ended an account, a member or a room.
             enabled = {row["username"] for row in self._accounts(connection)}

@@ -190,6 +190,37 @@ class Installation:
             timeout=PROCESS_START_TIMEOUT,
         )
 
+    def close_a_room_before_an_outage(self):
+        """A private room closed three days ago, and the Server was off from then on (#936)."""
+        code = (
+            "import sys\nfrom datetime import UTC, datetime, timedelta\n"
+            "from teamup_core.collaboration import Collaboration\n"
+            "then = datetime.now(UTC) - timedelta(days=3)\n"
+            "core = Collaboration(sys.argv[1], {}, clock=lambda: then,\n"
+            "                     reconciliation_ledger_path=sys.argv[3] or None)\n"
+            "session = core.login('operator', sys.argv[2], 'enrollment')['access_token']\n"
+            "member = 'A' * 43\n"
+            "core.enroll(session, harness_instance_id='h', session_key='s', member_token=member,\n"
+            "            name='Lead', description='Leads.')\n"
+            "room = core.create_room(member, 'Closed', rules='R', protocol='P', visibility='private')['room_id']\n"
+            "core.confirm_board(member, room, core.read_board(member, room)['version'])\n"
+            "core.send_message(member, room, 'one', 'keep this')\n"
+            "core.archive_room(member, room)\ncore.close()\n"
+        )
+        ledger = str(self.ledger) if self.ledger.exists() else ""
+        subprocess.run(
+            [sys.executable, "-c", code, self.live, PASSWORDS["operator"], ledger], check=True,
+            env={**minimal_env(), "PYTHONPATH": os.pathsep.join(SOURCES)},
+            timeout=PROCESS_START_TIMEOUT,
+        )
+
+    def closed_room(self):
+        """The hours that the closed room has left, and its content."""
+        with closing(sqlite3.connect(self.live)) as database:
+            [(deadline, purged)] = database.execute("SELECT production_expires_us, purged_at FROM rooms")
+            assert purged is None
+            return deadline / 3.6e9 - time.time() / 3600, database.execute("SELECT text FROM messages").fetchall()
+
     def start(self):
         subprocess.run(self.config.start_command, check=True, timeout=PROCESS_START_TIMEOUT)
         deadline = time.monotonic() + PROCESS_START_TIMEOUT
@@ -287,6 +318,7 @@ def test_an_account_disabled_by_the_failed_candidate_stays_disabled(every_case, 
 
     def check(folder, case):
         site = Installation(folder, ledger=case != "no ledger")
+        site.close_a_room_before_an_outage()
         site.start()
         try:
             worker = site.worker(monkeypatch)
@@ -296,7 +328,7 @@ def test_an_account_disabled_by_the_failed_candidate_stays_disabled(every_case, 
 
                 def damage():
                     stop()
-                    if site.ledger.read_text():
+                    if "account_disabled" in site.ledger.read_text():
                         with site.ledger.open("a") as file:
                             file.write('{"torn')
 
@@ -327,6 +359,9 @@ def test_an_account_disabled_by_the_failed_candidate_stays_disabled(every_case, 
                 record = json.loads((directory / reconciliation.RECORD).read_text())
                 assert record["result"]["applied_account_disables"] == 1
                 assert record["to_check"] == {}
+            # The outage before the update still does not count (room-archive.md#after-a-restore).
+            left, content = site.closed_room()
+            assert 23.5 < left < 24 and content == [("keep this",)]
         finally:
             site.stop()
 
