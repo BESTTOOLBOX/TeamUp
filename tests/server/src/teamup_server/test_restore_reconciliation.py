@@ -288,3 +288,50 @@ def test_a_ledger_with_a_kind_this_release_does_not_know_is_refused(tmp_path: Pa
         ReconciliationLedger(tmp_path / "new.jsonl", deployment).append(
             "credential_revoked", record["payload"], "2026-12-26T00:00:00Z"
         )
+
+
+def test_a_restore_leaves_an_archived_room_that_names_a_retired_leader_alone(tmp_path: Path) -> None:
+    """Retiring a member ends its rows in archived rooms too, and the live succession skips
+    those rooms, so an archived room that names a leader who is not a member is not damage."""
+    clock = _Clock(datetime(2026, 12, 13, 12, 0, tzinfo=UTC))
+    live = tmp_path / "live.db"
+    source = Collaboration(live, {}, clock=clock)
+    for username in ("alice", "bob"):
+        source.create_account(username, "a sufficiently long password")
+    alice = source.login("alice", "a sufficiently long password")["access_token"]
+    bob = source.login("bob", "a sufficiently long password")["access_token"]
+    lead = _enroll(source, alice, "Alice")
+    other = _enroll(source, bob, "Bob")
+    room = source.create_room(lead["token"], "Project", None, None)["room_id"]
+    source.join_room(other["token"], room)
+    source.archive_room(lead["token"], room)
+    source.retire_self(lead["token"])
+
+    backup = tmp_path / "backup.db"
+    _snapshot_sqlite(live, backup)
+    clock.advance(hours=48)
+    restored = Collaboration(backup, {}, clock=clock)
+
+    def state(database: Path) -> tuple:
+        with sqlite3.connect(database) as connection:
+            return (
+                connection.execute(
+                    "SELECT COUNT(*) FROM messages WHERE room_id = ?", (room,)
+                ).fetchone()[0],
+                connection.execute(
+                    "SELECT COUNT(*) FROM room_log WHERE room_id = ?", (room,)
+                ).fetchone()[0],
+                connection.execute("SELECT COUNT(*) FROM inbox_events").fetchone()[0],
+                tuple(connection.execute(
+                    "SELECT leader_member_id, leadership_epoch FROM room_leadership WHERE room_id = ?",
+                    (room,),
+                ).fetchone()),
+            )
+
+    before = state(backup)
+    # The archived room names the retired leader, as it does on a live Server.
+    assert before[3][0] == lead["member_id"]
+
+    restored.reconcile_restored_database()
+
+    assert state(backup) == before

@@ -12803,14 +12803,17 @@ class Collaboration:
             # A snapshot can already name a leader whose membership row it does not hold:
             # the replays above only see the rows that are still there. The leadership of
             # such a room ends here the way a departure of a leader ends it, so that no
-            # restored room goes on naming somebody who is not one of its members.
+            # restored room goes on naming somebody who is not one of its members. An
+            # archived room is left alone, as the live succession leaves it: retiring a
+            # member ends its rows there too, and that is not damage.
             for state in connection.execute(
                 """
-                SELECT l.* FROM room_leadership AS l
-                WHERE l.leader_member_id IS NOT NULL AND NOT EXISTS (
-                    SELECT 1 FROM room_members AS rm
-                    WHERE rm.room_id = l.room_id AND rm.member_id = l.leader_member_id
-                )
+                SELECT l.* FROM room_leadership AS l JOIN rooms AS r USING (room_id)
+                WHERE l.leader_member_id IS NOT NULL AND r.archived_at IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM room_members AS rm
+                        WHERE rm.room_id = l.room_id AND rm.member_id = l.leader_member_id
+                    )
                 ORDER BY l.room_id
                 """
             ).fetchall():
