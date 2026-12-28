@@ -53,7 +53,7 @@ In the same transaction, the command sets the [record](#time-without-the-server)
 - **The backup holds it.** The room keeps the deadline of the backup, also where time without the Server had moved it later than the recorded one. So the automatic rollback of an update deletes nothing early.
 - **The backup does not hold it**, because the room was still open then or had closed at another time. The recorded deadline applies. Time without the Server since the closing counts here, so the content can be purged earlier than was shown, even during the restore.
 
-One run of the command leaves the record alone: when it accepts a [lost ledger](server-backup.md#a-ledger-that-is-lost-for-good-816) for a database that has applied every lost entry itself. That is normally the live database, so the next start of the Server gives its closed rooms the time back that passed without the Server, as after any other stop. The open rooms have the full time already, and never get more than that.
+One run of the command leaves the record alone: when it accepts a [lost ledger](server-backup.md#a-ledger-that-is-lost-for-good-816) for a database that has applied every lost entry itself. That is normally the live database, so the next start of the Server gives its closed rooms the time back that passed without the Server, as after any other stop. The open rooms have the full time already, and never get more than that. One case gives them less: if the clock was ahead when the Server last ran, the next start moves their deadlines back with the clock, as described above, but never to earlier than without the command.
 
 ## Ownership and storage
 
