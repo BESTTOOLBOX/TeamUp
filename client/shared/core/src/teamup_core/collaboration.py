@@ -13997,7 +13997,10 @@ class Collaboration:
                             applied_closures += 1
                         elif (
                             room["production_expires_us"] is None
-                            or room["production_expires_us"] > orig_exp
+                            # The snapshot's own deadline of this closure counts: time without
+                            # the Server can have moved it (room-archive.md#after-a-restore).
+                            or room["archived_at"] != payload["archived_at"]
+                            and room["production_expires_us"] > orig_exp
                         ):
                             connection.execute(
                                 "UPDATE rooms SET production_expires_us = ? WHERE room_id = ?",

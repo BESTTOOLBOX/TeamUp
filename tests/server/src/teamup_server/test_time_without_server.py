@@ -513,6 +513,37 @@ def test_an_accepted_loss_of_the_ledger_adds_nothing_on_top(world, start_after):
     assert {closed(world.core, room) for room in rooms.values()} == {None} and kept(world.core, archived)
 
 
+@pytest.mark.parametrize("snapshot", ["the same closure", "another closure", "still open"])
+def test_a_restore_keeps_a_moved_deadline_only_with_its_own_closure(world, snapshot):
+    """The rollback of an update after a long outage must not delete what nobody restored on purpose."""
+    room = private_room(world, "Closed")
+    post(world, world.lead, room)
+    backup = world.backup()
+    world.core.archive_room(world.lead, room)
+    recorded_deadline = left(world)[room, "purge"]
+    world.now += 72 * HOUR
+    serve(world)
+    moved = left(world)[room, "purge"]
+    assert recorded_deadline - COUNTED <= moved <= recorded_deadline
+    if snapshot != "still open":
+        backup = world.backup()
+    if snapshot == "another closure":
+        with closing(sqlite3.connect(backup)) as database, database:
+            database.execute("UPDATE rooms SET archived_at = ?", ("2020-01-01T00:00:00.000001Z",))
+
+    world.now += HOUR
+    core, _ = world.reconcile(backup)
+    core.close()
+    world.db = backup
+    serve(world)
+    maintain(world.core)
+    if snapshot == "the same closure":  # the hour since the snapshot is not added
+        assert left(world)[room, "purge"] == moved - 3600
+        assert kept(world.core, room)
+    else:
+        assert rows(world.core, "SELECT purged_at FROM rooms") != [(None,)] and not kept(world.core, room)
+
+
 def test_a_restored_file_without_the_command_goes_on_too(world):
     """The restore of a personal Server, which keeps no ledger."""
     rooms = rooms_of_every_kind(world)
