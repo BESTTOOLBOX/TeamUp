@@ -603,7 +603,7 @@ def test_an_unproven_listener_cannot_fill_the_memory(data_dir):
             with suppress(OSError):
                 peer.sendall(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n")
                 while sum(sent) < 64 << 20:
-                    sent.append(peer.send(b" " * 65536))
+                    sent.append(peer.send(b" " * 1024))  # Small, so that each one is counted.
 
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(path))
@@ -617,7 +617,7 @@ def test_an_unproven_listener_cannot_fill_the_memory(data_dir):
         thread.join(12)
         assert not thread.is_alive()
     assert refusal.value.code == "personal_server_unproven"
-    assert sum(sent) < 4 << 20
+    assert 0 < sum(sent) < 4 << 20  # The proof did reach the listener.
 
 
 # The lease ------------------------------------------------------------------
