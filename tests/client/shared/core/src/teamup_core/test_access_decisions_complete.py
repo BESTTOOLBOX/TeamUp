@@ -120,7 +120,7 @@ OTHER_TABLES = {
     "room_command_secret", "room_control_notices", "room_departures", "room_invitation_requests",
     "room_leadership", "room_log", "room_membership_revisions", "room_message_additional_mentions",
     "room_pool_proposals", "room_system_lines", "room_task_schema", "room_visible_to_decisions",
-    "server_sync_metadata", "sqlite_sequence", "task_addressees", "task_assignments", "task_events",
+    "server_running", "server_sync_metadata", "sqlite_sequence", "task_addressees", "task_assignments", "task_events",
     "task_origins", "task_outcomes", "task_participants", "task_reminders", "task_retries", "tasks",
     "transcript_access_audit", "wake_batch_slots",
     # A restore ends every share that nobody has claimed, so no revoked one comes back.
@@ -143,6 +143,8 @@ EXCEPTIONS = {
     ("_revive_private_room_tx", "rooms", "visible_to_enabled"): "The successor room is new.",
     ("_purge_private_room_batch", "rooms", "production_expires_us"):
         "The closure is recorded with its deadline, so the restore purges the room again.",
+    ("_move_room_deadlines", "rooms", "production_expires_us"):
+        "It leaves out time without the Server, so no deadline passes by it. A restore uses the recorded one.",
     ("_purge_private_room_batch", "rooms", "purged_at"): "As above.",
     ("_purge_private_room_batch", "?", "-"): "As above.",
     ("_purge_account_record", "?", "-"): "It records account_disabled, which ends everything of the account.",
