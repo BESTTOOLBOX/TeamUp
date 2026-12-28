@@ -13685,8 +13685,13 @@ class Collaboration:
             ).fetchall()
         }
         for entry in entries:
-            # An attempt to hide the room that failed would count as a later one without the note.
-            if entry.kind == "visible_to_enabled" and entry.payload["room_id"] in hidden:
+            # Over a hidden room, an older hiding that was never applied would count as a later one
+            # without the lost note. Over an open room it counts anyway, and has to: a note
+            # would skip it (room-visibility.md#a-room-that-was-opened-and-hidden-again).
+            if (
+                entry.kind == "visible_to_enabled" and entry.payload["room_id"] in hidden
+                and _visible_to_enabled(connection, str(entry.payload["room_id"]))
+            ):
                 self._note_visibility_decision(connection, str(entry.payload["room_id"]), entry)
             if entry.kind in _ACCESS_DECISION_KINDS and self._access_subject(entry) in forgotten:
                 self._note_access_decision(connection, entry)
@@ -13791,7 +13796,7 @@ class Collaboration:
                     self._require_whole_ledger(ledger, applied, entries, check)
             if not entries and lost is None and not (
                 ledger_path is not None and recorded.accepted_empty
-            ) and (self._holds_hidden_room(connection) or self._applied_decisions(connection)):
+            ) and (self._holds_hidden_room(connection) or "room" in self._applied_decisions(connection).values()):
                 # A snapshot cannot prove that a listed account was not revoked afterwards,
                 # so a hidden room is never promoted without the recorded revokes. Neither is one
                 # that is open again: it may have been hidden once more since. An empty

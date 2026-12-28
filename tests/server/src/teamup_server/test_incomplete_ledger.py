@@ -1309,9 +1309,18 @@ def test_a_room_that_was_hidden_twice_stays_hidden_when_the_second_time_is_lost(
     assert {row[0] for row in rows(core, "SELECT owner_id FROM room_trusted_pool WHERE room_id = ?", room)} == accounts
 
 
-def test_a_hiding_after_an_accepted_loss_replaces_the_lost_one(world):
-    """It cannot name the lost one, because the deployment has forgotten it."""
-    room = hidden_twice(world)
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_hiding_after_an_accepted_loss_replaces_the_lost_one(world, times):
+    """It cannot name the lost one, because the deployment has forgotten it.
+
+    If that was the only hiding, the new entry has no ``replaces``, and the number of the lost one.
+    """
+    if times == 2:
+        room = hidden_twice(world)
+    else:
+        room = private_room(world, "Once")
+        trust(world, room, add=["bobby"])
+        hide(world, room)
     backup = world.backup()
     lose(world)
     accept(world, world.db)
@@ -1319,6 +1328,7 @@ def test_a_hiding_after_an_accepted_loss_replaces_the_lost_one(world):
     step(world, world.core.disable_room_visible_to, room)
     trust(world, room, remove=["bobby"])
     hide(world, room)
+    assert ("replaces" in world.entries()[-1]["payload"]) is (times == 2)
     core, result, _ = accept(world, backup)
     assert not result["incomplete_ledger"]["applied_here"]
     assert hidden_rooms(core) == {room}
@@ -1361,6 +1371,68 @@ def test_a_hiding_that_failed_never_counts_for_the_lost_one(world, monkeypatch, 
     core, _ = world.reconcile(world.db)
     pool = rows(core, "SELECT owner_id FROM room_trusted_pool WHERE room_id = ?", room)
     assert {owner for (owner,) in pool} == {world.owner["alice"], world.owner["bobby"]}
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_a_hiding_that_this_database_lacks_counts_as_without_the_loss(world, opened):
+    """The backup was served without reconcile-restore, and hid the room itself afterwards."""
+    room = private_room(world, "Lacks one")
+    trust(world, room, add=["bobby"])
+    backup = world.backup()
+    trust(world, room, remove=["bobby"])
+    hide(world, room)
+    serve(world, backup)
+    hide(world, room)
+    if opened:
+        step(world, world.core.disable_room_visible_to, room)
+
+    def restored(database):
+        core = Collaboration(database, {}, clock=lambda: world.now)
+        checks = core.reconcile_restored_database(ledger_path=world.ledger, require_ledger=True)
+        return hidden_rooms(core), {
+            owner for (owner,) in rows(core, "SELECT owner_id FROM room_trusted_pool WHERE room_id = ?", room)
+        }, checks["hidden_rooms_to_check"]
+
+    without_the_loss = restored(world.backup())
+    lose(world)
+    assert accept_unchanged(world, world.db)
+    alice, bobby = world.owner["alice"], world.owner["bobby"]
+    # Over the open room it is applied. Over the hidden one it is older than what that room holds.
+    assert restored(world.db) == without_the_loss == (
+        ({room}, {alice}, [room]) if opened else ({room}, {alice, bobby}, [])
+    )
+
+
+def test_a_later_hiding_counts_when_the_loss_is_not_about_that_room(world):
+    """The room is hidden in the backup too, but its own hiding is still in the ledger."""
+    room = private_room(world, "Not lost")
+    trust(world, room, add=["bobby"])
+    hide(world, room)
+    backup = world.backup()
+    step(world, world.core.disable_room_visible_to, room)
+    trust(world, room, remove=["bobby"])
+    hide(world, room)
+    serve(world, backup)
+    hide(world, other := private_room(world, "Lost"))
+    lose(world)
+    assert accept_unchanged(world, world.db)
+    core, _ = world.reconcile(world.db)
+    assert hidden_rooms(core) == {room, other}
+    assert rows(core, "SELECT owner_id FROM room_trusted_pool WHERE room_id = ?", room) == [(world.owner["alice"],)]
+
+
+def test_only_a_hidden_room_needs_a_ledger_for_a_restore_without_one(world):
+    """The refusal speaks of a hidden room, so it is not for a database that notes other decisions."""
+    world.core.reset_account_password("bobby", NEWER)
+    core = Collaboration(world.backup(), {}, clock=lambda: world.now)
+    assert core.has_recorded_access_decisions()
+    assert core.reconcile_restored_database()["ledger_entries_applied"] == 0
+    room = private_room(world, "Open again")
+    hide(world, room)
+    step(world, world.core.disable_room_visible_to, room)
+    core = Collaboration(world.backup(), {}, clock=lambda: world.now)
+    with pytest.raises(ReconciliationLedgerError, match="hidden before"):
+        core.reconcile_restored_database()
 
 
 def test_a_removal_after_an_accepted_loss_holds_in_a_room_whose_hiding_is_lost(world):
