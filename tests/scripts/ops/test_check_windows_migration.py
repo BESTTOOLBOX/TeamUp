@@ -1,4 +1,6 @@
+import json
 import sqlite3
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -148,3 +150,66 @@ def test_a_file_that_cannot_be_looked_at_is_inconclusive(
     failed_look(sidecar, error)
     assert check_windows_migration.check(database) == {"status": f"inconclusive_{name}"}
     assert sidecar.read_bytes() == b"left over"
+
+
+def _is_file(monkeypatch, shape):
+    """``Path.is_file`` as the two Pythons answer a look that failed (#844).
+
+    Python 3.12 and 3.13 let a failure through, which ends the check with a
+    traceback, unless ``is_file`` ignores that error; Python 3.14 answers False
+    for every failure, which refuses the path as one that is not there. Both
+    answer False for a name that is not there. The answer must come from the
+    check's own look.
+    """
+    if shape == "raises":
+
+        def is_file(self):
+            try:
+                return stat.S_ISREG(self.stat().st_mode)
+            except FileNotFoundError:
+                # A name that is not there is answered False by every Python.
+                return False
+
+    else:
+
+        def is_file(self):
+            try:
+                return stat.S_ISREG(self.stat().st_mode)
+            except (OSError, ValueError):
+                return False
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+
+
+def _main(monkeypatch, database):
+    monkeypatch.setattr(
+        sys, "argv", ["check_windows_migration.py", "--db", str(database)]
+    )
+    return check_windows_migration.main()
+
+
+@pytest.mark.parametrize("error", ["EACCES", 5, 1450])
+@pytest.mark.parametrize("shape", ["raises", "answers no"])
+def test_a_database_that_cannot_be_looked_at_is_unavailable(
+    tmp_path, failed_look, monkeypatch, capsys, error, shape
+):
+    database = _database(tmp_path)
+    failed_look(database, error)
+    _is_file(monkeypatch, shape)
+    assert _main(monkeypatch, database) == 2
+    out, err = capsys.readouterr()
+    assert json.loads(out) == {"status": "unavailable"}
+    assert err == ""
+    assert str(database) not in out
+
+
+def test_a_database_that_is_not_there_is_still_refused(tmp_path, monkeypatch, capsys):
+    database = tmp_path / "missing.sqlite3"
+    for shape in ("raises", "answers no"):
+        _is_file(monkeypatch, shape)
+        with pytest.raises(SystemExit) as refusal:
+            _main(monkeypatch, database)
+        assert refusal.value.code == 2
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "--db must point to an existing TeamUp database" in err
