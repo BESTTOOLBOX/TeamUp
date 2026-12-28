@@ -215,7 +215,8 @@ def capture(args: argparse.Namespace, staging: Path) -> list[str]:
     receipt = [f"TEAMUP_BACKUP_SHA256 {send(snapshot)}"]
     if problem == UNKNOWN:
         if args.teamup_server is not None:
-            # The release refuses an empty ledger for a database that applied decisions.
+            # The release refuses an empty ledger for a database that recorded one with entries,
+            # or that applied a hidden-room or access decision.
             try:
                 copy.touch(mode=0o600)
                 verdict = restore_test(args.teamup_server, snapshot, copy, deadline)

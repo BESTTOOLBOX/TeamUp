@@ -103,6 +103,10 @@ class Deployment:
         """Reconcile a copy of ``backup``; return the Server on it, its database and the summary."""
         database = self.root / name
         shutil.copy2(backup, database)
+        if ledger is not None and ledger.name.startswith("only-"):
+            # A ledger that was made for the test is not the one whose head was recorded.
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute("DELETE FROM reconciliation_ledger_heads")
         summary = Collaboration(database, {}, clock=self.clock).reconcile_restored_database(
             ledger_path=ledger or self.ledger, require_ledger=True
         )
