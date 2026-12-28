@@ -205,7 +205,13 @@ Use a new destination path for each run. The command captures committed writes e
 
 For a [personal Server](personal-server.md#storage), snapshot only `teamup.db` in its data directory. Do not copy `owner.key`: a restored database gets a new key at its next start.
 
-A personal Server keeps no reconciliation ledger, so its restore does not need `reconcile-restore`. Stop the TeamUp Client, put the snapshot in place and start the Client again. Every open room continues with the time that it had left when the snapshot was made, because the [time since then](room-archive.md#time-without-the-server) does not count. What was closed, removed or deleted after the snapshot is back as it was then, including a closed private room's content for the rest of its 24 hours.
+A personal Server keeps no reconciliation ledger, so its restore does not need `reconcile-restore`:
+
+1. Stop the TeamUp Client.
+2. Move the live database `teamup.db` out of the data directory into a new private directory, and each sidecar with it: `teamup.db-wal` and `teamup.db-shm`, if they are there. After a crash or a power cut they are. **Never put the snapshot beside an old `teamup.db-wal`:** SQLite would apply the newer writes to it without an error, `PRAGMA integrity_check` can still say `ok`, and the database would not be the snapshot.
+3. Copy the snapshot to `teamup.db` in the data directory, with mode `0600`, and start the Client again.
+
+Every open room continues with the time that it had left when the snapshot was made, because the [time since then](room-archive.md#time-without-the-server) does not count. What was closed, removed or deleted after the snapshot is back as it was then, including a closed private room's content for the rest of its 24 hours.
 
 Treat the snapshot as production data. It includes private conversations and authentication records. Restrict access to recovery operators. Transfer snapshots only over the authenticated SSH connection to the backup host.
 
@@ -513,6 +519,8 @@ teamup-server reconcile-restore \
   --db /path/to/private-restore/teamup.db \
   --ledger /path/to/reconciliation.jsonl
 ```
+
+Before you put the reconciled copy in the place of the live database, stop the Server and move the live database away together with its `-wal` and `-shm`, [as for a personal Server](#take-a-snapshot). An old `-wal` would change the copy without an error.
 
 Promotion is blocked (nonzero exit) if the ledger is missing, unreadable, corrupted, cut off in the middle of an entry, or belongs to a different deployment. Promotion is blocked as well when an index that [purging expired private rooms needs](room-archive.md#purge-in-bounded-batches-824) is missing and cannot be built, or is wrong, for example partial or on another column; the command then applies no decision. It is blocked too if the ledger [lost entries](#a-ledger-that-lost-entries-816) that the database or the witness recorded, if it lacks a [hidden-room decision](#hidden-rooms-need-the-ledger-795) or an [access decision](#record-access-decisions) that the database has applied, and if it is empty although the database holds a room that is or was hidden and is not purged. The command warns about every empty ledger that it accepts. A valid run applies all post-snapshot decisions idempotently, preserves original private-room expiry deadlines, purges expired private rooms, denies revoked accounts/memberships/invitations, rotates the sync generation, invalidates stale command receipts, and records a durable reconciliation attestation.
 
