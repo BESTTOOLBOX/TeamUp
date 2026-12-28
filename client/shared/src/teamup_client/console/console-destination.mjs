@@ -12,7 +12,7 @@ const reasons = {
   invalid: "TeamUp could not read the destination.",
 };
 // When the Client stops answering, the destination it last reported stays.
-const kept = {
+const lastReported = {
   client_unavailable: "The local TeamUp Client cannot be reached. This is the destination it last reported.",
   unauthorized: "This window can no longer read from the local TeamUp Client. This is the destination it last reported.",
 };
@@ -37,6 +37,35 @@ const problems = {
     http: origin => origin + " did not give a usable TeamUp answer. The Server may be restarting or down " +
       "for maintenance. Try again later, or ask your team operator.",
   },
+};
+
+// Why the personal Server on this computer cannot be used (#574). Each sentence says
+// what is wrong, that the data is still there, where it is and what to do. The
+// profile can name another folder, whose path is not shown. Settings uses them for a
+// failed check too, and startup.cjs has the same ones for the desktop's own message.
+const home = /Windows/.test(globalThis.navigator?.userAgent ?? "") ? "your home folder inside WSL" : "your home folder";
+const folder = "the TeamUp data folder, normally .teamup/personal in " + home;
+const kept = "Your rooms and messages are still on this computer, in " + folder + ". Do not delete it.";
+const untouched = "TeamUp changed nothing in " + folder + ". Do not delete it.";
+export const personalProblems = {
+  personal_server_unavailable: "TeamUp's own Server on this computer is not running. " + kept +
+    " If this message stays, restart this computer.",
+  personal_server_refused: "TeamUp's own Server on this computer cannot start. " + kept +
+    " The newest file ending in .personal-server.log, below .config/teamup in " + home + ", says why.",
+  personal_server_unproven: "Another program answered in place of TeamUp's own Server on this computer, so TeamUp sent it nothing. " +
+    kept + " Restart this computer.",
+  personal_data_newer: "Your rooms were last opened with a newer version of TeamUp, and this version cannot read them. " +
+    kept + " Install the newest version of TeamUp to open them again.",
+  personal_data_damaged: "TeamUp cannot read teamup.db, the file with your rooms on this computer. It may be damaged. " +
+    untouched + " If you have a copy of the folder, stop TeamUp and put the copy in its place. If not, ask for help before you change anything there.",
+  personal_data_foreign: "A file in TeamUp's data folder belongs to another program or to a shared TeamUp Server. " +
+    untouched + " If you put a file there, move it back to where it belongs.",
+  personal_data_not_private: "TeamUp does not open its data folder, because its permissions are wrong. " + kept +
+    " The folder and its files must belong to you and be open to nobody else, and nobody else may be able to change the folders above it.",
+  personal_data_no_space: "The disk is full, so TeamUp's own Server on this computer cannot start. " + kept +
+    " Free some space.",
+  personal_data_replaced: "The data of TeamUp's own Server was replaced while TeamUp was running. " + untouched +
+    " Restart this computer, or stop the TeamUp Client, and open TeamUp again.",
 };
 
 // The line under the sign-in form after an attempt that did not reach an answer.
@@ -80,7 +109,13 @@ function destinationRows(destination) {
 export function problemText(answer) {
   const destination = answer?.destination;
   if (!destination || typeof destination !== "object" || destination.private_socket === true) return "";
-  if (typeof answer.failure !== "string" || !Object.hasOwn(problems, answer.failure)) return "";
+  if (typeof answer.failure !== "string") return "";
+  if (destination.transport === "personal") {
+    return Object.hasOwn(personalProblems, answer.failure) ? personalProblems[answer.failure] +
+      // The Client gives up only when the data was replaced under it.
+      (answer.failure === "personal_data_replaced" ? "" : " TeamUp tries again by itself.") : "";
+  }
+  if (!Object.hasOwn(problems, answer.failure)) return "";
   const {transport, origin} = destination;
   const word = text(origin) && typeof transport === "string" && Object.hasOwn(problems[answer.failure], transport)
     ? problems[answer.failure][transport] : null;
@@ -98,11 +133,11 @@ export function destinationView(answer, status, last = null) {
   let note = "";
   if (!described) {
     note = reasons[answer?.reason] ?? reasons.invalid;
-    const earlier = Object.hasOwn(kept, answer?.reason) && last &&
+    const earlier = Object.hasOwn(lastReported, answer?.reason) && last &&
       (last.profile_name ?? null) === (answer.profile_name ?? null) ? destinationRows(last.destination) : null;
     if (earlier) {
       described = earlier;
-      note = kept[answer.reason];
+      note = lastReported[answer.reason];
     }
   }
   if (described) rows.push(...described);
@@ -265,7 +300,7 @@ function problemNotice({
     refreshOffers() { if (shown && https && alternatives && select) void ask(); },
     update(answer) {
       const next = problemText(answer);
-      const where = next ? answer.destination.origin : "";
+      const where = next ? answer.destination.origin ?? answer.destination.transport : "";
       const appeared = Boolean(next) && where !== origin;
       origin = where;
       notice.hidden = !next;
@@ -299,7 +334,7 @@ function problemNotice({
 // `read` resolves the body of GET /api/destination. It rejects with an error
 // whose `status` is the HTTP status when the host answered without one, and
 // with any other error when nothing answered.
-export function destinationPanel({read, group, button, panel, status, create, observe, root, problem}) {
+export function destinationPanel({read, group, button, panel, status, create, observe, root, problem, changed}) {
   let answer = null;
   let last = null;
   let open = false;
@@ -361,9 +396,10 @@ export function destinationPanel({read, group, button, panel, status, create, ob
     // "Last reported" means the newest answer that said anything: once a newer
     // answer was unreadable or for another profile, an older value is dropped.
     if (answer?.destination) last = answer;
-    else if (!answer || !Object.hasOwn(kept, answer.reason) ||
+    else if (!answer || !Object.hasOwn(lastReported, answer.reason) ||
         (last && (last.profile_name ?? null) !== (answer.profile_name ?? null))) last = null;
     notice?.update(answer);
+    changed?.();
     button.hidden = answer === null;
     if (answer === null) {
       last = null;
@@ -433,5 +469,7 @@ export function destinationPanel({read, group, button, panel, status, create, ob
     // The saved connections may have changed (#572).
     refreshOffers: () => notice?.refreshOffers(),
     get problemShown() { return Boolean(notice?.visible); },
+    // The personal Server cannot be used, so empty lists say nothing about its rooms (#574).
+    get personalProblem() { return answer?.destination?.transport === "personal" && Boolean(problemText(answer)); },
   };
 }

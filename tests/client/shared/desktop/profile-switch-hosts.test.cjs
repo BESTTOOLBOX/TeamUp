@@ -153,6 +153,7 @@ async function start(t, host, {changing, answers = {}} = {}) {
   const helper = async input => {
     run.asked.push(input);
     if (input.op === "describe") return {providers: [{id: "http", mode: "native", fields: [{id: "url"}]}], moves: true};
+    if (input.op === "personal" && !run.answers.personal) return {running: input.configs.map(() => false)};
     return run.answers[input.op]?.(input) ?? {state: "present"};
   };
   const settings = load("../../shared/desktop/settings.cjs");
@@ -566,6 +567,28 @@ test("macOS: a profile whose update stop was not confirmed opens again on return
   await run.choose("work");
   await run.choose("home");
   assert.equal((await run.ask("/api/workspace")).owner, "home");
+});
+
+test("macOS: an update ends the personal Servers of profiles that are not shown", unix, async t => {
+  const run = await start(t, updating);
+  const {home} = run.clients;
+  home.replies[stopping] = {state: "stopping"};
+  assert.equal((await run.ask("/api/workspace")).owner, "home");
+  run.answers.personal = ({configs}) => ({running: configs.map(config => config === run.paths.lab)});
+  run.answers.stop_personal = () => ({stopped: [false]});
+  const release = home.hold(stopping);
+  const update = run.settings({op: "update"});
+  await until(() => home.saw("stop-for-update"), "the stop");
+  assert.ok(!run.asked.some(({op}) => op === "personal"), "the shown Client can still refuse");
+  await rm(home.socket);
+  release();
+  await update;
+  // One of them did not end: the app stays, and starts it again.
+  assert.deepEqual([run.left, run.dialogs], [[], ["TeamUp could not confirm the Client stopped."]]);
+  assert.deepEqual(run.asked.at(-1), {op: "stop_personal", configs: [run.paths.lab]});
+  await until(() => run.launches.includes("lab"), "its Client starts again");
+  while ((await run.catalog()).restart) await settle();
+  assert.equal(run.page, run.origin("home"));
 });
 
 mac("Open Admin that fails after its profile was left says nothing", async run => {

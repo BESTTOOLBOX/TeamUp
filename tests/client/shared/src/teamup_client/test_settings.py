@@ -67,6 +67,10 @@ def test_native_forms_and_no_secret_defaults(monkeypatch):
         assert not any(
             f.get("type") == "password" and "value" in f for f in form["fields"]
         )
+    # What a person must know before the choice (personal-server.md, "What the choice says").
+    for part in (".teamup/personal", "only in the folder", "Nobody else backs them up", "copy that folder",
+                 "keep running after you close the app", "stops both"):
+        assert part in forms[-1]["help"]
 
 
 @pytest.mark.parametrize(

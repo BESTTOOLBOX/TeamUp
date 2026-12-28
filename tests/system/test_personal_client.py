@@ -140,9 +140,25 @@ def test_a_first_start_with_a_refused_folder_ends_with_its_own_status(ws):
     desk = Desk(ws)
     desk.data_dir.mkdir(0o755)
     desk.data_dir.chmod(0o755)
-    assert ended(desk.spawn()) == 84
+    assert ended(desk.spawn()) == 90
     assert "account_token" not in desk.saved()
     assert list(desk.data_dir.iterdir()) == []
+
+
+def test_a_running_client_reports_why_its_server_cannot_be_used(ws):
+    """The Console reads it while the outage lasts, also after a saved session."""
+    desk = Desk(ws)
+    with desk.console():
+        pass
+    desk.data_dir.chmod(0o755)
+    with desk.console() as http:
+        def answer():
+            return http.get("/api/destination").json()
+
+        broken = {"destination": {"transport": "personal"}, "failure": "personal_data_not_private"}
+        wait_for(lambda: answer() == broken, http.process, 20, "the reason")
+        desk.data_dir.chmod(0o700)
+        wait_for(lambda: answer() == {"destination": {"transport": "personal"}}, http.process, 60, "its end")
 
 
 @pytest.mark.parametrize("answer", ["nothing", "wrong key"])
@@ -159,7 +175,7 @@ def test_a_first_start_at_a_foreign_service_gives_it_nothing(ws, answer):
         )}
 
     with foreign_service(desk.data_dir, wrong if answer == "wrong key" else None) as received:
-        assert ended(desk.spawn()) == 84
+        assert ended(desk.spawn()) == 86
         assert_only_challenges(received, [key, *(row["member_token"] for row in desk.bindings)])
     assert "account_token" not in desk.saved()
 

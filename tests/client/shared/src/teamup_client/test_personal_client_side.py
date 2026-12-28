@@ -551,7 +551,7 @@ def test_a_serving_client_takes_no_other_session_after_its_start(data_dir, monke
         assert await personal.signed_in(0) == TOKEN
         with pytest.raises(PersonalServerError) as refusal:
             await personal.prove()
-        assert refusal.value.code == "personal_server_refused"
+        assert refusal.value.code == "personal_data_replaced"
         assert personal.token == TOKEN and not personal.available()
         # Another start would find the same database, and end the Server that others use.
         await asyncio.wait_for(personal._supervise(), 10)
@@ -647,6 +647,27 @@ def test_a_refused_start_is_repeated_only_at_the_longest_interval(socket_dir, da
             assert (socket_dir / "starts").read_text() == "x"
 
     asyncio.run(scenario())
+
+
+@needs_personal_server
+def test_each_refusal_of_the_server_keeps_its_own_reason(socket_dir, monkeypatch):
+    """The exit statuses of personal-server.md, up to the status with which a Client ends."""
+    async def reason(status):
+        directory = socket_dir / str(status)
+        directory.mkdir(0o700)
+        program = fake_server(directory, f"sys.exit({status})")
+        monkeypatch.setattr(_personal, "server_command", lambda: program)
+        async with PersonalServer(directory / "data", None, adopt=True) as personal:
+            await personal.signed_in(10)
+            return personal.error, _personal.EXIT_STATUS[personal.error]
+
+    async def scenario():
+        return [await reason(status) for status in (2, 10, 11, 12, 13, 14)]
+
+    assert asyncio.run(scenario()) == [
+        ("personal_server_refused", 85), ("personal_data_newer", 87), ("personal_data_damaged", 88),
+        ("personal_data_foreign", 89), ("personal_data_not_private", 90), ("personal_data_no_space", 91),
+    ]
 
 
 @needs_personal_server

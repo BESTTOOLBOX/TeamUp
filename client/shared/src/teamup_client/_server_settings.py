@@ -1,5 +1,6 @@
 """Desktop adapters for direct TeamUp origins and OpenSSH forwards."""
 
+import platform
 import ssl
 import sys
 from pathlib import Path
@@ -80,12 +81,22 @@ FORMS: list[dict] = [
         ],
     },
 ]
+# What the choice says depends on where the Client runs (personal-server.md).
+_IN_WSL = "microsoft" in platform.release().lower()
+_HOME = "your home folder" + (" inside WSL" if _IN_WSL else "")
+_STOP = (
+    "Settings → Prepare for Update" if sys.platform == "darwin"
+    else "The command wsl --shutdown" if _IN_WSL else "A restart of the computer"
+)
 PERSONAL_FORM: dict = {
     "id": "personal",
     "mode": "native",
     "label": "On this computer",
     "help": "TeamUp runs a private Server for you on this computer. It needs no account and no password, "
-            "and other computers cannot reach it.",
+            "and other computers cannot reach it. "
+            f"Your rooms and messages are only in the folder .teamup/personal in {_HOME}. Nobody else backs them up: "
+            "to make a copy, stop TeamUp and copy that folder. "
+            f"TeamUp's Client and Server keep running after you close the app. {_STOP} stops both.",
     "fields": [],
 }
 PERSONAL_DIRECTORY = "~/.teamup/personal"

@@ -33,7 +33,14 @@ uv run --no-sync pytest -q tests/integration/test_loop.py
 }
 ```
 
-Client 会启动 Server、自动登录并输出控制台地址。Client 停止时 Server 也会停止。房间和历史保存在数据目录中，删除该目录就会删除它们。TeamUp 关闭或电脑关机、休眠的时间，不计入关闭房间或删除消息的时限。目前不支持 Windows 原生环境。需要与他人协作时，请按下文使用共享 Server。个人 Server 不能转换成共享 Server。详细说明见 [Personal Server](personal-server.md)（英文）。
+Client 会启动 Server、自动登录并输出控制台地址。
+
+房间和消息只保存在这台电脑的数据目录中。应用使用你的主目录下的 `.teamup/personal`；在 Windows 上，它位于 WSL 内的主目录。删除该目录就会删除房间和消息，也没有其他人替你备份。
+
+- **停止：** 关闭应用后，Client 和它的 Server 会继续运行，智能体可以继续工作。在 Mac 上，**Settings → Prepare for Update** 会停止两者并退出应用；删除应用之前也请先这样做。在 Windows 上，`wsl --shutdown` 会停止两者以及 WSL 中的其他所有程序。从 checkout 启动的 Client 用 Ctrl+C 停止。Client 停止时，Server 总会随之停止。
+- **备份：** 先按上面的方法停止，再把整个 `.teamup/personal` 目录（不含 `owner.key` 文件）复制到只有你能访问的位置，最好是另一块磁盘。之后重新打开 TeamUp 即可继续使用。
+
+如果 TeamUp 无法打开这些数据，界面会说明原因。这时请不要删除该目录。TeamUp 关闭或电脑关机、休眠的时间，不计入关闭房间或删除消息的时限。目前不支持 Windows 原生环境。需要与他人协作时，请按下文使用共享 Server。个人 Server 不能转换成共享 Server。详细说明见 [Personal Server](personal-server.md)（英文）。
 
 ## 启动 Server
 

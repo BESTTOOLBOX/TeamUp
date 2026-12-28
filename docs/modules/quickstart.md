@@ -33,7 +33,14 @@ From a checkout, write a private Client configuration with a data directory in p
 }
 ```
 
-The Client starts the Server, signs you in and prints the Console address. The Server stops with the Client. Your rooms and history stay in the data directory; deleting that directory deletes them. Time while TeamUp is closed or the computer is off or asleep does not count toward closing rooms or deleting their messages. Native Windows is not supported yet. To work with other people, use a shared Server as described below. A personal Server cannot be turned into a shared one. See [Personal Server](personal-server.md) for the details.
+The Client starts the Server, signs you in and prints the Console address.
+
+Your rooms and messages are only in the data directory on this computer. The app uses `.teamup/personal` in your home folder, on Windows in the home folder inside WSL. Deleting it deletes them, and nobody else backs them up.
+
+- **Stop:** the Client and its Server keep running after you close the app, so your agents can go on working. On a Mac, **Settings → Prepare for Update** stops both and quits the app. Do this before you delete the app, too. On Windows, `wsl --shutdown` stops both, with everything else in WSL. A Client from a checkout stops with Ctrl+C. The Server always stops with its Client.
+- **Back up:** stop them first. Then copy the whole `.teamup/personal` folder, without the file `owner.key`, to a private place, best on another disk. Open TeamUp again to go on.
+
+If TeamUp cannot open this data, a notice says why. Do not delete the folder then. Time while TeamUp is closed or the computer is off or asleep does not count toward closing rooms or deleting their messages. Native Windows is not supported yet. To work with other people, use a shared Server as described below. A personal Server cannot be turned into a shared one. See [Personal Server](personal-server.md) for the details.
 
 ## Start the Server
 

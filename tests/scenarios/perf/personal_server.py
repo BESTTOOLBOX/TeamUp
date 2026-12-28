@@ -83,12 +83,11 @@ class Writer:
 def history(desk, room, prefix):
     """Every message of the writer as the other agent reads it, oldest first."""
     found, page = [], {}
-    while True:
-        messages = desk.ask(1, "read_messages", room_id=room, limit=100, **page)["messages"]
-        found = [message["text"] for message in messages] + found
-        if len(messages) < 100:
-            return [text for text in found if text.startswith(prefix)]
-        page = {"before": messages[0]["message_id"]}
+    while messages := desk.ask(1, "read_messages", room_id=room, limit=100, **page)["messages"]:
+        found += [message["text"] for message in messages]
+        # Without a position the oldest messages come first.
+        page = {"after": messages[-1]["message_id"]}
+    return [text for text in found if text.startswith(prefix)]
 
 
 def crashes(ws, pool, rounds):

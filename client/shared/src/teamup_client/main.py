@@ -67,7 +67,7 @@ from ._local import (
 from ._login import login, sign_in_profile
 from ._notice_output import NoticeOutput
 from ._notices import open_store
-from ._personal import NO_PERSONAL_SERVER, PersonalServer
+from ._personal import EXIT_STATUS, UNAVAILABLE, PersonalServer
 from ._protocol import is_string, is_uuid
 from ._room_commands import RoomCommands
 from ._room_store import open_room_store
@@ -255,6 +255,10 @@ async def _activate_client(
 class _NoPersonalServer(ConfigError):
     """The first start found no personal Server, so there is no session yet."""
 
+    def __init__(self, code):
+        super().__init__(f"The personal Server did not start ({code})")
+        self.status = EXIT_STATUS.get(code, EXIT_STATUS[UNAVAILABLE])
+
 
 async def _personal_session(path, config, personal, stop):
     """The profile with the local owner's session, saved if it is a new one."""
@@ -262,7 +266,7 @@ async def _personal_session(path, config, personal, stop):
     if token is None and stop.is_set():
         return config
     if token is None:
-        raise _NoPersonalServer(f"The personal Server did not start ({personal.error or 'timeout'})")
+        raise _NoPersonalServer(personal.error or UNAVAILABLE)
     if token == config.account_token:
         return config
     save_account_token(path, *read_locked_profile(path, config.socket_path), token)
@@ -321,8 +325,10 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                 except (ConfigError, OSError, ValueError):
                     return None
 
+            personal = None
             async with AsyncExitStack() as runtime, desktop_console(
                 str(path), lambda: served_destination[0], current_destination,
+                lambda: None if personal is None else personal.error,
             ) as open_desktop:
                 asked = asyncio.create_task(stop_requested(config.socket_path))
                 asked.add_done_callback(lambda task: task.cancelled() or stop.set())
@@ -336,7 +342,6 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                         config.socket_path.with_name(config.socket_path.name + ".connection.intent"), transport,
                     ))
                 transport_ready = connection.available if connection is not None else None
-                personal = None
                 if config.personal_server is not None:
                     personal = await runtime.enter_async_context(PersonalServer(
                         config.personal_server, config.account_token, adopt=True,
@@ -446,6 +451,7 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                 session = ConsoleSession(
                     reader, sign_in if needs_login else None, config.remember_scope, sign_outs=sign_outs,
                     destination=lambda: served_destination[0], current_destination=current_destination,
+                    personal_failure=lambda: None if personal is None else personal.error,
                 )
                 viewer = (
                     serve_console(
@@ -947,7 +953,7 @@ def main(argv=None):
             print(json.dumps(result, ensure_ascii=False))
     except _NoPersonalServer as exc:
         print(str(exc), file=sys.stderr)
-        return NO_PERSONAL_SERVER
+        return exc.status
     except (ConfigError, LocalError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

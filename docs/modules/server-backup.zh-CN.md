@@ -203,8 +203,9 @@ WAL 检查之后，Collaboration 会打开数据库并把表结构更新到当�
 
 - `database_unreadable`：SQLite 无法打开主文件或它的 `-wal`、`-shm`、`-journal` 文件，在读写其中某个文件时报告 I/O 错误，或者认定主文件不是数据库或已经损坏（SQLite 的“unable to open database file”“file is not a database”和“database disk image is malformed”）。因此这个类别涵盖两种不同的情形。一种是数据库已损坏或根本不是数据库：数据库路径上是一个文本文件、被截断的数据库、全零的文件、启动时读到的损坏页面。另一种是数据库可能完好，只是 SQLite 无法访问它：路径上是一个目录或其他不是普通文件的对象（这种情况在询问 SQLite 之前就被拒绝），Server 的账户无权打开主文件或 `-wal`、`-shm`、`-journal` 文件（例如另一个账户运行 `sqlite3` 命令行工具后留下的 `-shm` 文件），或者遗留的 `-journal` 文件所在的目录该账户无权写入。
 - `database_busy`：SQLite 按自身约五秒的锁等待之后仍然报告数据库忙或被锁定，因为另一个进程持有写锁。这种拒绝是暂时的：等那个进程结束后重新启动即可。
+- `database_full`：SQLite 报告磁盘已满，例如在更新 schema 时。数据库没有损坏，释放一些空间后重新启动即可。磁盘已满时 SQLite 也可能完全无法打开数据库，这时的类别是 `database_unreadable`。
 
-在 Windows 存储守卫下，它们沿用原有的名称 `private_path_database_unreadable` 和 `private_path_database_busy`。
+在 Windows 存储守卫下，前两个类别沿用原有的名称 `private_path_database_unreadable` 和 `private_path_database_busy`。
 
 TeamUp 不会修复或删除这个文件，它自己的改动也会被回滚：被拒绝的启动不会提交 TeamUp 的任何内容。SQLite 不认可为数据库的主文件不会被写入，它逐字节保持原样，除非旁边有一个含有已提交帧的 `-wal` 文件。这时 SQLite 可能从 WAL 而不是主文件读到数据库文件头，下文所述的检查点同样会作用于这个文件：WAL 中的页面被写到它上面，WAL 被删除。
 

@@ -13,7 +13,7 @@ import httpx
 
 from ._failure import SERVER_UNAVAILABLE, exchange_step, transport_failure
 from ._local import LocalError, private_forward_socket, server_socket_refusal
-from ._personal import REFUSED, PersonalServer, PersonalServerError
+from ._personal import REPLACED, PersonalServer, PersonalServerError
 from ._protocol import decode_json, is_integer, is_secret, is_string
 from ._server_address import frozen_scope
 from .ipc import ClientError, refusal_reason
@@ -487,7 +487,7 @@ async def connect(config, *, transport_ready=None, personal=None):
             try:
                 await personal.prove()
             except PersonalServerError as error:
-                if error.code == REFUSED:
+                if error.code == REPLACED:
                     raise ClientError("unauthorized", ERROR_MESSAGES["unauthorized"]) from None
                 raise unavailable(refusal=refusal) from None
         transport_ready = personal.available

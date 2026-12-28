@@ -7,7 +7,9 @@ import signal
 import sqlite3
 import stat
 import sys
+from contextlib import suppress
 from pathlib import Path
+from time import monotonic
 
 import httpx
 
@@ -21,7 +23,7 @@ from ._config import (
     require_profile_location,
 )
 from ._connection import TransportError
-from ._local import LocalError, endpoint_in_use
+from ._local import LocalError, endpoint_in_use, request_stop, stop_request
 from .communication import ProviderError
 from .ipc import _expand_home
 
@@ -29,7 +31,9 @@ from .ipc import _expand_home
 # Windows it can end only wsl.exe, not this process inside WSL. So the helper has
 # the same limit.
 SUMMARY_SECONDS = 10
-READ_ONLY = {"summary", "missing", "connection"}
+READ_ONLY = {"summary", "missing", "connection", "personal"}
+# Longer than a Client needs to end its personal Server (_personal.py).
+STOP_SECONDS = 60
 CHANGES = {"connection", "move", "return", "resume"}
 
 
@@ -57,6 +61,10 @@ async def handle(request: dict, ssh_program: Path) -> dict:
         return await _change_connection(op, request, ssh_program)
     if op == "summary":
         return {"destinations": [_summary(path) for path in request["configs"]]}
+    if op == "personal":
+        return {"running": [_personal_endpoint(path) is not None for path in request["configs"]]}
+    if op == "stop_personal":
+        return {"stopped": await asyncio.gather(*map(_stop_personal, request["configs"]))}
     if op == "missing":
         return _missing(request["config"])
     kind = request["provider"]
@@ -119,6 +127,36 @@ def _summary(config) -> dict | None:
         return read_config(_profile_path(config), load_trust=False).destination
     except (ConfigError, ProviderError, OSError, ValueError, TypeError):
         return None
+
+
+def _personal_endpoint(config) -> Path | None:
+    """The socket of the running Client, if the profile has a personal Server (#574)."""
+    try:
+        profile = read_config(_profile_path(config), load_trust=False)
+        personal = profile.personal_server is not None and endpoint_in_use(profile.socket_path)
+    except (ConfigError, LocalError, ProviderError, OSError, ValueError, TypeError):
+        return None  # No Client can serve such a profile.
+    return profile.socket_path if personal else None
+
+
+async def _stop_personal(config) -> bool:
+    """End a Client with its personal Server. Its endpoint is free only after both ended."""
+    endpoint = _personal_endpoint(config)
+    if endpoint is None:
+        return True
+    deadline = monotonic() + STOP_SECONDS
+    try:
+        while endpoint_in_use(endpoint):
+            if monotonic() >= deadline:
+                return False
+            request_stop(endpoint)
+            await asyncio.sleep(0.1)
+        return True
+    except (LocalError, OSError):
+        return False
+    finally:
+        with suppress(OSError):
+            stop_request(endpoint).unlink()
 
 
 def _missing(config) -> dict:

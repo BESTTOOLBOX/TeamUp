@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {
-  destinationPanel, destinationView, problemText, signInProblem,
+  destinationPanel, destinationView, problemText, signInProblem, personalProblems,
 } from "../../../../../../client/shared/src/teamup_client/console/console-destination.mjs";
 
 const https = {profile_name: "Work", destination: {transport: "https", origin: "https://team.example.com:8765"}};
@@ -937,4 +937,26 @@ test("a Workspace that was changed from SSH offers to go back, and says that its
   await both.click(both.labels()[1]);
   assert.equal(both.labels().at(-1), "Cancel");
   assert.match(both.note.textContent, /go back to SSH together.* Only this window switches to another connection\..*cannot check/);
+});
+
+test("a personal Server that cannot be used names its reason, the data and what to do (#574)", async () => {
+  const down = failure => ({profile_name: "Mine", destination: {transport: "personal"}, failure});
+  const fx = noticeFixture({first: down()});
+  await fx.settle();
+  assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [true, false]);
+  assert.equal(new Set(Object.values(personalProblems)).size, 9);
+  for (const [code, sentence] of Object.entries(personalProblems)) {
+    assert.match(sentence, /\.teamup\/personal in your home folder\. Do not delete it\./, code);
+    await fx.answer(down(code));
+    assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [false, true], code);
+    assert.equal(fx.message.textContent,
+      sentence + (code === "personal_data_replaced" ? "" : " TeamUp tries again by itself."));
+  }
+  await fx.answer(down());
+  assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [true, false]);
+  // The codes of the two kinds of destination do not mix.
+  await fx.answer(down("connection_failed"));
+  assert.equal(fx.view.personalProblem, false);
+  await fx.answer({...https, failure: "personal_data_newer"});
+  assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [true, false]);
 });

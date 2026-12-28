@@ -12,7 +12,7 @@ The stable entry points in `Contents/Resources/runtime/bin/` are `teamup-client`
 
 ## Profile and updates
 
-A manual update replaces TeamUp.app at its existing path after the current packaged runtime stops. The Client profile, bindings, and local state stay at their existing paths outside the bundle, and so does the data directory of a personal Server. The Client stops its personal Server before it reports that it has stopped, so the update never replaces a running one. The next start opens the same data with the new Server. The macOS Keychain entry remains scoped to the profile. Updating does not stop an independently started Client. An active compatible external Client remains eligible for Console attachment.
+A manual update replaces TeamUp.app at its existing path after the current packaged runtime stops. The Client profile, bindings, and local state stay at their existing paths outside the bundle, and so does the data directory of a personal Server. A Client stops its personal Server before it reports that it has stopped, and **Prepare for Update** stops every listed Client that has one, also of profiles that are not on screen. So the update never replaces a running one ([steps](personal-server.md#updates)). The next start opens the same data with the new Server. The macOS Keychain entry remains scoped to the profile. Updating does not stop an independently started Client. An active compatible external Client remains eligible for Console attachment.
 
 The pilot app uses an ad hoc signature. The teammate checks the artifact against the operator-provided SHA-256 and may need to approve the app through macOS Privacy & Security.
 
@@ -41,4 +41,4 @@ agent IPC, releases the profile lock, and then removes its private Console endpo
 desktop waits for the private endpoint to disappear before it quits so the
 teammate can replace the app at its existing path.
 
-A Client that returns `404` is left to its original owner. If the response is interrupted, the desktop checks the same private endpoint for shutdown. A retry checks that generation before sending another request. While shutdown remains unconfirmed, the desktop does not start a new Client for the update. No PID or socket from another profile is signalled.
+A Client that returns `404` is left to its original owner. If the response is interrupted, the desktop checks the same private endpoint for shutdown. A retry checks that generation before sending another request. While shutdown remains unconfirmed, the desktop does not start a new Client for the update. No PID or socket from another profile is signalled. Listed profiles with a personal Server are the exception: their Clients are asked to stop through the [stop file](personal-server.md#updates) that a change of connection uses, and start again with the app.

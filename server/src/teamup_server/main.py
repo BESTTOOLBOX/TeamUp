@@ -373,7 +373,7 @@ def _serve_personal(argv: list[str]) -> None:
             Collaboration.require_personal_database(data.database)
             gateway = _compose(data.database, {}, storage_close=storage_close, local_owner=True)
         except (OSError, ValueError, CollaborationError) as exc:
-            personal.refuse(personal.database_refusal(exc))
+            personal.refuse(*personal.database_refusal(exc, data.path))
         personal.add_local_proof(
             gateway.app, data.key, gateway._collaboration.open_local_owner_session  # type: ignore[attr-defined]
         )
@@ -392,7 +392,7 @@ def _serve_personal(argv: list[str]) -> None:
         try:
             listener = data.listen()
         except OSError as exc:
-            personal.refuse(f"server.sock cannot be created ({exc.strerror}).")
+            personal.refuse(*personal.socket_refusal(exc))
         if options.stop_with_stdin:
             personal.stop_with_stdin(server)
         _run(server, sockets=[listener])

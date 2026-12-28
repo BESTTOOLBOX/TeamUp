@@ -1,3 +1,5 @@
+import {personalProblems} from "./console-destination.mjs";
+
 const get = id => document.getElementById(id);
 const messages = {
   unsupported_connection: "This connection type is no longer supported. Remove it to delete its saved record.",
@@ -23,9 +25,7 @@ const messages = {
   profile_unconfirmed: "TeamUp could not look at this connection's folder. Restore access to it or check its disk, then try again.",
   profile_in_use: "The profile is gone, but its TeamUp Client is still running in the background. Restart this computer, then remove the connection again.",
   update_required: "Update the TeamUp Client runtime, then try again.",
-  personal_server_unavailable: "TeamUp could not start its Server on this computer. Try again. If it keeps failing, restart this computer.",
-  personal_server_refused: "TeamUp cannot use the folder where it keeps its Server on this computer. The folder .teamup/personal in your home folder must belong to you and be open to nobody else, and its path must not be too long.",
-  personal_server_unproven: "Another program answered in place of TeamUp's Server on this computer, so TeamUp sent it nothing. Restart this computer, then try again.",
+  ...personalProblems,
   switching: "TeamUp is already opening a connection or finishing another step. Try again in a moment.",
   // Why a selected connection was not opened (#575).
   client_startup_failed: "TeamUp could not start its local Client.",

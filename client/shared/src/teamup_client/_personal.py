@@ -35,8 +35,21 @@ from .ipc import ClientError
 REFUSED = "personal_server_refused"
 UNAVAILABLE = "personal_server_unavailable"
 UNPROVEN = "personal_server_unproven"
+REPLACED = "personal_data_replaced"
+# What the Server's own exit status says about its refusal.
+_REFUSALS = {
+    2: REFUSED,
+    10: "personal_data_newer",
+    11: "personal_data_damaged",
+    12: "personal_data_foreign",
+    13: "personal_data_not_private",
+    14: "personal_data_no_space",
+}
 # The Client's exit status when its first start finds no personal Server to sign in to.
-NO_PERSONAL_SERVER = 84
+# client-console.md lists them, and startup.cjs reads them.
+EXIT_STATUS = {
+    code: status for status, code in enumerate((UNAVAILABLE, REFUSED, UNPROVEN, *list(_REFUSALS.values())[1:]), 84)
+}
 START_SECONDS = 20
 _SAVED_SECONDS = 5  # The start of a Client that already has a session does not wait longer.
 _STOP_SECONDS = 45  # Longer than a Server's own limits for its last requests and storage.
@@ -186,7 +199,7 @@ class PersonalServer:
                 # Another database: what this Client holds belongs to the earlier one.
                 self._proven = None
                 self._replaced = True
-                raise PersonalServerError(REFUSED)
+                raise PersonalServerError(REPLACED)
             self._token, self._expires_at, self._proven = token, expires_at, listener
             self.error = None
 
@@ -302,12 +315,15 @@ class PersonalServer:
                 self._proven = None
                 if process is not None:
                     await self._stop(process)
-            if process is not None and process.returncode == 2:
-                self.error = REFUSED  # Also when another listener failed the proof first.
-            if self.error == REFUSED:
+            if process is not None and process.returncode in _REFUSALS:
+                # Also when another listener failed the proof first.
+                self.error = _REFUSALS[process.returncode]
+            if self._replaced:
+                self.error = REPLACED
                 self._settled.set()
-                if self._replaced:
-                    return
+                return
+            if self.error in _REFUSALS.values():
+                self._settled.set()
                 delay = _LONGEST_WAIT  # A full disk or the folder's mode can be repaired meanwhile.
             if proven_at is not None and time.monotonic() - proven_at >= _STEADY_SECONDS:
                 delay = 0.5
@@ -344,7 +360,7 @@ class PersonalServer:
         if process is None or process.returncode == 3:
             return False
         if process.returncode is not None:
-            raise PersonalServerError(REFUSED if process.returncode == 2 else UNAVAILABLE)
+            raise PersonalServerError(_REFUSALS.get(process.returncode, UNAVAILABLE))
         return True
 
     async def _reach(self, process):

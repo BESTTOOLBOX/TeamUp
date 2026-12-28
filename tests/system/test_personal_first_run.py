@@ -3,6 +3,7 @@
 The settings helper and the launchers run as the desktop hosts run them.
 """
 
+import asyncio
 import json
 import stat
 import subprocess
@@ -13,9 +14,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from tests._env import PROCESS_START_TIMEOUT, minimal_env
+from tests._env import PROCESS_START_TIMEOUT, isolated_client_config, minimal_env
 from tests._personal_client import server_pids
 from tests._source import ROOT
+from tests.scenarios._desktop_switch import alive
 from tests.scenarios._stack import wait_for
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Native Windows is refused")
@@ -99,9 +101,9 @@ def test_the_choice_leads_to_a_signed_in_console(home, desktop):
 def test_a_refused_folder_has_its_own_status_and_code(home, desktop):
     assert home.personal("setup") == {"state": "ready"}
     home.data_dir.chmod(0o755)
-    assert home.personal("test") == {"error": "personal_server_refused"}
+    assert home.personal("test") == {"error": "personal_data_not_private"}
     launched = home.launch(desktop)
-    assert launched.returncode == 84 and launched.stdout == ""
+    assert launched.returncode == 90 and launched.stdout == ""
     home.data_dir.chmod(0o700)
     assert state(home.launch(desktop)) == ("ready", 200)
 
@@ -144,3 +146,47 @@ def test_a_test_beside_a_running_server_leaves_it_alone(home):
     assert home.personal("test") == {"state": "ready"}
     assert server_pids(home.data_dir) == running
     assert state(home.launch(MACOS)) == ("ready", 200)
+
+
+def test_an_update_ends_every_personal_client_and_only_those(home, ws):
+    """"Updates" in personal-server.md: the helper names the running ones and stops them."""
+    assert home.personal("setup") == {"state": "ready"}
+    second, idle, team = (home.path / f".config/teamup/profiles/{digit * 16}/client.json" for digit in "123")
+    for config in (second, idle):
+        assert home.helper("create", provider="personal", values={}, config=str(config)) == {"state": "ready"}
+    team.parent.mkdir(0o700)
+    team.write_text(json.dumps(isolated_client_config({
+        "socket_path": str(team.parent / "client.sock"), "server_url": "http://127.0.0.1:9", "bindings": [],
+    })))
+    team.chmod(0o600)
+    shared = ws.spawn("team", [str(BIN / "teamup-client"), "serve", "--config", str(team)], home.env)
+    try:
+        wait_for((team.parent / "client.sock").exists, shared, PROCESS_START_TIMEOUT, "the shared profile's Client")
+        with ThreadPoolExecutor(2) as pool:
+            for launched in pool.map(home.launch, [MACOS, MACOS], [home.profile, second]):
+                assert state(launched) == ("ready", 200)
+        clients = [int(file.read_text()) for file in home.state.glob("*/client.pid")]
+        configs = [str(path) for path in (home.profile, second, idle, team, home.path / "missing.json")]
+        assert home.helper("personal", configs=configs) == {"running": [True, True, False, False, False]}
+        assert home.helper("stop_personal", configs=configs) == {"stopped": [True] * 5}
+        # At once: a free endpoint already proves the end of the Client and its Server.
+        assert server_pids(home.data_dir) == []
+        wait_for(lambda: not any(map(alive, clients)), timeout=10, what="the end of the two Clients")
+        assert shared.alive()
+        assert not list(home.path.rglob("*.stop"))
+        # They come back as the next start of the app starts them.
+        assert state(home.launch(MACOS, second)) == ("ready", 200)
+    finally:
+        shared.stop()
+
+
+def test_a_client_that_does_not_end_is_reported(home, monkeypatch):
+    from teamup_client import settings
+
+    assert home.personal("setup") == {"state": "ready"}
+    assert state(home.launch(MACOS)) == ("ready", 200)
+    monkeypatch.setattr(settings, "STOP_SECONDS", 0.5)
+    monkeypatch.setattr(settings, "request_stop", lambda path: None)  # As if it did not listen.
+    request = {"op": "stop_personal", "configs": [str(home.profile)]}
+    assert asyncio.run(settings.handle(request, Path("ssh.py"))) == {"stopped": [False]}
+    assert len(server_pids(home.data_dir)) == 1

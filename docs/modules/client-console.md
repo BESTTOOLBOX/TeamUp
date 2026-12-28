@@ -63,7 +63,14 @@ A launcher reports the reason as its exit status, from this closed set:
 | 81 | `socket_path_too_long` | The profile's `socket_path` does not fit the system's limit for a Unix socket, by the same [rule as the Client](mcp-client-v1.md#socket-path-length). |
 | 82 | `home_unknown` | A path given to the launcher starts with `~` and names no home directory. In WSL also when the runtime is missing and its path starts with `~`, but that home does not exist or is only `/`. This includes the desktop's own defaults for a WSL user without a home directory. A missing home that only the profile or the state directory needs is not refused, because the launcher can create it. |
 | 83 | `runtime_missing` | The Client runtime that the desktop uses is not there or cannot be run. |
-| 84 | `personal_server_unavailable` | The very first start of a [personal profile](personal-server.md#sign-in) found no personal Server that proved itself. The Client ends with the same status, and the launcher passes it on. For such a profile the launcher waits 28 seconds for the Client instead of 12. |
+| 84 | `personal_server_unavailable` | The very first start of a [personal profile](personal-server.md#sign-in) found no personal Server that proved itself. The Client ends with the same status, and the launcher passes it on, as for the next seven. For such a profile the launcher waits 28 seconds for the Client instead of 12. |
+| 85 | `personal_server_refused` | As 84, with this [code](personal-server.md#lease) of the personal Server. |
+| 86 | `personal_server_unproven` | As 85. |
+| 87 | `personal_data_newer` | As 85. |
+| 88 | `personal_data_damaged` | As 85. |
+| 89 | `personal_data_foreign` | As 85. |
+| 90 | `personal_data_not_private` | As 85. |
+| 91 | `personal_data_no_space` | As 85. |
 | 1 | none | Every other refusal. |
 
 - The window shows a fixed text that the host keeps for the reason, in place of
@@ -843,9 +850,8 @@ Local is the supported loopback HTTP profile. It grants no identity: the person
 still signs in with a provisioned account. **On this computer** is the
 [personal Server](personal-server.md#desktop) that TeamUp runs itself (#574): it
 needs no address and no account, and no sign-in follows. HTTPS stays the
-preselected choice. A failed check of a personal Server answers
-`personal_server_refused`, `personal_server_unavailable` or
-`personal_server_unproven`.
+preselected choice. A failed check of a personal Server answers one of the
+[codes of its lease](personal-server.md#lease).
 
 A choice appears only when its form is listed. When the list is empty, because
 the helper could not be run, the screen says to install or update the TeamUp
@@ -1284,6 +1290,8 @@ The response may carry one more top-level key, `failure`, beside `destination`
 (#572): the class of this Console's most recent failed exchange with the
 Server. It is described under
 [Direct connection failures](#direct-connection-failures-and-the-saved-ssh-connection-572).
+For a personal Server it is the [code](personal-server.md#lease) that its Client
+holds now, without a time limit, and absent while the Server is proven.
 The route still makes no upstream request to answer.
 
 ### Desktop bridge: `GET teamup://console/api/destination`
@@ -1325,7 +1333,8 @@ from the exact Console origin. The bridge always answers HTTP 200:
 - A `personal` destination is copied as its `transport` alone.
 - `failure` (#572) is copied only when it is one of the three
   [direct failure classes](#fixed-codes) and the destination is valid with
-  transport `https`, or `http` without `private_socket`. Any other value is
+  transport `https`, or `http` without `private_socket`, or one of the
+  [codes of a personal Server](personal-server.md#lease) and the transport `personal`. Any other value is
   dropped, and the key is then absent, never null.
 - `reason` is present only when `destination` is null:
   `setup_required` (the profile does not exist yet; the macOS and Windows WSL
