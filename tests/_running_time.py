@@ -32,5 +32,9 @@ def server_ran_until(database: str | Path, moment: datetime) -> Iterator[None]:
             "INSERT OR REPLACE INTO server_running VALUES (1, ?)",
             ((moment - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1),),
         )
-        yield
+        try:
+            yield
+        except BaseException:
+            connection.execute("ROLLBACK")
+            raise
         connection.execute("COMMIT")

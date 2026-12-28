@@ -156,7 +156,7 @@ Set `TEAMUP_SERVER_UPDATE_SOCKET` in the application unit to the worker's config
 
 1. Do steps 1 and 2 above. Leave `recovery.pending` in place.
 2. Put the newest copy of the ledger at the place of the original, or keep what is left of it. If nothing is left, create an empty file. The file must belong to the Server's user and have mode `0600`. Then rename the ledger **and its witness** together, for example `reconciliation.jsonl` to `reconciliation-2.jsonl` and `reconciliation.jsonl.head` to `reconciliation-2.jsonl.head`. The job remembers what the ledger at the old path held, and refuses that path.
-3. Copy `quiesced.sqlite3` from the job directory into a new private directory, as `teamup.db` with mode `0600`. Accept the loss there with the previous release, or with the failed one as said above:
+3. Copy `quiesced.sqlite3` from the job directory into a new private directory, as `teamup.db` with mode `0600`. Keep a copy of the renamed ledger and its witness. Before you repeat this step on a fresh copy of the database, put both back, otherwise the second run always ends all access. Accept the loss there with the previous release, or with the failed one as said above:
 
    ```sh
    /absolute/release/.venv/bin/teamup-server reconcile-restore \

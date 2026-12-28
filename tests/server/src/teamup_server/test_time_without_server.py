@@ -297,6 +297,24 @@ def test_a_wrong_clock_costs_no_room_and_gives_no_time(world, jump, while_off):
     assert {closed(world.core, room) for room in rooms.values()} == {None} and kept(world.core, archived)
 
 
+def test_what_a_clock_ahead_left_behind_does_not_shorten_an_outage(world):
+    """Only the record tells when the Server last ran, not a heartbeat or message with a later time."""
+    rooms = rooms_of_every_kind(world)
+    world.now += 72 * HOUR
+    present(world)
+    world.core.send_message(world.lead, rooms["public"], str(uuid4()), "from the future")
+    world.now -= 72 * HOUR
+    maintain(world.core)
+    before = left(world)
+    world.now += 80 * HOUR
+    serve(world)
+    maintain(world.core)
+    assert {closed(world.core, room) for room in rooms.values()} == {None}
+    after = left(world)
+    for key, seconds in before.items():
+        assert -COUNTED - 0.001 <= after[key] - seconds <= 0.001, key
+
+
 def test_a_message_right_after_a_step_of_the_clock_keeps_its_own_time(world):
     room = world.public_room()
     post(world, world.lead, room)
