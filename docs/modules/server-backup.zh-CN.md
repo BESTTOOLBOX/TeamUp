@@ -136,7 +136,7 @@ python3 scripts/ops/snapshot_sqlite.py \
 个人 Server 没有对账账本，因此恢复时不需要 `reconcile-restore`：
 
 1. 停止 TeamUp Client。
-2. 把线上数据库 `teamup.db` 从数据目录移到一个新的私有目录，并把它的附属文件 `teamup.db-wal` 和 `teamup.db-shm`（如果存在）一起移走。崩溃或断电之后，它们会留在原处。**绝不要把快照放在旧的 `teamup.db-wal` 旁边：** SQLite 会把较新的写入应用到快照上，而且不报错，`PRAGMA integrity_check` 也可能仍显示 `ok`，但这个数据库已经不是那份快照了。
+2. 把线上数据库 `teamup.db` 从数据目录移到一个新的私有目录，并把它的附属文件 `teamup.db-wal`、`teamup.db-shm` 和 `teamup.db-journal`（如果存在）一起移走。崩溃或断电之后，前两个会留在原处。**绝不要把快照放在旧的 `teamup.db-wal` 或 `teamup.db-journal` 旁边：** SQLite 会把其中的内容应用到快照上，而且不报错，`PRAGMA integrity_check` 也可能仍显示 `ok`，但这个数据库已经不是那份快照了。
 3. 把快照复制为数据目录中的 `teamup.db`，权限设为 `0600`，然后重新启动 Client。
 
 每个开放的房间都会从快照时剩余的时间继续计时，因为[此后的时间](room-archive.md#time-without-the-server)不计入。快照之后关闭、移除或删除的内容会恢复到快照时的状态，包括已关闭私有房间的内容，它会保留到其 24 小时的剩余时间用完为止。
@@ -211,8 +211,9 @@ WAL 检查之后，Collaboration 会打开数据库并把表结构更新到当�
 
 - `database_unreadable`：SQLite 无法打开主文件或它的 `-wal`、`-shm`、`-journal` 文件，在读写其中某个文件时报告 I/O 错误，或者认定主文件不是数据库或已经损坏（SQLite 的“unable to open database file”“file is not a database”和“database disk image is malformed”）。因此这个类别涵盖两种不同的情形。一种是数据库已损坏或根本不是数据库：数据库路径上是一个文本文件、被截断的数据库、全零的文件、启动时读到的损坏页面。另一种是数据库可能完好，只是 SQLite 无法访问它：路径上是一个目录或其他不是普通文件的对象（这种情况在询问 SQLite 之前就被拒绝），Server 的账户无权打开主文件或 `-wal`、`-shm`、`-journal` 文件（例如另一个账户运行 `sqlite3` 命令行工具后留下的 `-shm` 文件），或者遗留的 `-journal` 文件所在的目录该账户无权写入。
 - `database_busy`：SQLite 按自身约五秒的锁等待之后仍然报告数据库忙或被锁定，因为另一个进程持有写锁。这种拒绝是暂时的：等那个进程结束后重新启动即可。
+- `database_full`：SQLite 报告磁盘已满，例如在更新 schema 时。数据库没有损坏，释放一些空间后重新启动即可。磁盘已满时 SQLite 也可能完全无法打开数据库，这时的类别是 `database_unreadable`。
 
-在 Windows 存储守卫下，它们沿用原有的名称 `private_path_database_unreadable` 和 `private_path_database_busy`。
+在 Windows 存储守卫下，前两个类别沿用原有的名称 `private_path_database_unreadable` 和 `private_path_database_busy`。
 
 TeamUp 不会修复或删除这个文件，它自己的改动也会被回滚：被拒绝的启动不会提交 TeamUp 的任何内容。SQLite 不认可为数据库的主文件不会被写入，它逐字节保持原样，除非旁边有一个含有已提交帧的 `-wal` 文件。这时 SQLite 可能从 WAL 而不是主文件读到数据库文件头，下文所述的检查点同样会作用于这个文件：WAL 中的页面被写到它上面，WAL 被删除。
 
@@ -448,7 +449,7 @@ teamup-server reconcile-restore \
   --ledger /path/to/reconciliation.jsonl
 ```
 
-用对账后的副本替换线上数据库之前，先停止 Server，把线上数据库连同它的 `-wal` 和 `-shm` 一起移走，[与个人 Server 相同](#获取快照)。旧的 `-wal` 会改动这份副本，而且不报错。
+用对账后的副本替换线上数据库之前，先停止 Server，把线上数据库连同它的 `-wal`、`-shm` 和 `-journal` 一起移走，[与个人 Server 相同](#获取快照)。旧的 `-wal` 或 `-journal` 会改动这份副本，而且不报错。
 
 如果账本缺失、不可读、损坏、在某个条目中间被截断，或与目标 `deployment_id` 不匹配，对账命令会返回非零退出码并阻止提升。如果[清理已到期私有房间所需](room-archive.md#purge-in-bounded-batches-824)的索引缺失且无法创建，或者不正确（例如是部分索引或建在别的列上），同样会阻止提升；此时命令不会应用任何决定。以下情况同样会阻止提升：账本[丢失了](#丢失了条目的账本816)数据库或见证文件记录过的条目；账本缺少数据库已经应用的某条[隐藏房间决定](#隐藏房间需要对账账本795)或[访问权限决定](#记录访问权限决定)；账本为空而数据库里还有未清除的隐藏房间或曾经隐藏过的房间。对它接受的每一份空账本，命令都会发出警告。校验通过后，对账会幂等地重放快照之后的全部决策、保持私有房间原始到期时间、清理已到期私有房间、拒绝已停用账号/已撤销成员关系和邀请、轮换同步代数、失效旧命令回执，并写入持久化对账证明。
 
@@ -481,7 +482,7 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 
 **请先寻找完整的副本，** 例如[定时备份](#备份对账账本897)中的副本。把它放到原始账本的位置，然后启动 Server。如果它被拒绝，或者没有副本，请按以下步骤操作。如果 Server 更新刚刚以 `rollback_failed` 结束，请改为按照[这些步骤](server-update-worker.md#when-the-ledger-is-lost-for-good)操作。
 
-1. 停止 Server，并保留数据库及其附属文件（`-wal` 和 `-shm`，如果存在）、账本和见证文件的副本。Server 崩溃后，`-wal` 文件中会有主文件缺少的决定。
+1. 停止 Server，并保留数据库及其附属文件（`-wal`、`-shm` 和 `-journal`，如果存在）、账本和见证文件的副本。Server 崩溃后，`-wal` 文件中会有主文件缺少的决定。
 2. 把最新的账本副本放到原始账本的位置，见证文件留在原处。如果没有副本，请创建一个空文件。无论哪种情况，该文件都必须属于 Server 的运行用户，权限为 `0600`：如果 Server 无法写入它，仍能启动，但之后会拒绝每一个决定。
 3. 对您要使用的数据库运行一次以下命令。它可以是已停止的 Server 的线上数据库，也可以是恢复出的数据库：
 

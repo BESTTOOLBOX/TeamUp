@@ -119,7 +119,7 @@ class ConsoleSession:
         self, reader, sign_in, remember_scope, offline_cache=None, *,
         verify_saved_account=None, managed_connection=None, finish_update=None,
         sign_outs=None, clock=None, no_grant_max_view_age=NO_GRANT_MAX_VIEW_AGE_SECONDS,
-        account_checked=False, destination=None, current_destination=None,
+        account_checked=False, destination=None, current_destination=None, personal_failure=None,
     ):
         self.reader = reader
         self.remember_scope = remember_scope
@@ -179,6 +179,8 @@ class ConsoleSession:
         # next sign-in will use.
         self._destination = destination
         self._current_destination = current_destination
+        # Why the personal Server cannot be used now, or None (#574).
+        self._personal_failure = personal_failure
         # A Workspace saved for offline use is shown again after a restart, before
         # any reader exists. Listener threads read this flag, never the cache.
         self._offline_workspace = bool(
@@ -227,6 +229,8 @@ class ConsoleSession:
         """The destination shown now, with a failure class only when it was about that one."""
         shown, last = self.destination, self._failure
         result = {"destination": shown}
+        if self._personal_failure is not None and (code := self._personal_failure()) is not None:
+            result["failure"] = code
         if last is not None and last[2] == shown and self._now() - last[1] < FAILURE_SECONDS:
             result["failure"] = last[0]
         return result
@@ -425,9 +429,12 @@ class ConsoleSession:
                 # the Server has answered, and before the first request it was not asked.
                 step = exchange_step.get() if limit.expired() else None
                 if step == "waiting":
-                    reportable = self._note_exchange(about, began, timed_out=True)
-                    if reportable and self.destination == about:
-                        return {"state": "unavailable", "failure": CONNECTION_FAILED}
+                    step = CONNECTION_FAILED
+                if step in FAILURES:
+                    ended = ClientError("unavailable", "The sign-in reached its time limit")
+                    ended.failure = step
+                    if self._note_exchange(about, began, ended) and self.destination == about:
+                        return {"state": "unavailable", "failure": step}
                 elif step == "answered":
                     self._note_exchange(about, began)
                 return {"state": "unavailable"}
@@ -2517,7 +2524,7 @@ else:
 
 
 @asynccontextmanager
-async def desktop_console(profile, destination=None, current_destination=None):
+async def desktop_console(profile, destination=None, current_destination=None, personal_failure=None):
     """Manage the single desktop listener for the lifetime of this Client.
 
     ``destination`` is the profile's display-safe destination. It is bound here,
@@ -2546,6 +2553,7 @@ async def desktop_console(profile, destination=None, current_destination=None):
                             managed_connection=managed_connection, finish_update=finish_update,
                             sign_outs=sign_outs, session=session, account_checked=account_checked,
                             destination=destination, current_destination=current_destination,
+                            personal_failure=personal_failure,
                         ))
                     except OSError:
                         raise ClientError("unavailable", "Could not open the desktop Console") from None
@@ -2563,7 +2571,7 @@ async def serve_console(
     reader: ConsoleReader | None, *, sign_in=None, desktop=False, remember_scope=None,
     offline_cache=None, verify_saved_account=None, port: int = 0, managed_connection=None,
     finish_update=None, sign_outs=None, session=None, account_checked=False, destination=None,
-    current_destination=None,
+    current_destination=None, personal_failure=None,
 ):
     """Serve a Console. A shared session gives its listeners one human sign-in."""
     loop = asyncio.get_running_loop()
@@ -2573,7 +2581,7 @@ async def serve_console(
             reader, sign_in, remember_scope, offline_cache, verify_saved_account=verify_saved_account,
             managed_connection=managed_connection, finish_update=finish_update, sign_outs=sign_outs,
             account_checked=account_checked, destination=destination,
-            current_destination=current_destination,
+            current_destination=current_destination, personal_failure=personal_failure,
         )
     handler = partial(
         Handler, loop=loop, session=session, secret=f"Bearer {token}".encode()

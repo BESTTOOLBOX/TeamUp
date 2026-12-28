@@ -11,7 +11,9 @@ const {isDeepStrictEqual} = require("node:util");
 const onlyPage = {origin: "teamup://console", shown: () => true};
 // What these operations do cannot change what a pending selection is about.
 const passive = new Set(["list", "alternatives", "connection"]);
-const openFailures = new Set(["socket_path_too_long", "home_unknown", "runtime_missing", "profile_missing", "change_unconfirmed"]);
+const openFailures = new Set([
+  "socket_path_too_long", "home_unknown", "runtime_missing", "profile_missing", "change_unconfirmed",
+]);
 const limit = 65536;
 
 const destinationReasons = new Set(["setup_required", "client_unavailable", "unauthorized", "unsupported", "invalid"]);
@@ -22,6 +24,12 @@ const originShape = /^(https?):\/\/(\[[0-9a-fA-F:.]+\]|[^\s/?#\\@:[\]]+)(?::([1-
 const loopbackHost = /^(localhost|127(?:\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}|\[::1\])$/;
 // Why a direct HTTPS or loopback HTTP origin could not be used (#572).
 const directFailures = new Set(["connection_failed", "certificate_untrusted", "server_unavailable"]);
+// Why the personal Server on this computer cannot be used (#574, personal-server.md).
+const personalFailures = new Set([
+  "personal_server_starting", "personal_server_unavailable", "personal_server_refused", "personal_server_unproven",
+  "personal_data_newer", "personal_data_damaged", "personal_data_foreign", "personal_data_not_private",
+  "personal_data_no_space", "personal_data_replaced",
+]);
 
 function displayText(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 300 &&
@@ -84,8 +92,8 @@ async function destinationAnswer(name, read) {
         const destination = destinationView(body.destination);
         if (destination) {
           const direct = Object.hasOwn(destination, "origin") && !destination.private_socket;
-          return {profile_name: profileName, destination,
-            ...(direct && directFailures.has(body.failure) ? {failure: body.failure} : {})};
+          const known = destination.transport === "personal" ? personalFailures : direct ? directFailures : null;
+          return {profile_name: profileName, destination, ...(known?.has(body.failure) ? {failure: body.failure} : {})};
         }
         reason = "invalid";
       } else reason = "unsupported";
@@ -364,7 +372,7 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     }
     catch (error) {
       if (choice !== latest) return superseded;
-      return {error: openFailures.has(error.code) ? error.code : "client_startup_failed", ...saved};
+      return {error: openFailures.has(error.code) || personalFailures.has(error.code) ? error.code : "client_startup_failed", ...saved};
     }
     return queue(async () => {
       if (choice !== latest) return superseded;
@@ -603,6 +611,45 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     } catch (error) { return respond({error:"unavailable", ...error?.saved},503); }
   }
 
+  // An update must not replace a running personal Server (#574, personal-server.md,
+  // "Updates"). The catalog notes the Clients that are stopped for it, and the next
+  // start of the app starts them again, so that their agents come back.
+  let launching = Promise.resolve();
+  let updates = 0;
+  const noted = () => Array.isArray(catalog.restart) ? catalog.restart : [];
+
+  // Whether every listed Client with a personal Server has ended, apart from the shown
+  // one, which the host stops itself. Runs inside the queue, as the host's action does.
+  async function stopPersonal() {
+    updates++;
+    await launching;
+    const configs = [original, ...catalog.profiles]
+      .filter(p => !unsupported(p) && typeof p.config === "string" && p.config !== current.config).map(p => p.config);
+    if (!configs.length) return true;
+    const {running} = await invoke({op: "personal", configs});
+    if (!Array.isArray(running) || running.length !== configs.length) return false;
+    const stopping = configs.filter((_, index) => running[index]);
+    if (!stopping.length) return true;
+    await persist({...catalog, restart: [...new Set([...noted(), ...stopping])]});
+    const {stopped} = await invoke({op: "stop_personal", configs: stopping});
+    return Array.isArray(stopped) && stopped.length === stopping.length && stopped.every(ended => ended === true);
+  }
+
+  // Start the noted Clients again without showing them. Each is tried once.
+  function restartStopped() {
+    const configs = noted().filter(config => config !== current.config &&
+      [original, ...catalog.profiles].some(p => p.config === config));
+    if (!noted().length) return;
+    const before = updates;
+    launching = Promise.allSettled(configs.map(config => views.prepare(config)));
+    launching.then(() => queue(() => {
+      // An update that began meanwhile runs first in the queue, and the note is its own now.
+      if (updates !== before) return;
+      const {restart, ...rest} = catalog;
+      return persist(rest);
+    })).catch(() => {});
+  }
+
   // Its Client starts only after that, and Settings answers only after that.
   settleOpen(current, true).catch(() => {});
 
@@ -612,6 +659,7 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     get current() { return publicProfile(current); }, config: current.config, handle,
     // The window was closed or its page loaded again: the choice is no longer on screen.
     withdraw() { latest++; },
+    stopPersonal, restartStopped,
     destination: read => destinationAnswer(current.name, read),
   };
 }

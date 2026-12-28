@@ -403,7 +403,7 @@ def test_a_socket_that_cannot_be_created_is_refused_in_plain_words(data_dir):
     ))
     try:
         message = process.communicate(timeout=PROCESS_START_TIMEOUT)[1]
-        assert process.returncode == 2 and "server.sock cannot be created (Permission denied)" in message
+        assert process.returncode == 13 and "server.sock cannot be created (Permission denied)" in message
         assert "Traceback" not in message
     finally:
         personal.end(process)
@@ -413,7 +413,7 @@ def test_a_plain_file_in_the_place_of_the_socket_is_refused_and_kept(data_dir):
     data_dir.mkdir(0o700)
     (data_dir / "server.sock").write_text("someone's notes")
     status, message = personal.refused(data_dir)
-    assert status == 2 and "server.sock" in message
+    assert status == 12 and "server.sock" in message
     assert (data_dir / "server.sock").read_text() == "someone's notes"
 
 
@@ -430,12 +430,12 @@ def _linked_key(data_dir):
     (data_dir / "owner.key").symlink_to(data_dir / "elsewhere")
 
 
-@pytest.mark.parametrize("damage", [_open_key, _short_key, _linked_key])
-def test_a_key_file_that_is_not_private_is_refused_and_kept(used_dir, damage):
+@pytest.mark.parametrize("damage, expected", [(_open_key, 13), (_short_key, 2), (_linked_key, 2)])
+def test_a_key_file_that_is_not_private_is_refused_and_kept(used_dir, damage, expected):
     damage(used_dir)
     before = identity(used_dir / "owner.key"), personal.key(used_dir)
     status, message = personal.refused(used_dir)
-    assert status == 2 and "owner.key" in message and before[1] not in message
+    assert status == expected and "owner.key" in message and before[1] not in message
     assert (identity(used_dir / "owner.key"), personal.key(used_dir)) == before
 
 
@@ -443,13 +443,13 @@ def test_a_directory_that_others_can_use_is_refused(socket_dir):
     data_dir = socket_dir / "personal"
     data_dir.mkdir(0o700)
     data_dir.chmod(0o750)
-    assert personal.refused(data_dir)[0] == 2
+    assert personal.refused(data_dir)[0] == 13
     assert list(data_dir.iterdir()) == []
     data_dir.chmod(0o700)
     socket_dir.chmod(0o777)
     try:
         status, message = personal.refused(data_dir)
-        assert status == 2 and f"chmod go-w {socket_dir.resolve()}" in message
+        assert status == 13 and f"chmod go-w {socket_dir.resolve()}" in message
         assert list(data_dir.iterdir()) == []
     finally:
         socket_dir.chmod(0o700)
@@ -500,7 +500,7 @@ def test_the_personal_mode_refuses_a_shared_database(data_dir):
     core.close()
     before = older(data_dir / "teamup.db")
     status, message = personal.refused(data_dir)
-    assert status == 2 and "personal" in message
+    assert status == 12 and "personal" in message
     assert (data_dir / "teamup.db").read_bytes() == before
     assert not {"owner.key", "server.lock", "server.sock"} & {path.name for path in data_dir.iterdir()}
 
@@ -526,7 +526,7 @@ def test_the_personal_mode_leaves_the_file_of_another_program_unchanged(socket_d
     answers = personal.refusals(socket_dir, [database.parent for database in before])
     for (database, content), (status, message) in zip(before.items(), answers, strict=True):
         name = database.parent.name
-        assert status == 2 and "another program" in message and "Traceback" not in message, (name, message)
+        assert status == 12 and "another program" in message and "Traceback" not in message, (name, message)
         assert database.read_bytes() == content, name
         assert not {"owner.key", "server.lock", "server.sock"} & {path.name for path in database.parent.iterdir()}, name
 
@@ -539,7 +539,7 @@ def test_a_database_without_its_owner_is_refused_unchanged(used_dir):
         damage.commit()
     before = older(database)
     status, message = personal.refused(used_dir)
-    assert status == 2 and "Traceback" not in message
+    assert status == 11 and "Traceback" not in message
     assert database.read_bytes() == before
 
 
@@ -602,4 +602,57 @@ def _missing_table(database):
 def test_a_damaged_database_is_refused_in_plain_words(used_dir, damage):
     damage(used_dir / "teamup.db")
     status, message = personal.refused(used_dir)
-    assert status == 2 and "teamup.db cannot be" in message and "Traceback" not in message
+    assert status == 11 and "teamup.db cannot be" in message and "Traceback" not in message
+
+
+def test_a_database_of_a_newer_version_is_refused_unchanged(used_dir):
+    database = used_dir / "teamup.db"
+    with closing(sqlite3.connect(database)) as newer:
+        newer.execute("PRAGMA user_version = 99")
+        newer.execute("ALTER TABLE accounts RENAME COLUMN username TO handle")  # As a newer build may.
+        newer.commit()
+    before = database.read_bytes()
+    status, message = personal.refused(used_dir)
+    assert status == 10 and "newer version of TeamUp" in message and "Traceback" not in message
+    assert database.read_bytes() == before
+
+
+@pytest.mark.skipif(os.name == "posix" and os.geteuid() == 0, reason="root opens every file")
+@pytest.mark.parametrize("mode", [0, 0o400])
+def test_a_database_that_this_user_cannot_open_is_not_called_damaged(used_dir, mode):
+    (used_dir / "teamup.db").chmod(mode)
+    status, message = personal.refused(used_dir)
+    assert status == 13 and "Permission denied" in message and "Traceback" not in message
+
+
+# What a full disk of macOS and what SQLite itself give. The space is that of the full disk.
+FULL = {
+    "a new directory": "def full(*_a, **_k): raise OSError(28, 'No space left on device')\npersonal._take_lock = full",
+    "the first look": (
+        "def full(*_a, **_k): raise CollaborationError('database_unreadable')\n"
+        "main.Collaboration.require_personal_database = full\n"
+        "class Disk: f_bavail, f_frsize = 0, 4096\npersonal.os.statvfs = lambda _path: Disk"
+    ),
+    "SQLite's own answer": (
+        "import sqlite3\nfrom teamup_core import collaboration as core\n"
+        "def full(*_a, **_k):\n"
+        "    error = sqlite3.OperationalError('database or disk is full')\n"
+        "    error.sqlite_errorcode = sqlite3.SQLITE_FULL\n    raise error\n"
+        "core.Collaboration._connect = full"
+    ),
+}
+
+
+@pytest.mark.parametrize("change", FULL.values(), ids=FULL)
+def test_a_full_disk_is_not_called_damage(used_dir, change):
+    before = (used_dir / "teamup.db").read_bytes()
+    process = personal.start(used_dir, program=(
+        "from teamup_server import main, personal\nfrom teamup_server.collaboration import CollaborationError\n"
+        f"{change}\nmain.main()"
+    ))
+    try:
+        message = process.communicate(timeout=PROCESS_START_TIMEOUT)[1]
+        assert process.returncode == 14 and "Traceback" not in message, message
+    finally:
+        personal.end(process)
+    assert (used_dir / "teamup.db").read_bytes() == before

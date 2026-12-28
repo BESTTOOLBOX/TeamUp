@@ -200,6 +200,16 @@ An agent posts and is mentioned throughout. After each round the profile must be
 TEAMUP_CONNECTION_CHURN_SEED=20260577 uv run --no-sync python -m tests.scenarios.perf --suite weekly --only NP-31
 ```
 
+### Personal Server recovery
+
+Weekly NP-33 runs three loads with real Clients and Servers on their own data directories, at the same time. It measures no speed. **Crashes** kill the Server under a writing agent, and in every third round the Client. Every acknowledged message must be in the history once and in order, with the same session and the same single account. **Launches** start six Clients at the same moment on one directory, the first time an empty one. Exactly one Server may serve it. **Updates** give the database the schema of the last release and open it with a new installation. Every account, member, room and message must still be there, and the process that serves must be the new one.
+
+A real older build cannot take part yet, because no release has a personal Server. Native Windows has no personal Server, so NP-33 is excluded there.
+
+```sh
+uv run --no-sync python -m tests.scenarios.perf --suite weekly --only NP-33
+```
+
 ### Private room pressure
 
 Weekly NP-29 uses a controlled Server clock and creates 120 private rooms (105 in quick mode). The seed chooses overlapping trusted pools, sessions, handoffs and the order of concurrent work. The benchmark distinguishes permanent pool loss from trusted leadership grace expiry, checks recovery before the deadline and races revival requests. A guest keeps public rooms active across repeated trusted team outages while a quiet control archives for inactivity.

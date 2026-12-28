@@ -45,13 +45,18 @@ _ROUTES = "/v1/personal/"
 _SERVER_LABEL = b"teamup-personal-server-v1"
 _CLIENT_LABEL = b"teamup-personal-client-v1"
 _NONCE_SECONDS = 30.0
+_LEAST_SPACE = 1024 * 1024  # SQLite needs less than this to open a database.
 _NONCE_LIMIT = 64
 _SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
-def refuse(message: str) -> NoReturn:
+# Refusals about which a person must do something of their own (personal-server.md).
+OTHER, NEWER, UNREADABLE, FOREIGN, NOT_PRIVATE, NO_SPACE = 2, 10, 11, 12, 13, 14
+
+
+def refuse(message: str, status: int = OTHER) -> NoReturn:
     print(f"teamup-server personal: {message}", file=sys.stderr, flush=True)
-    raise SystemExit(2)
+    raise SystemExit(status)
 
 
 def arguments(argv: list[str]) -> argparse.Namespace:
@@ -81,21 +86,51 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     return options
 
 
-def database_refusal(error: Exception) -> str:
-    if isinstance(error, CollaborationError):
-        if error.code == "personal_database_required":
-            return (
-                "teamup.db is not the database of a personal Server. It may hold the data of a "
-                "shared Server or of another program, so it was left unchanged."
-            )
-        return f"teamup.db cannot be opened ({error.code})."
+def _full(directory: Path) -> bool:
+    """Whether the disk is full. SQLite then reports a database that it cannot read."""
+    try:
+        disk = os.statvfs(directory)
+    except OSError:
+        return False
+    return disk.f_bavail * disk.f_frsize < _LEAST_SPACE
+
+
+def _os_status(error: BaseException) -> int:
+    number = getattr(error, "errno", None)
+    if number in (errno.ENOSPC, errno.EDQUOT):
+        return NO_SPACE
+    return NOT_PRIVATE if number in (errno.EACCES, errno.EPERM) else OTHER
+
+
+def database_refusal(error: Exception, directory: Path) -> tuple[str, int]:
+    """What standard error says about ``teamup.db``, and the exit status."""
+    code = error.code if isinstance(error, CollaborationError) else ""
+    if code == "personal_database_required":
+        message = (
+            "teamup.db is not the database of a personal Server. It may hold the data of a "
+            "shared Server or of another program, so it was left unchanged."
+        )
+        return message, FOREIGN
+    if code == "database_newer":
+        return "teamup.db was updated by a newer version of TeamUp. This version cannot open it.", NEWER
+    if code == "database_full" or code == "database_unreadable" and _full(directory):
+        return "teamup.db cannot be opened, because the disk is full.", NO_SPACE
+    if code:
+        # A busy database is neither damaged nor changed.
+        return f"teamup.db cannot be opened ({code}).", OTHER if code == "database_busy" else UNREADABLE
     if isinstance(error, OSError):
-        return f"teamup.db cannot be opened ({error.strerror})."
-    return str(error)
+        return f"teamup.db cannot be opened ({error.strerror}).", _os_status(error)
+    return str(error), OTHER
+
+
+def socket_refusal(error: OSError) -> tuple[str, int]:
+    return f"server.sock cannot be created ({error.strerror}).", _os_status(error)
 
 
 class _Refused(Exception):
-    pass
+    def __init__(self, message: str, status: int = OTHER) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass
@@ -121,7 +156,7 @@ class DataDirectory:
             if stat.S_ISSOCK(path.lstat().st_mode):
                 path.unlink()
             else:
-                refuse("server.sock in the data directory is not a socket.")
+                refuse("server.sock in the data directory is not a socket.", FOREIGN)
         except FileNotFoundError:
             pass
         listener = _OwnerListener(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -161,13 +196,17 @@ def data_directory(
     try:
         try:
             path = _private_directory(options.data_dir)
+            _check_access(path / "teamup.db")
             _leave_shared_database(path / "teamup.db", require_personal)
             lock = _take_lock(path / "server.lock")
             data = DataDirectory(path, _owner_key(path))
         except _Refused as error:
-            refuse(str(error))
+            refuse(str(error), error.status)
         except (OSError, RuntimeError) as error:
-            refuse(f"The data directory cannot be used ({getattr(error, 'strerror', None) or 'invalid path'}).")
+            refuse(
+                f"The data directory cannot be used ({getattr(error, 'strerror', None) or 'invalid path'}).",
+                _os_status(error),
+            )
         yield data
     finally:
         if lock >= 0:
@@ -180,9 +219,15 @@ def _leave_shared_database(database: Path, require_personal: Callable[[Path], No
         require_personal(database)
     except CollaborationError as error:
         if error.code == "personal_database_required":
-            raise _Refused(database_refusal(error)) from None
+            raise _Refused(*database_refusal(error, database.parent)) from None
     except OSError:
         pass
+
+
+def _check_access(database: Path) -> None:
+    """A file that this user cannot open would otherwise look damaged."""
+    if database.is_file() and not os.access(database, os.R_OK | os.W_OK):
+        raise _Refused("teamup.db cannot be opened (Permission denied).", NOT_PRIVATE)
 
 
 def _private_directory(path: Path) -> Path:
@@ -203,7 +248,7 @@ def _private_directory(path: Path) -> Path:
     _check_ancestors(path.parents)
     entry = path.lstat()
     if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != os.geteuid() or entry.st_mode & 0o077:
-        raise _Refused("The data directory must belong to this user, with no access for anyone else.")
+        raise _Refused("The data directory must belong to this user, with no access for anyone else.", NOT_PRIVATE)
     return path
 
 
@@ -211,11 +256,11 @@ def _check_ancestors(parents) -> None:
     for parent in parents:
         entry = parent.lstat()
         if not stat.S_ISDIR(entry.st_mode) or entry.st_uid not in (0, os.geteuid()):
-            raise _Refused(f"{parent}, which is above the data directory, must belong to this user or root.")
+            raise _Refused(f"{parent}, which is above the data directory, must belong to this user or root.", NOT_PRIVATE)
         if entry.st_mode & 0o022 and not entry.st_mode & stat.S_ISVTX:
             raise _Refused(
                 f"Other users can change {parent}, which is above the data directory. "
-                f"To close it, run: chmod go-w {shlex.quote(str(parent))}"
+                f"To close it, run: chmod go-w {shlex.quote(str(parent))}", NOT_PRIVATE
             )
 
 
@@ -229,7 +274,7 @@ def _private_file(path: Path, flags: int) -> int:
     entry = os.fstat(fd)
     if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid() or entry.st_mode & 0o077:
         os.close(fd)
-        raise _Refused(f"{path.name} must be a file of this user, with no access for anyone else.")
+        raise _Refused(f"{path.name} must be a file of this user, with no access for anyone else.", NOT_PRIVATE)
     return fd
 
 

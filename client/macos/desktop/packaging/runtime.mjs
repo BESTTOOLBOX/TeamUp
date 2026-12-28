@@ -8,6 +8,7 @@ const PYTHON = "3.12.13";
 const ENTRYPOINTS = {
   "teamup-client": "teamup_client.main",
   "teamup-mcp": "teamup_mcp.main",
+  "teamup-server": "teamup_server.main",
 };
 
 export function artifactName({ version, architecture }) {
@@ -37,17 +38,16 @@ export function validateRuntimeReport(build, report) {
   if (report.architecture !== build.architecture) {
     throw new Error(`Client architecture ${report.architecture} differs from app architecture ${build.architecture}.`);
   }
-  if (report.imports.teamup_server ||
-      report.ownCommands.includes("teamup-server") ||
-      report.distributionNames.includes("teamup-server")) {
-    throw new Error("The macOS Client package must exclude the TeamUp Server.");
-  }
   if (!report.imports.teamup_core || report.coreVersion !== build.version) {
     throw new Error("The shared collaboration core must match the Client version.");
   }
-  if (!report.imports.teamup_client || !report.imports.teamup_mcp ||
+  // The personal Server (#574) shares its database code with the Client, so it is of the same build.
+  if (report.serverVersion !== build.version) {
+    throw new Error("The personal Server must match the Client version.");
+  }
+  if (!report.imports.teamup_client || !report.imports.teamup_mcp || !report.imports.teamup_server ||
       !Object.keys(ENTRYPOINTS).every((command) => report.ownCommands.includes(command))) {
-    throw new Error("The macOS package must include both the Client and local MCP entry points.");
+    throw new Error("The macOS package must include the Client, local MCP and Server entry points.");
   }
 }
 
@@ -74,20 +74,20 @@ if Path(sys.prefix).resolve() != Path(sys.argv[1]).resolve():
 print(json.dumps({
     "version": metadata.version("teamup-client"),
     "coreVersion": metadata.version("teamup-core"),
+    "serverVersion": metadata.version("teamup-server"),
     "architecture": {"x86_64": "x64"}.get(platform.machine(), platform.machine()),
     "imports": {name: importlib.util.find_spec(name) is not None
                 for name in ("teamup_core", "teamup_client", "teamup_mcp", "teamup_server")},
     "ownCommands": [ep.name for ep in metadata.entry_points(group="console_scripts")],
-    "distributionNames": [dist.metadata["Name"].lower().replace("_", "-")
-                          for dist in metadata.distributions()],
 }))
 `, runtime], { cwd: runtime });
   validateRuntimeReport(build, JSON.parse(stdout));
   const bin = join(runtime, "bin");
-  if ((await readdir(bin)).sort().join() !== "python,teamup-client,teamup-mcp") {
+  if ((await readdir(bin)).sort().join() !== "python,teamup-client,teamup-mcp,teamup-server") {
     throw new Error("The macOS runtime contains unexpected executable files.");
   }
   await exec(join(bin, "teamup-client"), ["--help"], { cwd: runtime });
+  await exec(join(bin, "teamup-server"), ["personal", "--help"], { cwd: runtime });
   return build;
 }
 
@@ -117,11 +117,13 @@ export async function stageRuntime(root, staging, build) {
     }),
     cp(join(root, "plugin", "skills", "teamup-collaboration"), join(runtime, "skills", "teamup-collaboration"),
       { recursive: true }),
-    uv(["export", "--locked", "--no-dev", "--package", "teamup-mcp", "--no-emit-workspace",
+    uv(["export", "--locked", "--no-dev", "--package", "teamup-mcp", "--package", "teamup-server",
+      "--no-emit-workspace",
       "--no-header", "--output-file", requirements]),
     uv(["build", "--wheel", "--out-dir", wheels, "--package", "teamup-core"]),
     uv(["build", "--wheel", "--out-dir", wheels, "--package", "teamup-client"]),
     uv(["build", "--wheel", "--out-dir", wheels, "--package", "teamup-mcp"]),
+    uv(["build", "--wheel", "--out-dir", wheels, "--package", "teamup-server"]),
   ]);
   const install = ["--python", python, "--target", site, "--link-mode", "copy"];
   await uv(["pip", "sync", "--require-hashes", "--only-binary", ":all:", ...install, requirements]);

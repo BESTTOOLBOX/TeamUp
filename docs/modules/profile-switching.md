@@ -58,7 +58,7 @@ reports no Console before it has connected. While its Server cannot be reached, 
 | --- | --- | --- |
 | Opened | `{"state":"switching"}` | New view, new selection |
 | Already shown | `{"state":"current"}` | Unchanged. A pending selection is withdrawn |
-| The Client could not be started or reached | `{"error":"client_startup_failed"}`, or `socket_path_too_long`, `home_unknown`, `runtime_missing` ([#858](client-console.md#why-the-client-could-not-start-858)) | Unchanged |
+| The Client could not be started or reached | `{"error":"client_startup_failed"}`, or `socket_path_too_long`, `home_unknown`, `runtime_missing`, a code of the [personal Server](personal-server.md#lease) ([#858](client-console.md#why-the-client-could-not-start-858)) | Unchanged |
 | A change of its connection is unsettled and its outcome is still not known (#577) | `{"error":"change_unconfirmed"}` | Unchanged |
 | The file of a named connection is gone | `{"error":"profile_missing"}` | Unchanged |
 | A later choice took its place, or it was withdrawn | `{"error":"superseded"}` | Set by the later choice |
@@ -118,7 +118,8 @@ process, sign-in, bindings and agent sessions. If that Client ended meanwhile, t
 the app.
 
 **Agents.** No step sends anything to the previous profile's Client, stops it or changes its files. After the switch it
-keeps receiving events and waking its sessions. **Prepare for Update** still stops only the Client of the shown profile.
+keeps receiving events and waking its sessions. **Prepare for Update** stops the Client
+of the shown profile and every listed Client with a [personal Server](personal-server.md#updates), which the app starts again.
 
 ## What the person sees
 
@@ -135,7 +136,7 @@ keeps receiving events and waking its sessions. **Prepare for Update** still sto
 
 ## Compatibility
 
-No profile file, catalog field, Client route or Server route changes. App, page and launcher ship together. The Client
+Apart from the note of [Prepare for Update](personal-server.md#updates) (`restart`, which an older app keeps and ignores), no profile file, catalog field, Client route or Server route changes. App, page and launcher ship together. The Client
 runtime can be older: it sees the same launcher and requests as after a relaunch. An older app reads the catalog as
 before. A bridge without a view host (native Windows) keeps `switching` followed by a relaunch.
 
@@ -147,6 +148,8 @@ before. A bridge without a view host (native Windows) keeps `switching` followed
 - `console-settings.test.mjs`: the texts, replacing and withdrawing a choice.
 - Nightly NS-54A (macOS) and NS-54B (WSL): to a [personal Server](personal-server.md) and away from it. The move starts
   its Client and Server, which stay while another profile is shown and end together.
+- Nightly NS-55A–G: the window at a personal Server that refuses to start or to prove itself. It names the reason, says
+  that the data is still there, shows no empty lists, and recovers on the same page after the repair. G: a slow Server is shown as starting.
 - Nightly NS-49A (macOS) and NS-49B (WSL) and weekly NP-30: the real host modules, launcher, two or more real Clients and Servers, and the real page
   in Chromium, with an agent on each profile. See the [scenario catalog](../../tests/scenarios/README.md).
 - The macOS app by hand on temporary profiles. The Windows (WSL2) host runs in the stand-in tests; the switch in a real

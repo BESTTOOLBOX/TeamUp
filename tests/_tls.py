@@ -151,10 +151,21 @@ def listener(answer=teamup_answer, *, tls=None, port=0):
 
         do_GET = do_POST = _reply
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.daemon_threads = True
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def finish_request(self, request, client_address):
+            """Runs in the connection's own thread, so a silent peer blocks nobody else."""
+            if tls is not None:
+                try:
+                    request.do_handshake()
+                except OSError:  # The client refused the certificate, does not speak TLS or left.
+                    return
+            super().finish_request(request, client_address)
+
+    server = Server(("127.0.0.1", port), Handler)
     if tls is not None:
-        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
     try:
         yield server.server_port, seen

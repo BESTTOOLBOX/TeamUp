@@ -30,7 +30,7 @@ The desktop app ships the Client's console assets and serves them inside the san
 
 ### Managed SSH connection
 
-When the selected profile is absent, TeamUp shows the [first-run connection screen](#first-run-connection-571), which offers HTTPS, SSH and Local on macOS and Windows (WSL2). The rest of this section describes the SSH forward that TeamUp.app manages on macOS. For SSH, the TeamUp port defaults to 8765 and targets IPv4 loopback on the SSH host. Enter a host or OpenSSH alias and, if needed, a user, an SSH port and an identity file. OpenSSH reads the current user's SSH configuration and uses known host keys and available credentials in batch mode. An unknown or changed key, authentication failure, and an unreachable remote TeamUp listener produce distinct setup errors. An operator provisions the SSH access, verified host key, and TeamUp account.
+When the selected profile is absent, TeamUp shows the [first-run connection screen](#first-run-connection-571), which offers HTTPS, SSH, Local and, where it can run, a personal Server on macOS and Windows (WSL2). The rest of this section describes the SSH forward that TeamUp.app manages on macOS. For SSH, the TeamUp port defaults to 8765 and targets IPv4 loopback on the SSH host. Enter a host or OpenSSH alias and, if needed, a user, an SSH port and an identity file. OpenSSH reads the current user's SSH configuration and uses known host keys and available credentials in batch mode. An unknown or changed key, authentication failure, and an unreachable remote TeamUp listener produce distinct setup errors. An operator provisions the SSH access, verified host key, and TeamUp account.
 
 The Client profile owner creates a private profile after a successful verified probe over a disposable forward. The first-run screen publishes it through the settings bridge. The installed runtime's desktop-only `connection-setup` command, which the macOS host still serves at `POST /api/connection/setup` although no shipped renderer calls it (see [Compatibility](#compatibility)), does the same for a host and TeamUp port only: it validates the destination and atomically creates the selected file using exclusive publication, with a [new private directory](#the-private-directory-of-an-original-profile-762) for its sockets. The operation may be repeated after failure, and concurrent setup cannot replace the first saved profile. Existing profiles use their configured transport. A managed profile has `managed_ssh: {"host":"<OpenSSH destination>","remote_port":8765}` and a dedicated `server_socket`. The transport and destination are part of the remembered login scope. Open a managed profile in TeamUp.app. The terminal login and direct Server operations in `teamup-client members` are available with user-managed profiles. Agent IPC continues to use the profile's existing Client socket.
 
@@ -63,6 +63,14 @@ A launcher reports the reason as its exit status, from this closed set:
 | 81 | `socket_path_too_long` | The profile's `socket_path` does not fit the system's limit for a Unix socket, by the same [rule as the Client](mcp-client-v1.md#socket-path-length). |
 | 82 | `home_unknown` | A path given to the launcher starts with `~` and names no home directory. In WSL also when the runtime is missing and its path starts with `~`, but that home does not exist or is only `/`. This includes the desktop's own defaults for a WSL user without a home directory. A missing home that only the profile or the state directory needs is not refused, because the launcher can create it. |
 | 83 | `runtime_missing` | The Client runtime that the desktop uses is not there or cannot be run. |
+| 84 | `personal_server_unavailable` | The very first start of a [personal profile](personal-server.md#sign-in) found no personal Server that proved itself. The Client ends with the same status, and the launcher passes it on, as for the next seven. For such a profile the launcher waits 28 seconds for the Client instead of 12. |
+| 85 | `personal_server_refused` | As 84, with this [code](personal-server.md#lease) of the personal Server. |
+| 86 | `personal_server_unproven` | As 85. |
+| 87 | `personal_data_newer` | As 85. |
+| 88 | `personal_data_damaged` | As 85. |
+| 89 | `personal_data_foreign` | As 85. |
+| 90 | `personal_data_not_private` | As 85. |
+| 91 | `personal_data_no_space` | As 85. |
 | 1 | none | Every other refusal. |
 
 - The window shows a fixed text that the host keeps for the reason, in place of
@@ -639,6 +647,8 @@ The **Focused rooms** child form also supports private creation. Private parents
 
 ### Change Password on macOS (#355)
 
+Settings shows neither **Change Password…** nor **Forget Saved Credentials** while the running connection is a [personal Server](personal-server.md), which has no password.
+
 **Settings → Change Password…** opens a modal above the Workspace. Electron checks confirmation locally and sends only `current_password` and `new_password` to private `POST /api/password` using the login socket and existing launch authorization. The signed-in desktop Client forwards these fields to the [account endpoint](account-login-v1.md#self-service-password-change-355) with its own enrollment bearer. The browser listener does not offer this action.
 
 Return 200 `ready` after success and end local Workspace access. Electron clears remembered credentials and prompts for sign-in. Use existing Console states for wrong credentials, invalid input, rate limiting, sign-in required and unavailability. Older Clients and Servers may lack the route. Never retry automatically or fall back to an administrator reset.
@@ -834,17 +844,21 @@ that is now there; no restart is needed. Two other outcomes are told apart:
 
 The renderer shows the screen only for `setup_required`. It builds the choices
 from the provider forms that settings `list` returns, in the order HTTPS, SSH,
-Local:
+Local, On this computer:
 
 | Choice | Provider form | Fields |
 | --- | --- | --- |
 | HTTPS | `https` | Server URL (an `https://` origin); optional private CA certificate file |
 | SSH | `ssh` | Host or alias; optional user; optional SSH port; TeamUp port (default 8765); optional identity file |
 | Local | `http` | A loopback HTTP origin, default `http://127.0.0.1:8765` |
+| On this computer | `personal` | None. The settings helper lists the form only where the `teamup-server` command is installed beside the Client's Python and the system is macOS, Linux or WSL |
 
 Local is the supported loopback HTTP profile. It grants no identity: the person
-still signs in with a provisioned account. Automatic local provisioning is a
-separate feature (#574).
+still signs in with a provisioned account. **On this computer** is the
+[personal Server](personal-server.md#desktop) that TeamUp runs itself (#574): it
+needs no address and no account, and no sign-in follows. HTTPS stays the
+preselected choice. A failed check of a personal Server answers one of the
+[codes of its lease](personal-server.md#lease).
 
 A choice appears only when its form is listed. When the list is empty, because
 the helper could not be run, the screen says to install or update the TeamUp
@@ -1283,6 +1297,8 @@ The response may carry one more top-level key, `failure`, beside `destination`
 (#572): the class of this Console's most recent failed exchange with the
 Server. It is described under
 [Direct connection failures](#direct-connection-failures-and-the-saved-ssh-connection-572).
+For a personal Server it is the [code](personal-server.md#lease) that its Client
+holds now, without a time limit, and absent while the Server is proven.
 The route still makes no upstream request to answer.
 
 ### Desktop bridge: `GET teamup://console/api/destination`
@@ -1324,7 +1340,8 @@ from the exact Console origin. The bridge always answers HTTP 200:
 - A `personal` destination is copied as its `transport` alone.
 - `failure` (#572) is copied only when it is one of the three
   [direct failure classes](#fixed-codes) and the destination is valid with
-  transport `https`, or `http` without `private_socket`. Any other value is
+  transport `https`, or `http` without `private_socket`, or one of the
+  [codes of a personal Server](personal-server.md#lease) and the transport `personal`. Any other value is
   dropped, and the key is then absent, never null.
 - `reason` is present only when `destination` is null:
   `setup_required` (the profile does not exist yet; the macOS and Windows WSL
@@ -1522,7 +1539,7 @@ never get a class from this rule; their codes and states are unchanged.
 
 | What happened | Class |
 | --- | --- |
-| `ssl.SSLCertVerificationError` anywhere in the exception's cause or context chain | `certificate_untrusted` |
+| `ssl.SSLCertVerificationError` anywhere in the exception's cause or context chain, also when the time limit of the sign-in ends the closing of the connections after it | `certificate_untrusted` |
 | Any other transport exception: name lookup failure, refused or reset connection, connect or read timeout, a response that breaks off or cannot be decoded as HTTP, a TLS handshake that fails for another reason (for example plain HTTP on the port) | `connection_failed` |
 | One of the Console's account checks (4 seconds) reaches its time limit before any answer | `connection_failed` |
 | A whole sign-in (15 seconds) reaches its time limit while it waits for the Server, for example because an answer trickles in | `connection_failed` |

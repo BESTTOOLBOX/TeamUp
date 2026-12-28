@@ -59,7 +59,7 @@ async function startClient(t, name, sockets) {
   return client;
 }
 
-async function start(t, host, {changing, answers = {}} = {}) {
+async function start(t, host, {changing, restart, answers = {}} = {}) {
   const main = resolve(__dirname, "../../../../client", host.folder, "desktop/main.cjs");
   const directory = await mkdtemp(join(tmpdir(), "teamup-switch-host-"));
   t.after(() => rm(directory, {recursive: true, force: true}));
@@ -75,7 +75,8 @@ async function start(t, host, {changing, answers = {}} = {}) {
   const catalog = join(directory, "connections-" + key + ".json");
   const record = name => ({id: name, name, provider: "http", mode: "native", fields: {url: name}, config: paths[name]});
   await writeFile(catalog, JSON.stringify({profiles: [record("work"), record("lab")], active: "default",
-    ...(changing ? {changing: changing.map(name => paths[name])} : {})}));
+    ...(changing ? {changing: changing.map(name => paths[name])} : {}),
+    ...(restart ? {restart: restart.map(name => paths[name])} : {})}));
   run.catalog = async () => JSON.parse(await readFile(catalog, "utf8"));
   run.selected = async () => (await run.catalog()).active;
 
@@ -153,6 +154,7 @@ async function start(t, host, {changing, answers = {}} = {}) {
   const helper = async input => {
     run.asked.push(input);
     if (input.op === "describe") return {providers: [{id: "http", mode: "native", fields: [{id: "url"}]}], moves: true};
+    if (input.op === "personal" && !run.answers.personal) return {running: input.configs.map(() => false)};
     return run.answers[input.op]?.(input) ?? {state: "present"};
   };
   const settings = load("../../shared/desktop/settings.cjs");
@@ -566,6 +568,56 @@ test("macOS: a profile whose update stop was not confirmed opens again on return
   await run.choose("work");
   await run.choose("home");
   assert.equal((await run.ask("/api/workspace")).owner, "home");
+});
+
+test("macOS: an update ends the personal Servers of profiles that are not shown", unix, async t => {
+  const run = await start(t, updating);
+  const {home} = run.clients;
+  home.replies[stopping] = {state: "stopping"};
+  assert.equal((await run.ask("/api/workspace")).owner, "home");
+  run.answers.personal = ({configs}) => ({running: configs.map(config => config === run.paths.lab)});
+  run.answers.stop_personal = () => ({stopped: [false]});
+  const release = home.hold(stopping);
+  const update = run.settings({op: "update"});
+  await until(() => home.saw("stop-for-update"), "the stop");
+  assert.ok(!run.asked.some(({op}) => op === "personal"), "the shown Client can still refuse");
+  await rm(home.socket);
+  release();
+  await update;
+  // One of them did not end: the app stays, and starts it again.
+  assert.deepEqual([run.left, run.dialogs], [[], ["TeamUp could not confirm the Client stopped."]]);
+  assert.deepEqual(run.asked.at(-1), {op: "stop_personal", configs: [run.paths.lab]});
+  await until(() => run.launches.includes("lab"), "its Client starts again");
+  while ((await run.catalog()).restart) await settle();
+  assert.equal(run.page, run.origin("home"));
+});
+
+test("macOS: an update that goes ahead starts no stopped Client again before the app quits", unix, async t => {
+  const run = await start(t, updating);
+  const {home} = run.clients;
+  home.replies[stopping] = {state: "stopping"};
+  assert.equal((await run.ask("/api/workspace")).owner, "home");
+  run.answers.personal = ({configs}) => ({running: configs.map(config => config === run.paths.lab)});
+  run.answers.stop_personal = () => ({stopped: [true]});
+  const release = home.hold(stopping);
+  const update = run.settings({op: "update"});
+  await until(() => home.saw("stop-for-update"), "the stop");
+  await rm(home.socket);
+  release();
+  await update;
+  await new Promise(done => setTimeout(done, 50));
+  assert.deepEqual([run.left, run.dialogs], [["quit"], []]);
+  assert.ok(!run.launches.includes("lab"), "its Server would run while the app is replaced");
+  // The note stays for the next start of the app.
+  assert.deepEqual((await run.catalog()).restart, [run.paths.lab]);
+});
+
+test("macOS: the start of the app brings back the Clients that an update stopped", unix, async t => {
+  const run = await start(t, macos, {restart: ["lab"]});
+  await until(() => run.launches.includes("lab"), "its Client starts");
+  while ((await run.catalog()).restart) await settle();
+  assert.equal(run.page, run.origin("home"));
+  assert.ok(!run.launches.includes("work"));
 });
 
 mac("Open Admin that fails after its profile was left says nothing", async run => {

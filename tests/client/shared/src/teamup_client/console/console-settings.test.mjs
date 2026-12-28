@@ -314,6 +314,27 @@ test("removing the current connection waits for the original profile to open", a
   }
 });
 
+test("a personal Server has no password to change or forget, and any other connection has (#574)", async () => {
+  const {startSettings} = await import(
+    "../../../../../../client/shared/src/teamup_client/console/console-settings.mjs");
+  const listed = {providers: [], profiles: [ORIGINAL], active: "default", actions: ["password", "forget", "update"]};
+  const offered = async destination => {
+    const fx = documentFixture(listed);
+    const settings = globalThis.fetch;
+    globalThis.fetch = async (path, options) => path === "/api/destination" ? destination() : settings(path, options);
+    try {
+      startSettings();
+      fx.nodes.get("open-settings").fire("click");
+      for (let i = 0; i < 5; i++) await flush();
+      return fx.nodes.get("host-actions").children.map(child => child.textContent);
+    } finally { await fx.restore(); }
+  };
+  const all = ["Change Password…", "Forget Saved Credentials", "Prepare for Update"];
+  assert.deepEqual(await offered(() => Response.json({destination: {transport: "personal"}})), ["Prepare for Update"]);
+  assert.deepEqual(await offered(() => Response.json({destination: {transport: "ssh"}})), all);
+  assert.deepEqual(await offered(() => { throw new TypeError("no answer"); }), all);
+});
+
 // Choosing a connection while the window stays usable (#575).
 async function choosing(active = "default") {
   const LAB = {...NATIVE, id: "lab", name: "Lab"};

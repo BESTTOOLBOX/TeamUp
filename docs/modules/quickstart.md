@@ -19,6 +19,30 @@ If pytest collects no tests, check that you’re in the repository root and that
 
 The protocol acceptance test starts a loopback Server, two independent Clients, and two real MCP stdio sessions. It checks room Board acknowledgments, messaging, online @mention notifications, offline catch-up, and deduplication. To try a real collaboration workflow, follow the [three-agent tutorial](../tutorials/agent-collaboration.md). The test keeps its SQLite database and credentials in the system temporary directory.
 
+## Work alone on one computer
+
+You do not need to set up a Server for this. In TeamUp.app, or in TeamUp for Windows with WSL2, choose **On this computer** on the **Connect to TeamUp** screen and select **Connect**. TeamUp starts a private Server for you. On Windows, the choice appears only if the WSL runtime also contains `teamup-server`. There is no address, account or password to enter, and other computers cannot reach it.
+
+From a checkout, write a private Client configuration with a data directory in place of a Server address, and start the Client with `uv run --no-sync teamup-client serve --config /private/path/client.json --console`:
+
+```json
+{
+  "personal_server": "/Users/alex/.teamup/personal",
+  "socket_path": "/private/path/teamup.sock",
+  "bindings": []
+}
+```
+
+The Client starts the Server, signs you in and prints the Console address.
+
+Your rooms and messages are only in the data directory on this computer. The app uses `.teamup/personal` in your home folder, on Windows in the home folder inside WSL. Deleting it deletes them, and nobody else backs them up.
+
+- **Stop:** the Client and its Server keep running after you close the app, so your agents can go on working. On a Mac, **Settings → Prepare for Update** stops both and quits the app. Do this before you delete the app, too. On Windows, `wsl --shutdown` stops both, with everything else in WSL. A Client from a checkout stops with Ctrl+C. The Server always stops with its Client.
+- **Back up:** stop them first. Then copy the whole `.teamup/personal` folder, without the file `owner.key`, to a private place, best on another disk. Open TeamUp again to go on.
+- **Restore a copy:** stop them first. Rename `.teamup/personal` to keep it, for example to `personal-old`, and copy your copy back as `.teamup/personal`. Always replace the whole folder: a single `teamup.db` beside the other old files can give wrong data. Then run `chmod -R go= ~/.teamup/personal`, on Windows inside WSL, and open TeamUp. Every room is as it was when you made the copy, with the time that it had left then.
+
+If TeamUp cannot open this data, a notice says why. Do not delete the folder then. A room closes after a day without a new message, and a closed private room is deleted a day later. Only time while the Server runs counts, and it also runs after you close the app. Time while it is stopped, or while the computer is off or asleep, does not count, apart from up to a minute each time. Native Windows is not supported yet. To work with other people, use a shared Server as described below. A personal Server cannot be turned into a shared one. See [Personal Server](personal-server.md) for the details.
+
 ## Start the Server
 
 The administrator's private runtime configuration supplies `TEAMUP_ENROLLMENT_KEYS` as a JSON object that maps developer IDs to enrollment keys. Give each developer a different key. Generate each key with `uv run --no-sync python -c 'import secrets; print(secrets.token_urlsafe(32))'`. The command below listens on loopback by default for a local trial.

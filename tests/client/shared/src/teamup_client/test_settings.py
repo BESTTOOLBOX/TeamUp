@@ -52,14 +52,25 @@ def call(op, provider=None, **kwargs):
     )
 
 
-def test_native_forms_and_no_secret_defaults():
+def test_native_forms_and_no_secret_defaults(monkeypatch):
+    from teamup_client import _server_settings
+
+    monkeypatch.setattr(_server_settings, "server_command", lambda: None)
+    assert {form["id"] for form in call("describe")["providers"]} == {"ssh", "http", "https"}
+    with pytest.raises(ProviderError):  # A form that is not offered is not accepted either.
+        call("test", "personal", values={})
+    monkeypatch.setattr(_server_settings, "server_command", lambda: Path("/runtime/bin/teamup-server"))
     forms = call("describe")["providers"]
-    assert {form["id"] for form in forms} == {"ssh", "http", "https"}
+    assert [form["id"] for form in forms] == ["ssh", "https", "http", "personal"]
     for form in forms:
         assert len({f["id"] for f in form["fields"]}) == len(form["fields"])
         assert not any(
             f.get("type") == "password" and "value" in f for f in form["fields"]
         )
+    # What a person must know before the choice (personal-server.md, "What the choice says").
+    for part in (".teamup/personal", "only in the folder", "Nobody else backs them up", "copy that folder",
+                 "keep running after you close the app", "stops both"):
+        assert part in forms[-1]["help"]
 
 
 @pytest.mark.parametrize(

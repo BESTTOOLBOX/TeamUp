@@ -100,9 +100,9 @@ def test_a_personal_profile_refuses_fields_of_a_shared_one(socket_dir, data_dir,
 def test_the_clients_socket_is_never_the_servers(socket_dir, data_dir):
     link = socket_dir / "link"
     link.symlink_to(data_dir)
-    for directory in (data_dir, link):
+    for directory, name in ((data_dir, "server.sock"), (link, "server.sock"), (data_dir, "Server.SOCK")):
         path = write_profile(
-            socket_dir, personal_server=str(data_dir), socket_path=str(directory / "server.sock"),
+            socket_dir, personal_server=str(data_dir), socket_path=str(directory / name),
         )
         with pytest.raises(ConfigError, match="socket of the personal Server"):
             read_config(path)
@@ -547,16 +547,39 @@ def test_a_serving_client_takes_no_other_session_after_its_start(data_dir, monke
 
     async def scenario():
         personal = PersonalServer(data_dir, None, adopt=True)
+        assert personal.problem == "personal_server_starting"
         await personal.prove()
+        assert personal.problem is None
         assert await personal.signed_in(0) == TOKEN
         with pytest.raises(PersonalServerError) as refusal:
             await personal.prove()
-        assert refusal.value.code == "personal_server_refused"
+        assert refusal.value.code == "personal_data_replaced"
         assert personal.token == TOKEN and not personal.available()
         # Another start would find the same database, and end the Server that others use.
         await asyncio.wait_for(personal._supervise(), 10)
 
     with server.recording_listener(data_dir / "server.sock", answering(key, sessions=sessions)):
+        asyncio.run(scenario())
+
+
+@needs_personal_server
+def test_data_replaced_under_a_running_client_is_named_to_the_console(data_dir, monkeypatch):
+    """A request that moves the session's deadline can be the first to notice it."""
+    monkeypatch.setattr(_personal, "server_command", lambda: None)
+    sessions = [
+        {"access_token": TOKEN, "expires_at": int(time.time())},
+        {"access_token": server.nonce(), "expires_at": in_an_hour()},
+    ]
+
+    async def scenario():
+        async with PersonalServer(data_dir, None, adopt=True) as personal:
+            assert await personal.signed_in(10) == TOKEN
+            with pytest.raises(ClientError):
+                await personal.refresh(TOKEN)
+            await asyncio.wait_for(asyncio.shield(personal._runner), 10)  # It gives up,
+            assert personal.problem == "personal_data_replaced"  # and the page can say why.
+
+    with server.recording_listener(data_dir / "server.sock", answering(write_key(data_dir), sessions=sessions)):
         asyncio.run(scenario())
 
 
@@ -647,6 +670,27 @@ def test_a_refused_start_is_repeated_only_at_the_longest_interval(socket_dir, da
             assert (socket_dir / "starts").read_text() == "x"
 
     asyncio.run(scenario())
+
+
+@needs_personal_server
+def test_each_refusal_of_the_server_keeps_its_own_reason(socket_dir, monkeypatch):
+    """The exit statuses of personal-server.md, up to the status with which a Client ends."""
+    async def reason(status):
+        directory = socket_dir / str(status)
+        directory.mkdir(0o700)
+        program = fake_server(directory, f"sys.exit({status})")
+        monkeypatch.setattr(_personal, "server_command", lambda: program)
+        async with PersonalServer(directory / "data", None, adopt=True) as personal:
+            await personal.signed_in(10)
+            return personal.error, _personal.EXIT_STATUS[personal.error]
+
+    async def scenario():
+        return [await reason(status) for status in (2, 10, 11, 12, 13, 14)]
+
+    assert asyncio.run(scenario()) == [
+        ("personal_server_refused", 85), ("personal_data_newer", 87), ("personal_data_damaged", 88),
+        ("personal_data_foreign", 89), ("personal_data_not_private", 90), ("personal_data_no_space", 91),
+    ]
 
 
 @needs_personal_server
@@ -830,3 +874,18 @@ def test_the_server_gets_no_enrollment_keys_and_no_update_runner(socket_dir, dat
 
     asyncio.run(scenario())
     assert "ENROLLMENT_KEYS" not in seen.read_text() and "UPDATE_SOCKET" not in seen.read_text()
+
+
+@needs_personal_server
+def test_a_listener_records_a_request_once_although_its_peer_leaves(data_dir):
+    """What the tests of this file count and compare."""
+    with server.recording_listener(data_dir / "server.sock", lambda body: {"long": "x" * (4 << 20)}) as received:
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.connect(str(data_dir / "server.sock"))
+            peer.sendall(b"POST / HTTP/1.1\r\ncontent-length: 2\r\n\r\n{}")
+            peer.recv(1)  # The answer has begun, and is not read to its end.
+        with socket.socket(socket.AF_UNIX) as peer:  # Served only after the first one.
+            peer.connect(str(data_dir / "server.sock"))
+            peer.sendall(b"POST / HTTP/1.1\r\ncontent-length: 2\r\n\r\n{}")
+            peer.recv(1)
+        assert len(received) == 2

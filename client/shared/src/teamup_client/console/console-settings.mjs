@@ -1,3 +1,5 @@
+import {personalProblems} from "./console-destination.mjs";
+
 const get = id => document.getElementById(id);
 const messages = {
   unsupported_connection: "This connection type is no longer supported. Remove it to delete its saved record.",
@@ -23,6 +25,7 @@ const messages = {
   profile_unconfirmed: "TeamUp could not look at this connection's folder. Restore access to it or check its disk, then try again.",
   profile_in_use: "The profile is gone, but its TeamUp Client is still running in the background. Restart this computer, then remove the connection again.",
   update_required: "Update the TeamUp Client runtime, then try again.",
+  ...personalProblems,
   switching: "TeamUp is already opening a connection or finishing another step. Try again in a moment.",
   // Why a selected connection was not opened (#575).
   client_startup_failed: "TeamUp could not start its local Client.",
@@ -79,6 +82,14 @@ async function request(op, body = {}) {
   }
   if (!response.ok || result.error) throw Object.assign(new Error(result.error || "unavailable"), {answer: result});
   return result;
+}
+
+// Whether the running connection is the personal Server. No answer counts as no.
+async function onPersonalServer() {
+  try {
+    const response = await fetch("/api/destination", {cache: "no-store"});
+    return (await response.json()).destination?.transport === "personal";
+  } catch { return false; }
 }
 
 // What a failed connection check most likely means for each connection type
@@ -193,7 +204,8 @@ function fieldInput(field, value, remembered, run) {
 const setupChoices = [
   ["https", "HTTPS", "An address from your team operator"],
   ["ssh", "SSH", "Through a host you reach with SSH"],
-  ["http", "Local", "A TeamUp Server on this computer"],
+  ["http", "Local", "A Server that already runs on this computer"],
+  ["personal", "On this computer", "TeamUp runs a private Server for you, no account needed"],
 ];
 
 export function startSetup({onConnected}) {
@@ -356,7 +368,7 @@ export function startSetup({onConnected}) {
         return showStatus(notOpened(name, error), true);
       }
       if (op === "test") return showStatus("Connection verified. Choose Connect to continue.");
-      showStatus("Connected. Opening sign-in…");
+      showStatus(chosen.id === "personal" ? "Your Server is ready. Opening TeamUp…" : "Connected. Opening sign-in…");
       if (result.state === "ready") await readSetup();
     }, op === "test" ? "Testing connection…" : "Checking connection…", origin);
   }
@@ -394,7 +406,7 @@ export function startSettings() {
   const controls = get("profile-inputs"), actions = get("profile-actions"), form = get("profile-form");
   const host = get("host-actions"), profiles = get("profile-list"), add = get("add-profile");
   // `busy`: the operation that is under way, if there is one.
-  let data, selected, busy;
+  let data, selected, busy, personal = false;
   // The connection that is being opened, and the line that says so (#575).
   let opening;
   // The form that changes the running connection in place is open (#577).
@@ -681,6 +693,8 @@ export function startSettings() {
     for (const [op, label] of Object.entries({
       password: "Change Password…", forget: "Forget Saved Credentials", update: "Prepare for Update",
     })) {
+      // A personal Server has no password, so there is none to change or forget (#574).
+      if (personal && op !== "update") continue;
       if (data.actions.includes(op)) host.append(button(label, () => run(async () => {
         if (op === "forget" && !window.confirm("Forget the saved credentials for this connection?")) return;
         const result = await request(op);
@@ -710,7 +724,7 @@ export function startSettings() {
   function openSettings(adding) {
     panel.showModal();
     void run(async () => {
-      await load();
+      [, personal] = await Promise.all([load(), onPersonalServer()]);
       populate(adding);
       if (data.notice) showStatus(checkMessage(data.notice), true);
     }, "Loading connections…");

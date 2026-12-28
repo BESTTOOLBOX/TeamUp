@@ -244,6 +244,7 @@ const destination = destinationPanel({
       settings: () => get("open-settings").hidden ? null : () => get("open-settings").click(),
     } : {}),
   },
+  changed: showPersonalServer,
 });
 get("app-settings").addEventListener("close", () => destination.refreshOffers());
 
@@ -1086,12 +1087,13 @@ function renderWorkspace() {
   if (state.focused && state.page === "workspace") {
     rooms.sort((a, b) => Number(related(b)) - Number(related(a)));
   }
-  get("sessions-title").textContent = (state.sessionView.all ? "All sessions (" : "My sessions (") + view.count + ")";
-  get("all-sessions").textContent = state.sessionView.all ? "My sessions (" + view.registered + ")"
-    : "All sessions (" + view.total + ")";
+  const number = count => personalServerDown ? "" : " (" + count + ")";
+  get("sessions-title").textContent = (state.sessionView.all ? "All sessions" : "My sessions") + number(view.count);
+  get("all-sessions").textContent = state.sessionView.all ? "My sessions" + number(view.registered)
+    : "All sessions" + number(view.total);
   get("all-sessions").hidden = view.registered === view.total;
   get("all-sessions").setAttribute("aria-pressed", String(state.sessionView.all));
-  get("rooms-title").textContent = "Rooms (" + rooms.length + ")";
+  get("rooms-title").textContent = "Rooms" + number(rooms.length);
   const names = memberNames(sessions.map(({id, member_id, label}) => ({
     id: member_id ?? id, name: label,
   })), "strong");
@@ -1138,7 +1140,8 @@ function renderWorkspace() {
     if (state.page === "workspace") button.title = "Double-click or press Enter to open";
     return button;
   });
-  const empty = state.sessionView.query.trim() ? "No matching sessions"
+  const empty = personalServerDown ? personalServerText("sessions")
+    : state.sessionView.query.trim() ? "No matching sessions"
     : state.sessionView.all ? "No approved sessions" : "No registered sessions";
   get("sessions").replaceChildren(...(sessionButtons.length ? sessionButtons : [node("p", empty, "empty")]));
   sessionScroller.scrollTop = sessionScrollTop;
@@ -1153,11 +1156,12 @@ function renderWorkspace() {
     roomRows.unshift(status);
   }
   if (!roomRows.length) {
-    roomRows.push(node("p", state.workspace.directory_available ? "No team rooms" : "No rooms available", "empty"));
+    roomRows.push(node("p", personalServerDown ? personalServerText("rooms")
+      : state.workspace.directory_available ? "No team rooms" : "No rooms available", "empty"));
   }
   get("rooms").replaceChildren(...roomRows);
   renderWorkspaceSelection();
-  lifecycle.workspace(state.workspace.retired_sessions ?? []);
+  lifecycle.workspace(state.workspace.retired_sessions ?? [], !personalServerDown);
   const focus = sessionButtons.find((button) => button.dataset.session === oldSession) ||
     roomButtons.find((button) => button.dataset.room === oldRoom);
   focus?.focus({preventScroll:true});
@@ -1855,9 +1859,21 @@ function forgetServerVersion() {
   get("server-version").textContent = "";
 }
 
+// Without its personal Server the Workspace is out of reach, not empty (#574).
+let personalServerDown = "";  // "starting" or "unavailable"
+const personalServerText = what => personalServerDown === "starting" ? "Your " + what + " appear when the Server has started."
+  : "Your " + what + " cannot be shown while the Server is unavailable.";
+function showPersonalServer() {
+  if (destination.personalProblem === personalServerDown) return;
+  personalServerDown = destination.personalProblem;
+  if (stage.hidden || !state.workspace) return;
+  renderWorkspace();
+  if (browserWorkspaceAvailable) updateBrowserConnection();
+}
+
 function updateBrowserConnection() {
-  const live = state.workspace.sessions.some((session) => session.state === "ready");
-  setConnection(live ? "Live" : browserServerUnavailable ? "Reconnecting…" : "Client ready", live);
+  const live = !personalServerDown && state.workspace.sessions.some((session) => session.state === "ready");
+  setConnection(personalServerDown === "starting" ? "Server starting…" : personalServerDown ? "Server unavailable" : live ? "Live" : browserServerUnavailable ? "Reconnecting…" : "Client ready", live);
 }
 
 async function refreshVersions() {

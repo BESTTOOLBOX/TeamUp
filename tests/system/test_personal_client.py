@@ -1,17 +1,22 @@
 """Real Clients on their personal Server (docs/modules/personal-server.md, #574)."""
 
+import asyncio
 import json
 import os
+import shutil
 import signal
 import socket
 import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing
 
+import httpx
 import pytest
+from teamup_client import settings
 from teamup_client.ipc import ClientError
 
 from tests import _personal as server
@@ -131,6 +136,34 @@ def test_two_clients_at_once_share_one_server_and_the_last_one_keeps_it(ws):
     assert len(server_pids(first.data_dir)) == 1
 
 
+def test_prepare_for_update_waits_for_a_server_that_outlives_the_console(ws):
+    """The Client's Console closes first. The package may be replaced only after the Server has ended too."""
+    desk, stopped = Desk(ws), []
+    with desk.console() as http:
+        [pid] = server_pids(desk.data_dir)
+        os.kill(pid, signal.SIGSTOP)  # It cannot end yet.
+        try:
+            waiting = threading.Thread(
+                target=lambda: stopped.append(asyncio.run(settings._stop_personal(str(desk.profile)))), daemon=True,
+            )
+            waiting.start()
+
+            def closed():
+                try:
+                    http.get("/api/destination")
+                except httpx.TransportError:
+                    return True
+                return False
+
+            wait_for(closed, timeout=20, what="the Console's end")
+            time.sleep(1)  # Ten more looks at the endpoint.
+            assert (stopped, server_pids(desk.data_dir)) == ([], [pid])
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        waiting.join(40)
+        assert (stopped, server_pids(desk.data_dir)) == ([True], [])
+
+
 def ended(process):
     wait_for(lambda: process.returncode() is not None, timeout=40, what="the Client's end")
     return process.returncode()
@@ -140,9 +173,49 @@ def test_a_first_start_with_a_refused_folder_ends_with_its_own_status(ws):
     desk = Desk(ws)
     desk.data_dir.mkdir(0o755)
     desk.data_dir.chmod(0o755)
-    assert ended(desk.spawn()) == 84
+    assert ended(desk.spawn()) == 90
     assert "account_token" not in desk.saved()
     assert list(desk.data_dir.iterdir()) == []
+
+
+def test_a_running_client_reports_why_its_server_cannot_be_used(ws):
+    """The Console reads it while the outage lasts, also after a saved session."""
+    desk = Desk(ws)
+    with desk.console():
+        pass
+    desk.data_dir.chmod(0o755)
+    with desk.console() as http:
+        def answer():
+            return http.get("/api/destination").json()
+
+        broken = {"destination": {"transport": "personal"}, "failure": "personal_data_not_private"}
+        wait_for(lambda: answer() == broken, http.process, 20, "the reason")
+        desk.data_dir.chmod(0o700)
+        wait_for(lambda: answer() == {"destination": {"transport": "personal"}}, http.process, 60, "its end")
+
+
+def test_a_copy_of_the_folder_is_restored_as_the_quickstart_says(ws):
+    """No `reconcile-restore` and no new sign-in: the agents go on in the rooms of the copy."""
+    desk = Desk(ws)
+    copy, old = ws.path("copy"), ws.path("personal-old")
+    with desk.console():
+        room = talk(desk)
+    shutil.copytree(desk.data_dir, copy, ignore=shutil.ignore_patterns("owner.key"))
+    with desk.console() as http:
+        desk.ask(0, "send_message", room_id=room, text="Hello after the copy", client_message_id="later")
+        # The Client ends without a chance to close the database, so its sidecars stay.
+        for pid in (*server_pids(desk.data_dir), http.process.child.pid):
+            os.kill(pid, signal.SIGKILL)
+    assert (desk.data_dir / "teamup.db-wal").stat().st_size > 0
+    desk.data_dir.rename(old)
+    shutil.copytree(copy, desk.data_dir)
+    subprocess.run(["chmod", "-R", "go=", str(desk.data_dir)], check=True, env=minimal_env())
+    with desk.console() as http:
+        assert works(http)
+        assert heard(desk, 1, room) == BOTH
+        desk.ask(0, "send_message", room_id=room, text="Hello again", client_message_id="again")
+        assert heard(desk, 1, room) == [*BOTH, "Hello again"]
+    assert (desk.data_dir / "owner.key").read_text() != (old / "owner.key").read_text()
 
 
 @pytest.mark.parametrize("answer", ["nothing", "wrong key"])
@@ -159,7 +232,7 @@ def test_a_first_start_at_a_foreign_service_gives_it_nothing(ws, answer):
         )}
 
     with foreign_service(desk.data_dir, wrong if answer == "wrong key" else None) as received:
-        assert ended(desk.spawn()) == 84
+        assert ended(desk.spawn()) == 86
         assert_only_challenges(received, [key, *(row["member_token"] for row in desk.bindings)])
     assert "account_token" not in desk.saved()
 

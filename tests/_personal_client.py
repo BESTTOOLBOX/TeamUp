@@ -30,8 +30,8 @@ def binding(name):
 
 
 class Desk:
-    def __init__(self, ws, name="client", data_dir=None, **fields):
-        self.ws = ws
+    def __init__(self, ws, name="client", data_dir=None, python=sys.executable, **fields):
+        self.ws, self.python = ws, str(python)
         self.home = ws.path(name)
         self.home.mkdir(0o700)
         self.data_dir = data_dir or ws.path("personal")
@@ -50,7 +50,7 @@ class Desk:
     def spawn(self, flag="--desktop-console"):
         return self.ws.spawn(
             self.home.name,
-            [sys.executable, "-m", "teamup_client.main", "serve", "--config", str(self.profile),
+            [self.python, "-m", "teamup_client.main", "serve", "--config", str(self.profile),
              *([flag] if flag else [])],
             minimal_env() | {"HOME": str(self.home)},
         )
@@ -83,8 +83,8 @@ class Desk:
     async def agent(self, who):
         """A real MCP process bound to one of this Client's sessions."""
         launch = StdioServerParameters(
-            command=sys.executable, args=["-m", "teamup_mcp.main"],
-            env=minimal_env() | {
+            command=self.python, args=["-m", "teamup_mcp.main"],
+            env=minimal_env(home=self.home) | {
                 "TEAMUP_SOCKET": str(self.socket), "TEAMUP_BINDING_KEY": self.bindings[who]["binding_key"],
             },
         )
@@ -94,9 +94,9 @@ class Desk:
 
     def command(self, *arguments):
         return subprocess.run(
-            [sys.executable, "-m", "teamup_client.main", *arguments[:1],
+            [self.python, "-m", "teamup_client.main", *arguments[:1],
              "--config", str(self.profile), *arguments[1:]],
-            env=minimal_env(), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            env=minimal_env(home=self.home), stdin=subprocess.DEVNULL, capture_output=True, text=True,
             timeout=PROCESS_START_TIMEOUT, check=False,
         )
 
@@ -105,7 +105,9 @@ def server_pids(data_dir):
     """The processes that serve this directory."""
     listing = subprocess.run(["ps", "-axww", "-o", "pid=,command="], env=minimal_env(), capture_output=True, text=True, check=True)
     # The whole path: a directory beside this one can begin with the same name.
-    serves = re.compile(re.escape(f"personal --data-dir {data_dir.resolve()}") + r"(?= --|\s*$)")
+    # It is shown as it was given, which can lead through a link.
+    names = "|".join(re.escape(str(path)) for path in {data_dir, data_dir.resolve()})
+    serves = re.compile(rf"personal --data-dir (?:{names})(?= --|\s*$)")
     return [int(line.split()[0]) for line in listing.stdout.splitlines() if serves.search(line)]
 
 

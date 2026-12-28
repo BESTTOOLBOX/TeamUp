@@ -1284,6 +1284,7 @@ test("a selection that cannot be opened leaves the window and the catalog as the
   const before = await readFile(catalogFile(run.fx.directory), "utf8");
   for (const [code, error] of [["runtime_missing", "runtime_missing"], ["profile_missing", "profile_missing"],
     ["socket_path_too_long", "socket_path_too_long"], ["home_unknown", "home_unknown"],
+    ["personal_server_unavailable", "personal_server_unavailable"],
     ["client_startup_failed", "client_startup_failed"], ["/private/path", "client_startup_failed"]]) {
     const {answer, opening} = run.select("work");
     (await opening()).fail(code);
@@ -1883,4 +1884,87 @@ test("the way back to SSH is named beside the other connections, never among the
     summary: input => ({destinations: input.configs.map(() => null)}),
   });
   assert.deepEqual(await edited.send({op: "alternatives"}), {alternatives: []});
+});
+
+test("why a personal Server cannot be used is passed on, and only for a personal destination (#574)", async () => {
+  const {personalProblems} = await import("../../../../client/shared/src/teamup_client/console/console-destination.mjs");
+  const ask = (destination, failure) => destinationAnswer("Mine", async () => Response.json({destination, failure}));
+  const mine = {transport: "personal"}, team = {transport: "https", origin: "https://team.example.com"};
+  assert.equal(Object.keys(personalProblems).length, 9);
+  for (const failure of [...Object.keys(personalProblems), "personal_server_starting"]) {
+    assert.deepEqual(await ask(mine, failure), {profile_name: "Mine", destination: mine, failure});
+    assert.deepEqual(await ask(team, failure), {profile_name: "Mine", destination: team});
+  }
+  for (const failure of ["connection_failed", "/Users/me/.teamup", null]) {
+    assert.deepEqual(await ask(mine, failure), {profile_name: "Mine", destination: mine});
+  }
+});
+
+// "Updates" in docs/modules/personal-server.md (#574).
+async function updating(t, {running = [true, false], stopped = [true], restart} = {}) {
+  const asked = [];
+  const run = await inPlace(t, {invoke: async input => {
+    if (/personal/.test(input.op)) asked.push([input, (await run.catalog()).restart]);
+    if (input.op === "personal") return {running};
+    if (input.op === "stop_personal") return {stopped};
+    return {providers: []};
+  }});
+  run.fx.options.actions.update = async () => ({state: await run.settings.stopPersonal() ? "stopped" : "running"});
+  if (restart) {
+    await writeFile(catalogFile(run.fx.directory), JSON.stringify({...await run.catalog(), restart}));
+    Object.assign(run, await run.fx.open());
+  }
+  return Object.assign(run, {asked});
+}
+
+test("an update stops the personal Clients that are not shown, after it noted them", async t => {
+  const run = await updating(t);
+  const work = run.path("work");
+  assert.equal(await run.settings.stopPersonal(), true);
+  assert.deepEqual(run.asked, [
+    [{op: "personal", configs: [work, run.path("lab")]}, undefined],
+    [{op: "stop_personal", configs: [work]}, [work]],
+  ]);
+  // The next start of the app: they come back without being shown, and the note goes.
+  const {settings, send} = await run.fx.open();
+  settings.restartStopped();
+  await until(() => run.prepared.length);
+  assert.deepEqual(run.prepared.map(({config}) => config), [work]);
+  assert.deepEqual((await run.catalog()).restart, [work], "until it was tried");
+  run.prepared[0].fail("client_startup_failed");
+  await new Promise(done => setImmediate(done));
+  await send({op: "forget"});  // The queue is empty. Windows cannot replace a file while it is read.
+  assert.equal((await run.catalog()).restart, undefined);
+  assert.deepEqual(run.shown, []);
+  assert.equal((await run.catalog()).active, "default");
+});
+
+test("an update goes on only if every personal Client is known to have ended", async t => {
+  for (const [answers, noted] of [
+    [{running: [true, true], stopped: [true, false]}, ["work", "lab"]], [{stopped: []}, ["work"]],
+    [{running: [true]}, undefined], [{running: null}, undefined],
+  ]) {
+    const run = await updating(t, answers);
+    assert.equal(await run.settings.stopPersonal(), false);
+    assert.deepEqual((await run.catalog()).restart, noted?.map(run.path));
+  }
+  const none = await updating(t, {running: [false, false]});
+  assert.equal(await none.settings.stopPersonal(), true);
+  assert.equal((await none.catalog()).restart, undefined);
+});
+
+test("a second update waits for the Clients that the first one brings back, and keeps its note", async t => {
+  const run = await updating(t, {running: [false, true], restart: ["/home/test/profiles/work/client.json", "/gone/client.json"]});
+  run.settings.restartStopped();
+  await until(() => run.prepared.length);
+  assert.equal(run.prepared.length, 1, "a profile that left the list is not started");
+  // As the host does it: inside the queue, where the clean-up of the start waits behind it.
+  const stopping = run.send({op: "update"});
+  await new Promise(done => setTimeout(done, 20));
+  assert.deepEqual(run.asked, []);
+  run.prepared[0].resolve({});
+  assert.deepEqual(await stopping, {state: "stopped"});
+  assert.deepEqual(run.asked.map(([{op}]) => op), ["personal", "stop_personal"]);
+  await run.send({op: "forget"});  // Everything that waited behind the update has run.
+  assert.ok((await run.catalog()).restart?.includes(run.path("lab")), "the next start brings it back");
 });

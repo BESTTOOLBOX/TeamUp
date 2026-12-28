@@ -23,6 +23,8 @@ LOGIN_SOCKET = re.compile(r"/tmp/teamup-console-[a-z0-9_]+/login\.sock")
 SOCKET_PATH_TOO_LONG = 81
 HOME_UNKNOWN = 82
 RUNTIME_MISSING = 83
+# The Client's own exit statuses for a personal Server that did not start, passed on (#574).
+PERSONAL_SERVER = range(84, 92)
 
 
 class LaunchError(Exception):
@@ -351,7 +353,10 @@ def ensure_console(config, client, state_dir, *, ssh_provider=None, allow_stop_f
                 and b"unrecognized arguments: --desktop-console" in read_private(log_file, 4096)
             ):
                 break
-        raise LaunchError(f"The TeamUp Client could not start. See {log_file}.")
+        raise LaunchError(
+            f"The TeamUp Client could not start. See {log_file}.",
+            process.returncode if process.returncode in PERSONAL_SERVER else 1,
+        )
 
 
 def ensure_desktop(config, client, state_dir, ssh_provider, setup, *, allow_stop_for_update=False):

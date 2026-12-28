@@ -76,7 +76,14 @@ def test_kimi_driver_authenticates_and_submits_over_control_rpc(tmp_path):
 @pytest.mark.parametrize("failure", ["rpc_error", "disconnect", "timeout"])
 def test_kimi_driver_maps_definitive_and_unknown_failures(tmp_path, monkeypatch, failure):
     async def scenario():
-        received = asyncio.Event()
+        received, finished, limits = asyncio.Event(), asyncio.Event(), []
+        timeout = asyncio.timeout
+
+        def recorded(delay):
+            limit = timeout(delay)
+            if delay == kimi.KIMI_TIMEOUT:
+                limits.append(limit)
+            return limit
 
         async def handler(socket):
             request = json.loads(await socket.recv())
@@ -87,17 +94,22 @@ def test_kimi_driver_maps_definitive_and_unknown_failures(tmp_path, monkeypatch,
                     "error": {"code": -32602, "message": "Unknown conversation"},
                 }))
             elif failure == "timeout":
-                await asyncio.sleep(1)
+                # The request is here and gets no answer. Its limit ends now, so a slow
+                # machine cannot reach the limit before the request arrives.
+                [limit] = limits
+                limit.reschedule(asyncio.get_running_loop().time())
+                await finished.wait()
 
         server = await websockets.serve(handler, "127.0.0.1", 0)
         try:
             port = server.sockets[0].getsockname()[1]
             profile = state(tmp_path / "runner.state.json", port)
-            monkeypatch.setattr(kimi, "KIMI_TIMEOUT", 0.05)
+            monkeypatch.setattr(asyncio, "timeout", recorded)
             result = await kimi.submit_kimi(profile, CONVERSATION, None, "x")
             assert result is (False if failure == "rpc_error" else None)
             assert received.is_set()
         finally:
+            finished.set()
             server.close()
             await server.wait_closed()
 

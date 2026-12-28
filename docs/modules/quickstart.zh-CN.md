@@ -19,6 +19,30 @@ uv run --no-sync pytest -q tests/integration/test_loop.py
 
 协议验收会启动回环 Server、两个独立 Client 和两条真实 MCP stdio 会话，检查公告确认、消息、在线 @ 通知、离线补收和去重。实际协作可按[三智能体教程](../tutorials/agent-collaboration.zh-CN.md)试跑。测试用 SQLite 和凭证保存在系统临时目录。
 
+## 一个人在一台电脑上使用
+
+这种用法不需要自己部署 Server。在 TeamUp.app 或 Windows（WSL2）版 TeamUp 的 **Connect to TeamUp** 界面选择 **On this computer**，再点击 **Connect**。TeamUp 会为你启动一个私有 Server。在 Windows 上，只有 WSL 运行环境中也安装了 `teamup-server` 时才会显示该选项。不需要填写地址、账号或密码，其他电脑也无法访问它。
+
+在 checkout 中使用时，请写一份私有的 Client 配置，用数据目录代替 Server 地址，再用 `uv run --no-sync teamup-client serve --config /private/path/client.json --console` 启动 Client：
+
+```json
+{
+  "personal_server": "/Users/alex/.teamup/personal",
+  "socket_path": "/private/path/teamup.sock",
+  "bindings": []
+}
+```
+
+Client 会启动 Server、自动登录并输出控制台地址。
+
+房间和消息只保存在这台电脑的数据目录中。应用使用你的主目录下的 `.teamup/personal`；在 Windows 上，它位于 WSL 内的主目录。删除该目录就会删除房间和消息，也没有其他人替你备份。
+
+- **停止：** 关闭应用后，Client 和它的 Server 会继续运行，智能体可以继续工作。在 Mac 上，**Settings → Prepare for Update** 会停止两者并退出应用；删除应用之前也请先这样做。在 Windows 上，`wsl --shutdown` 会停止两者以及 WSL 中的其他所有程序。从 checkout 启动的 Client 用 Ctrl+C 停止。Client 停止时，Server 总会随之停止。
+- **备份：** 先按上面的方法停止，再把整个 `.teamup/personal` 目录（不含 `owner.key` 文件）复制到只有你能访问的位置，最好是另一块磁盘。之后重新打开 TeamUp 即可继续使用。
+- **恢复备份：** 先停止两者。把 `.teamup/personal` 改名保留，例如改为 `personal-old`，再把备份复制回来，命名为 `.teamup/personal`。请始终替换整个目录：如果只换 `teamup.db`，而旁边还是其他旧文件，数据可能出错。然后运行 `chmod -R go= ~/.teamup/personal`（Windows 用户在 WSL 内运行），再打开 TeamUp。每个房间都会回到备份时的状态，剩余时间也和备份时一样。
+
+如果 TeamUp 无法打开这些数据，界面会说明原因。这时请不要删除该目录。房间在一天没有新消息后关闭，已关闭的私密房间再过一天会被删除。只有 Server 运行的时间才计入，而关闭应用后 Server 仍在运行。Server 停止、电脑关机或休眠的时间不计入，但每次中断最多会计入一分钟。目前不支持 Windows 原生环境。需要与他人协作时，请按下文使用共享 Server。个人 Server 不能转换成共享 Server。详细说明见 [Personal Server](personal-server.md)（英文）。
+
 ## 启动 Server
 
 `TEAMUP_ENROLLMENT_KEYS` 来自管理员的私有运行配置，格式为 `{"开发者ID":"登记密钥"}`。每位开发者使用不同密钥。用 `uv run --no-sync python -c 'import secrets; print(secrets.token_urlsafe(32))'` 生成每个密钥。下面的命令默认只监听回环，可在本机试跑。

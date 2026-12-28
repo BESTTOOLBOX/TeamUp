@@ -16,11 +16,12 @@ const resources = [
   "runtime/bin/python",
   "runtime/bin/teamup-client",
   "runtime/bin/teamup-mcp",
+  "runtime/bin/teamup-server",
   "runtime/skills/teamup-collaboration/SKILL.md",
 ];
 const app = ["/main.cjs", "/settings.cjs", "/startup.cjs", "/views.cjs", "/console/console-settings.mjs", "/package.json", "/console/index.html", "/password.html", "/password-preload.cjs"];
 
-test("archives contain the app, launcher, local Client, MCP and collaboration skill", () => {
+test("archives contain the app, launcher, local Client, MCP, personal Server and collaboration skill", () => {
   assert.doesNotThrow(() => validatePayload(resources, app));
   for (const missing of resources) {
     assert.throws(() => validatePayload(resources.filter((name) => name !== missing), app), /missing/);
@@ -31,13 +32,22 @@ test("archives contain the app, launcher, local Client, MCP and collaboration sk
 });
 
 test("archives exclude Server provisioning even when nested inside resources or app code", () => {
-  for (const extra of ["deploy/Caddyfile", "runtime/bin/teamup-server", "install/teamup-pilot"]) {
-    assert.throws(() => validatePayload([...resources, extra], app), /Server or provisioning/);
+  for (const extra of ["deploy/Caddyfile", "install/teamup-pilot"]) {
+    assert.throws(() => validatePayload([...resources, extra], app), /provisioning/);
   }
   assert.throws(
     () => validatePayload(resources, [...app, "/deploy/backup/teamup-backup.service"]),
-    /Server or provisioning/,
+    /provisioning/,
   );
+});
+
+test("archives hold the personal Server in the runtime and nowhere else", () => {
+  const site = "runtime/lib/python3.12/site-packages/teamup_server";
+  assert.doesNotThrow(() => validatePayload([...resources, site, `${site}/main.py`], app));
+  for (const extra of ["teamup-server", "server/src/teamup_server/main.py", "runtime/teamup_server", "runtime/bin/old/teamup-server"]) {
+    assert.throws(() => validatePayload([...resources, extra], app), /second Server/);
+  }
+  assert.throws(() => validatePayload(resources, [...app, "/teamup_server/main.py"]), /second Server/);
 });
 
 test("the checksum must authenticate the ZIP passed to the verifier", async (t) => {

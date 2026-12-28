@@ -6,7 +6,7 @@ A personal Server is a TeamUp Server for one OS user on one computer. TeamUp sta
 | --- | --- |
 | Server mode, local owner account, proof routes | Implemented |
 | Client profile kind `personal`, Server lease, sign-in without a password | Implemented |
-| First-run choice, Server inside the desktop packages, updates | Specified here, not yet implemented |
+| First-run choice, Server inside the macOS package, updates | Implemented |
 
 macOS, Linux and WSL are supported. Native Windows is not: every entry point refuses there and names the reason. Its Server storage rules are still open ([#492](server-backup.md#windows-host-492)).
 
@@ -49,9 +49,16 @@ The Server starts in this order. The first step that fails ends the start.
 | Exit status | Meaning |
 | --- | --- |
 | 0, or the stop signal | Stopped in the ordinary way |
-| 2 | Refused. Standard error names the reason, and no secret |
+| 2 | Refused for any other reason than those below. Standard error names the reason, and no secret |
+| 10 | `teamup.db` is a personal database that a newer TeamUp has updated |
+| 11 | `teamup.db` cannot be read, for example because it is damaged |
+| 12 | `teamup.db` belongs to a shared Server or another program, or `server.sock` is not a socket |
+| 13 | The directory, one above it or a file in it is open to others, belongs to someone else, or cannot be opened by this user |
+| 14 | The disk is full |
 | 3 | Another personal Server holds this data directory |
 | 5 | The storage was not released, as for [every Server](server-backup.md#windows-host-492) |
+
+Statuses 10 to 14 are refusals like status 2: standard error names the reason, and what is in the directory stays as it was. Each has a status of its own because a person must do something else about it.
 
 A stop closes the listener, ends the event streams, closes the storage and removes the socket. After a crash the lock is free, because the operating system releases it, and step 7 removes the old socket. Committed data is kept as for any Server.
 
@@ -76,9 +83,15 @@ A missing key is created, also beside an existing database. That gives nobody ne
 
 **What a stolen key grants.** Sessions for the local owner on this one Server, and only to a process that can also open its socket. It grants nothing on any other Server, because the key is never sent. Leave `owner.key` out of [backups](server-backup.md#take-a-snapshot): a restored database gets a new one.
 
+### Backup and restore
+
+A copy is made while the Client, and with it the Server, is stopped: the whole directory without `owner.key`. While the Server runs, only a [snapshot](server-backup.md#take-a-snapshot) of `teamup.db` is safe.
+
+To restore it, stop the Client, move the old directory away and put the copy in its place, open to its owner only. The whole directory is replaced, because SQLite would apply an old `teamup.db-wal` to a restored `teamup.db` without an error. The Server creates a new key and removes nothing. A personal Server keeps no reconciliation ledger, so `reconcile-restore` is not needed: the [time since the copy](#time-without-the-server) does not count, and every open room continues with the time that it had left. What was closed, removed or deleted after the copy is back. The [quickstart](quickstart.md#work-alone-on-one-computer) has the steps.
+
 ### Time without the Server
 
-The Server stops with its Client, so on a personal computer it is often off overnight or for a weekend, or it sleeps with the computer. That time does not count toward closing rooms or deleting their messages, apart from at most one minute for each interruption (#936). While the Server runs, the [ordinary rules](room-archive.md#time-without-the-server) apply: a room closes after a day without messages, and a private room also after a day without an available trusted leader or deputy. Every Server follows this rule; the personal mode adds none of its own.
+The Client and its Server keep running after the desktop window closes, and that time counts. But the Server stops with its Client, so on a personal computer it is often off overnight or for a weekend, or it sleeps with the computer. That time does not count toward closing rooms or deleting their messages, apart from at most one minute for each interruption (#936). While the Server runs, the [ordinary rules](room-archive.md#time-without-the-server) apply: a room closes after a day without messages, and a private room also after a day without an available trusted leader or deputy. Every Server follows this rule; the personal mode adds none of its own.
 
 ## Local owner
 
@@ -140,7 +153,7 @@ A web page cannot open a Unix socket. As a second line, the personal Server answ
 }
 ```
 
-`personal_server` is the absolute path of a data directory, and it is what makes a profile personal. It excludes `server_url`, `server_socket`, `managed_ssh`, `ca_file`, `enrollment_key` and the three fields of a [connection change](client-console.md#changing-a-workspaces-connection-577), which a personal profile never offers; a profile with both is refused. So is one whose `socket_path` is the Server's own `server.sock`. `account_token` holds the current session as for other profiles. A Client that predates the field refuses the profile.
+`personal_server` is the absolute path of a data directory, and it is what makes a profile personal. It excludes `server_url`, `server_socket`, `managed_ssh`, `ca_file`, `enrollment_key` and the three fields of a [connection change](client-console.md#changing-a-workspaces-connection-577), which a personal profile never offers; a profile with both is refused. So is one whose `socket_path` is the Server's own `server.sock`, in any case of its letters, because the disk of a Mac does not tell them apart. `account_token` holds the current session as for other profiles. A Client that predates the field refuses the profile.
 
 **Address.** The address of a personal profile, which [keys the saved credentials of agents](mcp-client-v1.md), is `personal` with the resolved data directory. Two directories are two Servers, so no member token of one reaches the other. For HTTP the origin is always `http://localhost`, on the socket. It is no address and is never dialled over TCP. The profile has no `remember_scope`: **Remember me** and offline reading stay off, because the Server is on the same computer.
 
@@ -159,14 +172,21 @@ So the Client sends no account token and no member token to a listener that has 
 
 | What happens | What the Client does | Code |
 | --- | --- | --- |
-| The Server exits with status 2, also when another listener failed the proof meanwhile | Tries again every 30 seconds, because a full disk or the mode of the folder can be repaired meanwhile. The Server's log holds the reason | `personal_server_refused` |
+| The Server refuses with status 2, also when another listener failed the proof meanwhile | Tries again every 30 seconds, because the reason can go away. The Server's log holds it | `personal_server_refused` |
+| It refuses with status 10 | The same | `personal_data_newer` |
+| It refuses with status 11 | The same | `personal_data_damaged` |
+| It refuses with status 12 | The same | `personal_data_foreign` |
+| It refuses with status 13 | The same | `personal_data_not_private` |
+| It refuses with status 14 | The same | `personal_data_no_space` |
+| A proven Server answers with another token while the Client runs | Closes the transport until the Client restarts | `personal_data_replaced` |
+| Nothing has failed since the Client started, and the Server has not answered yet | Waits | `personal_server_starting`, for the Console only |
 | It exits with status 3 | Uses the running Server, with the same proof | none |
 | It exits with another status, or its command is missing and no Server runs | Tries again | `personal_server_unavailable` |
 | No socket within 20 seconds, one that is not owner-only, or a listener that does not answer within 10 seconds. A Server that is only slow looks the same | Stops the Server it started and tries again | `personal_server_unavailable` |
 | `owner.key` is missing or not private, or the challenge or its answer is wrong in any way or longer than 16 KiB | Sends nothing more and tries again | `personal_server_unproven` |
 | The session request answers anything but 200 with a valid token | Tries again | `personal_server_unproven` |
 
-The code goes to the local log and to the **Test connection** result. It carries no path, key or token. The Server's own output goes to a file beside the Client's socket, named like the socket with `.personal-server.log` added, mode `0600`. Each Client has its own. The file starts anew at each start.
+The code goes to the local log, to the **Test connection** result, to the [Console's notice](#while-the-server-is-unavailable) and, on the very first start, into the Client's exit status. It carries no path, key or token. The Server's own output goes to a file beside the Client's socket, named like the socket with `.personal-server.log` added, mode `0600`. Each Client has its own. The file starts anew at each start.
 
 When the Client stops, it closes the pipe and waits for its Server to end. It kills a Server that has not ended after 45 seconds. Both also hold when the Client stops while it is starting its Server again. The Client keeps running after the desktop window closes, and so does the Server. If two Clients use one data directory and the one that started the Server stops, the other starts it again.
 
@@ -179,10 +199,21 @@ The Client opens the local session before it serves the Console or agents, and s
 A Server that is not there and one that fails the proof look the same to a person: the personal Server is unavailable. TeamUp keeps trying. It never falls back to a password form and never sends a secret.
 
 - With a saved token the Client waits up to 5 seconds, because the Server may replace that token only at this moment. Then it starts anyway and shows the Server as unavailable until the proof succeeds.
-- Without one, on the very first start, the Client waits up to 20 seconds for its Server and otherwise ends with status 84. The desktop shows a message of its own and tries again. Its launcher waits 28 seconds for a personal profile, so it hears that answer.
+- Without one, on the very first start, the Client waits up to 20 seconds for its Server and otherwise ends with a [status for the code](client-console.md#why-the-client-could-not-start-858). The desktop shows the sentence for it and tries again. Its launcher waits 28 seconds for a personal profile, so it hears that answer.
 - A stop signal ends either wait at once. The Client then stops its Server and ends without opening a Console.
 
 If the Server answers a proven Client with a new token while it runs, its database was replaced. The transport stays closed until the Client restarts.
+
+### While the Server is unavailable
+
+The Console must not look like an empty Workspace while the rooms are only out of reach. As long as the Client has a code, `/api/destination` carries it as [`failure`](client-console.md#direct-connection-failures-and-the-saved-ssh-connection-572), and the Console shows its notice. For each code the notice says:
+
+1. what is wrong,
+2. that the data is still there, or for a damaged or foreign file that TeamUp changed nothing, and that the folder must not be deleted,
+3. where it is: normally `.teamup/personal` in the home folder, on Windows the one inside WSL. The notice never shows the path of the profile,
+4. what the person can do.
+
+Meanwhile the status reads **Server unavailable** instead of **Client ready**. The lists of sessions and rooms show no number, and an empty one says that it cannot be shown now. While the Server is only starting, for example because it is slow, the notice says just that, the status reads **Server starting…**, and the empty lists say that their content appears when it has started. Everything returns with the next answer after the proof succeeds. The same sentences serve **Test connection** and the desktop's startup message.
 
 ### Admin
 
@@ -196,23 +227,29 @@ Switching selects another profile, as in [Settings](client-console.md#settings-a
 
 The first-run screen offers **On this computer** beside HTTPS, SSH and Local. The provider form is `personal` and has no fields. Settings offers it for a new connection too. The form is listed only where the `teamup-server` command is installed beside the Client's Python and the system is supported, so a person never sees a choice that cannot work. **Local** keeps its meaning: an existing Server on a loopback address, with an account.
 
-**Test connection** and **Connect** both start the Server in the default data directory, run the proof and stop that Server again. The test is a real start, so it creates the data directory. Only **Connect** publishes the profile.
+**Test connection** and **Connect** both start the Server in the default data directory, let it prove itself and stop it again. They open no session. The test is a real start, so it creates the data directory. Only **Connect** publishes the profile.
 
 The Console's `/api/destination` answers `{"transport":"personal"}`. It carries no path.
 
-The desktop packages contain the Server of the same build. An update replaces both. **Prepare for Update** stops the Client, which stops its Server and waits for it, before the package is replaced. The next start opens the same data directory with the new Server, which updates the database schema as any Server does. As with any Server, an older version can refuse a newer schema.
+The macOS app contains the Server of the same build, so an update replaces both. The WSL app uses the Client and the Server that are installed inside WSL. An update never replaces a running Server: see [Updates](#updates). The next start opens the same data directory with the new Server, which updates the database schema as any Server does. As with any Server, an older version can refuse a newer schema.
 
-**Prepare for Update** stops the selected Client. After a switch to a shared profile, the Client of the personal one keeps running with its Server, both from the old build, until it stops. The lock keeps a second Server away from the database in the meantime. The proof does not depend on the build, so a new Client can use an older running Server.
+### Updates
 
-## Contracts that change with the next parts
+Quitting the app stops nothing: the Client, its Server and the agents keep running. **Prepare for Update** ends them before the package is replaced:
 
-The parts that are not implemented yet change these documents first, in the pull request that brings the code:
+1. It stops the Client of the profile on screen, as [before](macos-client-package.md#prepare-for-update). If that Client belongs to someone else or does not confirm its end, nothing further is stopped.
+2. It writes the personal profiles in the list whose Client is running into the catalog, and asks each of these Clients to stop. A Client frees its endpoint only after its Server has ended, so a free endpoint proves both.
+3. Only when all of them have ended within 60 seconds does the app quit. Otherwise it stays open, says so and starts the stopped Clients again.
 
-| Document | Change |
-| --- | --- |
-| [Client Console](client-console.md) | Launcher status 84, the first-run choice and the hidden account controls |
-| [macOS Client package](macos-client-package.md) | The Server in the bundle, and its update |
-| [Quickstart](quickstart.md), in both languages | The first run on one computer |
+At its next start the app starts the noted Clients again without showing them, whether or not the package was replaced, and removes the note. If **Prepare for Update** is chosen while they are starting, it waits for them and keeps the note for the next start. So their agents return without a visit to each profile. A Client that cannot start is not tried again until its profile is opened. The Client on screen starts as always.
+
+Clients of shared profiles that are not on screen keep running, as [before](profile-switching.md#fences). So does a Client that was started by hand for a profile that is not in the list; stop it where it was started. The lock keeps a second Server away from the database in the meantime. The proof does not depend on the build, so a new Client can use an older running Server.
+
+The WSL app has no **Prepare for Update**. `wsl --shutdown` ends the Client and its Server there, with everything else in WSL.
+
+### What the choice says
+
+The choice itself says where the data is, that it is only on this computer and that nobody else backs it up. It also says how to back it up, that Client and Server keep running after the app is closed, and how to stop them. The [quickstart](quickstart.md#work-alone-on-one-computer) has the steps.
 
 ## Threats
 

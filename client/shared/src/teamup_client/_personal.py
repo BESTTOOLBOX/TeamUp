@@ -34,9 +34,23 @@ from .ipc import ClientError
 
 REFUSED = "personal_server_refused"
 UNAVAILABLE = "personal_server_unavailable"
+STARTING = "personal_server_starting"  # For the Console only: nothing has failed yet.
 UNPROVEN = "personal_server_unproven"
+REPLACED = "personal_data_replaced"
+# What the Server's own exit status says about its refusal.
+_REFUSALS = {
+    2: REFUSED,
+    10: "personal_data_newer",
+    11: "personal_data_damaged",
+    12: "personal_data_foreign",
+    13: "personal_data_not_private",
+    14: "personal_data_no_space",
+}
 # The Client's exit status when its first start finds no personal Server to sign in to.
-NO_PERSONAL_SERVER = 84
+# client-console.md lists them, and startup.cjs reads them.
+EXIT_STATUS = {
+    code: status for status, code in enumerate((UNAVAILABLE, REFUSED, UNPROVEN, *list(_REFUSALS.values())[1:]), 84)
+}
 START_SECONDS = 20
 _SAVED_SECONDS = 5  # The start of a Client that already has a session does not wait longer.
 _STOP_SECONDS = 45  # Longer than a Server's own limits for its last requests and storage.
@@ -92,18 +106,20 @@ class PersonalServer:
     """One personal Server as this Client may use it: only while it is the proven one.
 
     ``token`` is the profile's saved account token. ``adopt`` allows the Server
-    to replace it, which only the start of a serving Client does.
+    to replace it, which only the start of a serving Client does. With
+    ``open_session=False`` the Server proves itself and nothing else happens.
     """
 
-    def __init__(self, directory, token, *, adopt=False, log=None):
+    def __init__(self, directory, token, *, adopt=False, log=None, open_session=True):
         self._directory = Path(directory)
         self._socket = self._directory / "server.sock"
         self._log = log
+        self._open_session = open_session
         self._token = token
         self._adopt = adopt
         self._expires_at = 0
         self._proven = None
-        self._replaced = False
+        self._replaced = self._answered = False
         self._proof_lock = asyncio.Lock()
         self._settled = asyncio.Event()
         self._runner = None
@@ -114,6 +130,11 @@ class PersonalServer:
     @property
     def token(self):
         return self._token
+
+    @property
+    def problem(self):
+        """Why the Console cannot show the Workspace now, or None."""
+        return self.error or (None if self._answered else STARTING)
 
     def available(self):
         return self._proven is not None and self._identity() == self._proven
@@ -184,9 +205,9 @@ class PersonalServer:
                 # Another database: what this Client holds belongs to the earlier one.
                 self._proven = None
                 self._replaced = True
-                raise PersonalServerError(REFUSED)
+                raise PersonalServerError(REPLACED)
             self._token, self._expires_at, self._proven = token, expires_at, listener
-            self.error = None
+            self.error, self._answered = None, True
 
     async def _exchange(self, listener, key):
         def check(peer):
@@ -228,6 +249,8 @@ class PersonalServer:
                 )
             ):
                 raise PersonalServerError(UNPROVEN)
+            if not self._open_session:
+                return self._token, self._expires_at
             session = await post("session", {
                 "client_nonce": client_nonce, "server_nonce": server_nonce,
                 "client_proof": _proof(key, _CLIENT_LABEL, client_nonce, server_nonce),
@@ -252,6 +275,14 @@ class PersonalServer:
         with suppress(asyncio.CancelledError):
             await self._runner
 
+    async def _first_result(self, seconds, stop=None):
+        events = [asyncio.create_task(event.wait()) for event in (self._settled, stop) if event is not None]
+        try:
+            await asyncio.wait(events, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for event in events:
+                event.cancel()
+
     async def signed_in(self, seconds=None, *, stop=None):
         """The session token after the first proof, else the saved one.
 
@@ -260,14 +291,17 @@ class PersonalServer:
         """
         if seconds is None:
             seconds = START_SECONDS if self._token is None else _SAVED_SECONDS
-        events = [asyncio.create_task(event.wait()) for event in (self._settled, stop) if event is not None]
-        try:
-            await asyncio.wait(events, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for event in events:
-                event.cancel()
+        await self._first_result(seconds, stop)
         self._adopt = False
         return self._token
+
+    @classmethod
+    async def check(cls, directory):
+        """Start the Server, let it prove itself, and stop it again. Opens no session."""
+        async with cls(directory, None, open_session=False) as personal:
+            await personal._first_result(START_SECONDS)
+            if not personal.available():
+                raise PersonalServerError(personal.error or UNAVAILABLE)
 
     async def _supervise(self):
         delay = 0.5
@@ -287,12 +321,15 @@ class PersonalServer:
                 self._proven = None
                 if process is not None:
                     await self._stop(process)
-            if process is not None and process.returncode == 2:
-                self.error = REFUSED  # Also when another listener failed the proof first.
-            if self.error == REFUSED:
+            if process is not None and process.returncode in _REFUSALS:
+                # Also when another listener failed the proof first.
+                self.error = _REFUSALS[process.returncode]
+            if self._replaced:
+                self.error = REPLACED
                 self._settled.set()
-                if self._replaced:
-                    return
+                return
+            if self.error in _REFUSALS.values():
+                self._settled.set()
                 delay = _LONGEST_WAIT  # A full disk or the folder's mode can be repaired meanwhile.
             if proven_at is not None and time.monotonic() - proven_at >= _STEADY_SECONDS:
                 delay = 0.5
@@ -329,7 +366,7 @@ class PersonalServer:
         if process is None or process.returncode == 3:
             return False
         if process.returncode is not None:
-            raise PersonalServerError(REFUSED if process.returncode == 2 else UNAVAILABLE)
+            raise PersonalServerError(_REFUSALS.get(process.returncode, UNAVAILABLE))
         return True
 
     async def _reach(self, process):

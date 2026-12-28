@@ -393,6 +393,7 @@ async function prepareForUpdate() {
   preparingUpdate = true;
   try {
     if (await views.shown.stopForUpdate()) {
+      if (!await settings.stopPersonal()) throw new Error("A personal Server is still running.");
       app.quit();
       return;
     }
@@ -409,6 +410,7 @@ async function prepareForUpdate() {
     });
   }
   preparingUpdate = false;
+  settings.restartStopped();
 }
 
 function setAdminMenu(visible) {
@@ -470,6 +472,7 @@ if (!app.requestSingleInstanceLock()) {
       create: page => createProfileView(page, {keychain, handler}),
     });
     views.show(settings.config ?? baseProfile);
+    settings.restartStopped();
     consoleSession.protocol.handle("teamup", request => views.handle(request));
     if (process.platform === "darwin") {
       if (app.isPackaged) {

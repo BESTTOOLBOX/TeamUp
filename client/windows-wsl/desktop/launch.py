@@ -22,6 +22,8 @@ LOCAL_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})/#([A-Za-z0-9_-]{43})")
 SOCKET_PATH_TOO_LONG = 81
 HOME_UNKNOWN = 82
 RUNTIME_MISSING = 83
+# The Client's own exit statuses for a personal Server that did not start, passed on (#574).
+PERSONAL_SERVER = range(84, 92)
 
 
 class LaunchError(Exception):
@@ -294,7 +296,10 @@ def ensure_console(config, client, state_dir, ssh_provider=None):
             process.terminate()
             with suppress(subprocess.TimeoutExpired):
                 process.wait(timeout=5)
-        raise LaunchError(f"The TeamUp Client could not start. See {log_file}.")
+        raise LaunchError(
+            f"The TeamUp Client could not start. See {log_file}.",
+            process.returncode if process.returncode in PERSONAL_SERVER else 1,
+        )
 
 
 def absolute_path(path):

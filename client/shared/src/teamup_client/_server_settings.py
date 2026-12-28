@@ -1,5 +1,6 @@
 """Desktop adapters for direct TeamUp origins and OpenSSH forwards."""
 
+import platform
 import ssl
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ import httpx
 from ._config import create_connection_profile, create_original_profile, server_origin
 from ._connection import SSHProvider, SSHSettings
 from ._failure import transport_failure
+from ._personal import PersonalServer, PersonalServerError, server_command
 from .communication import ProviderError
 from .ipc import _expand_home
 
@@ -79,6 +81,30 @@ FORMS: list[dict] = [
         ],
     },
 ]
+# What the choice says depends on where the Client runs (personal-server.md).
+_IN_WSL = "microsoft" in platform.release().lower()
+_HOME = "your home folder" + (" inside WSL" if _IN_WSL else "")
+_STOP = (
+    "Settings → Prepare for Update" if sys.platform == "darwin"
+    else "The command wsl --shutdown" if _IN_WSL else "A restart of the computer"
+)
+PERSONAL_FORM: dict = {
+    "id": "personal",
+    "mode": "native",
+    "label": "On this computer",
+    "help": "TeamUp runs a private Server for you on this computer. It needs no account and no password, "
+            "and other computers cannot reach it. "
+            f"Your rooms and messages are only in the folder .teamup/personal in {_HOME}. Nobody else backs them up: "
+            "to make a copy, stop TeamUp and copy that folder. "
+            f"TeamUp's Client and Server keep running after you close the app. {_STOP} stops both.",
+    "fields": [],
+}
+PERSONAL_DIRECTORY = "~/.teamup/personal"
+
+
+def forms():
+    """The connection types that work here. A personal Server needs its command beside this Client."""
+    return [*FORMS, PERSONAL_FORM] if server_command() is not None else FORMS
 
 
 def _file(value):
@@ -130,7 +156,17 @@ async def _check_server(origin, tls):
 async def prepare(kind: str, fields: dict, ssh_program: Path, path: Path | None, *, original=False):
     ssh = None
     ca = None
-    if kind == "ssh":
+    origin = None
+    personal = None
+    if kind == "personal":
+        personal = _expand_home(PERSONAL_DIRECTORY)
+        if not personal.is_absolute():
+            raise ProviderError("personal_server_unavailable")
+        try:
+            await PersonalServer.check(personal)
+        except PersonalServerError as error:
+            raise ProviderError(error.code) from None
+    elif kind == "ssh":
         host = fields["host"]
         if fields.get("user"):
             host = fields["user"] + "@" + host
@@ -160,4 +196,5 @@ async def prepare(kind: str, fields: dict, ssh_program: Path, path: Path | None,
             ca = _file(fields["ca_file"])
         await _probe(origin, ca)
     if path is not None:
-        (create_original_profile if original else create_connection_profile)(path, origin, ssh, ca)
+        (create_original_profile if original else create_connection_profile)(
+            path, origin, ssh, ca, personal=personal)

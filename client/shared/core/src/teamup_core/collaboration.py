@@ -1851,6 +1851,10 @@ def _member_owner(connection: sqlite3.Connection, member_id: str) -> str | None:
 _LOCAL_OWNER_USERNAME = "owner"
 
 
+# The highest ``PRAGMA user_version`` that this build can open.
+_NEWEST_SCHEMA = 20
+
+
 def _local_owner(connection: sqlite3.Connection) -> sqlite3.Row | dict | None:
     """The recorded owner of a personal Server's database. A shared one has no such table."""
     if not _has_table(connection, "local_owner"):
@@ -2758,6 +2762,8 @@ def _open_refusal(error: BaseException) -> str | None:
         return None
     if _sqlite_busy(error):
         return "database_busy"
+    if getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_FULL:
+        return "database_full"
     unreadable = (
         sqlite3.SQLITE_NOTADB,
         sqlite3.SQLITE_CORRUPT,
@@ -3235,7 +3241,7 @@ class Collaboration:
                     PRIMARY KEY (server_generation, actor_member_id, operation_id)
                 ) WITHOUT ROWID
             """)
-            if not 0 <= version <= 20:
+            if not 0 <= version <= _NEWEST_SCHEMA:
                 raise ValueError("Unsupported TeamUp database schema version")
             if version == 0:
                 for statement in _SCHEMA:
@@ -5187,12 +5193,19 @@ class Collaboration:
             return
         try:
             with _read_only(path) as connection:
+                if _has_table(connection, "local_owner") and (
+                    connection.execute("PRAGMA user_version").fetchone()[0] > _NEWEST_SCHEMA
+                ):
+                    # Before a look at its tables, which a newer build may have changed.
+                    raise CollaborationError("database_newer")
                 personal = _local_owner(connection) is not None or _unused_database(connection)
+                damaged = not personal and _has_table(connection, "local_owner")
         except sqlite3.Error as error:
             # A table that is missing or has other columns is as unusable as a damaged file.
             raise CollaborationError(_open_refusal(error) or "database_unreadable") from error
         if not personal:
-            raise CollaborationError("personal_database_required")
+            # A personal database without its owner is no other program's.
+            raise CollaborationError("database_unreadable" if damaged else "personal_database_required")
 
     @staticmethod
     def is_personal_database(db_path: str | Path, *, guarded: bool = False) -> bool:

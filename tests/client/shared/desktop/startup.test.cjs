@@ -12,7 +12,10 @@ test("only the published exit statuses name a reason", () => {
   assert.equal(startupReason({code: 81}), "socket_path_too_long");
   assert.equal(startupReason({code: 82}), "home_unknown");
   assert.equal(startupReason({code: 83}), "runtime_missing");
-  for (const error of [undefined, null, {}, {code: 0}, {code: 1}, {code: 80}, {code: 84}, {code: "81"}, {code: null}]) {
+  assert.deepEqual([84, 85, 86, 87, 88, 89, 90, 91].map(code => startupReason({code})), [
+    "personal_server_unavailable", "personal_server_refused", "personal_server_unproven", "personal_data_newer",
+    "personal_data_damaged", "personal_data_foreign", "personal_data_not_private", "personal_data_no_space"]);
+  for (const error of [undefined, null, {}, {code: 0}, {code: 1}, {code: 80}, {code: 92}, {code: "81"}, {code: null}]) {
     assert.equal(startupReason(error, {localRuntime: true}), undefined);
   }
   assert.equal(startupReason({code: "ENOENT"}, {localRuntime: true}), "runtime_missing");
@@ -95,4 +98,33 @@ test("the bundled page publishes one place for the message", () => {
   const html = readFileSync(join(root, "client/shared/src/teamup_client/console/index.html"), "utf8");
   const block = /<div id="client-startup"[^>]*>([\s\S]*?)<\/div>/.exec(html)[1];
   assert.equal(block.match(/role="status"/g).length, 1);
+});
+
+for (const [platform, agent, home] of [
+  ["darwin", "Mozilla/5.0 (Macintosh)", /in your home folder[.,]/],
+  ["win32", "Mozilla/5.0 (Windows NT 10.0)", /in your home folder inside WSL[.,]/],
+]) test(`${platform}: the window has the same sentence for a personal Server as its page (#574)`, async t => {
+  const module = require.resolve("../../../../client/shared/desktop/startup.cjs");
+  const set = (target, name, value) => {
+    const before = Object.getOwnPropertyDescriptor(target, name);
+    Object.defineProperty(target, name, {configurable: true, value});
+    t.after(() => before ? Object.defineProperty(target, name, before) : delete target[name]);
+  };
+  const cached = require.cache[module];
+  t.after(() => { require.cache[module] = cached; });
+  delete require.cache[module];
+  set(process, "platform", platform);
+  set(globalThis, "navigator", {userAgent: agent});
+  const desktop = require(module);
+  const {personalProblems} = await import("../../../../client/shared/src/teamup_client/console/console-destination.mjs?" + platform);
+  for (let status = 84; status < 92; status++) {
+    const reason = desktop.startupReason({code: status});
+    const view = page("General");
+    const notice = desktop.createStartupNotice();
+    notice.attach(view.contents);
+    notice.show(reason);
+    await new Promise(done => setImmediate(done));
+    assert.equal(view.notice.value, personalProblems[reason], reason);
+    assert.match(view.notice.value, home);
+  }
 });

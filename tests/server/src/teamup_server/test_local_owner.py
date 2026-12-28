@@ -198,7 +198,9 @@ def test_another_programs_or_a_damaged_database_is_not_unused(tmp_path, statemen
     if unused:
         Collaboration.require_personal_database(path)
     else:
-        assert code(Collaboration.require_personal_database, path) == "personal_database_required"
+        # With a table for its owner it is a personal database, but a damaged one.
+        expected = "database_unreadable" if any("local_owner" in one for one in statements) else "personal_database_required"
+        assert code(Collaboration.require_personal_database, path) == expected
 
 
 def test_a_token_that_is_not_a_live_owner_session_is_replaced(personal):

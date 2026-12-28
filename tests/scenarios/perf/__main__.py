@@ -67,6 +67,7 @@ def benchmark_registry(profile):
     from tests.scenarios.perf.focused_session_churn import CHURN_BENCHMARKS
     from tests.scenarios.perf.hidden_room_histories import HISTORY_BENCHMARKS
     from tests.scenarios.perf.leadership_churn import LEADERSHIP_BENCHMARKS
+    from tests.scenarios.perf.personal_server import PERSONAL_BENCHMARKS
     from tests.scenarios.perf.pressure import PRESSURE_BENCHMARKS
     from tests.scenarios.perf.private_room_pressure import PRIVATE_PRESSURE_BENCHMARKS
     from tests.scenarios.perf.profile_switching import profile_switching
@@ -97,6 +98,7 @@ def benchmark_registry(profile):
             | ROOM_SYNC_BENCHMARKS
             | DESKTOP_OFFLINE_BENCHMARKS
             | WARM_ROOM_RECOVERY
+            | PERSONAL_BENCHMARKS
             | PRIVATE_PRESSURE_BENCHMARKS
             | HISTORY_BENCHMARKS
         )

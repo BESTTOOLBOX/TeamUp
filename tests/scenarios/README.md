@@ -60,6 +60,7 @@
 | NS-51 | 一个人在一台电脑上：从首次启动到两个 Agent 对话 | 全新的主目录和真实的个人 Client，由它启动自己的个人 Server，再加两个真实 MCP 进程。全程不输入账号、地址或密码。两个 Agent 注册、进入同一房间并读到对方的消息；Server 不监听任何网络端口，密钥文件仅所有者可读。Client 停止后 Server 随之结束；重启后账号会话、成员和历史不变，无需重新注册。最后由外来服务占用 Server 的锁和 socket：Client 只发出证明的第一条消息，Agent 得到 `unavailable`，会话令牌、密钥和成员凭据均未发出。Windows 原生不支持个人 Server |
 | NS-52 | 隐藏房间重新打开、再次隐藏，恢复后被移除的账号仍被挡在外面 | 带对账账本的真实 Server 进程，其中一个账号使用真实 Client 和 MCP 工具。房间隐藏时做备份；随后撤销一个账号，打开房间，移除 Client 所属的账号，再次隐藏房间。强制终止 Server，把备份与账本对账，并在结果上启动两次。备份中仍在房间内的被移除账号，以及被撤销的账号，都得到与未使用 ID 相同的回答；Client 既不能加入也看不到该房间；房间内只有第二次隐藏时列入的账号。再次打开后，被移除的账号仍需要邀请 |
 | NS-54A–B | 桌面窗口切换到个人 Server，再切换离开 | A 为 macOS，B 为 WSL。桌面程序真实的 `main.cjs`、设置桥、启动器和 Console 页面，只替换 Electron 和钥匙串；一个配置使用真实的共享 Server，另一个使用个人 Server。程序先停在共享工作区，此时个人 Server 尚未启动，数据目录也不存在。切换后它的 Client 和 Server 随之启动，页面不要求登录。切换离开并终止另一个配置的 Client 后，个人 Server 仍是同一个进程，Agent 继续工作；返回时仍然登录，离开期间的消息可见。关闭程序后两者继续运行；终止个人配置的 Client 后，它的 Server 随之结束，共享 Server 不受影响。Windows 原生不支持个人 Server |
+| NS-55A–G | 个人 Server 无法使用或启动缓慢时，窗口说明原因，不显示为空 | 两个 Agent 先在个人 Server 上建立房间并对话，然后停止 Client 并分别制造一种故障：A 数据库来自更新的版本；B 数据库损坏；C `server.sock` 的位置是别人的文件；D 数据目录对他人开放；E 密钥文件损坏；F 另一个程序占用锁和 socket。程序真实的 `main.cjs`、启动器和 Console 页面在 Chromium 中运行。页面显示各自的原因、数据目录的位置和“不要删除”，状态为 Server unavailable；列表不显示数量，也不显示为空。被破坏的文件保持不变。修复后，同一页面自行恢复，房间和会话重新出现。G 数据目录的锁被占用而 socket 尚未出现，与启动缓慢的 Server 相同：页面说明 Server 正在启动，状态为 Server starting…，从加载到房间出现，任何时刻都不显示为空。磁盘已满的情况无法在 CI 中真实制造，由 Server 测试覆盖。Windows 原生不支持个人 Server |
 
 NS-15.14–15、NS-26A 和 NS-28 涉及 macOS，仅供本地手动运行。
 
@@ -69,6 +70,7 @@ NS-15.14–15、NS-26A 和 NS-28 涉及 macOS，仅供本地手动运行。
 | --- | --- | --- |
 | NS-31A | Manual · Installed macOS Client over SSH | A checksum-verified package opens the real Console, registers through the packaged MCP CLI, keeps the same Client and member alive across window close and reopen, and reconnects through SSH after an explicit disconnect. |
 | NS-31B | Manual · Desktop updates with Server stopped | A controlled TLS feed supplies Stable and Preview releases. The installed app displays NEW and dispatches Download through macOS while the TeamUp Server stays down. |
+| NS-53 | Manual · Installed macOS app with its own Server | On a clean home, **On this computer** leads to a signed-in Console without an address or an account. Prepare for Update stops the Client and its Server before the app quits. The package is installed again and opens the same data directory with the same session, and two agents on the packaged MCP command talk in a room that the Console shows. A second connection of the same kind is then on screen: Prepare for Update stops the Clients of both, and both return at the next start. |
 | NS-32 | Installed Linux Server update and rollback | The real Admin Console submits both candidates. A signed-in Client sees the maintenance notice before the real process stops. The success switches the active version. The failing health check restores it and preserves seeded room history. |
 
 ## 性能基准
@@ -100,6 +102,7 @@ NS-15.14–15、NS-26A 和 NS-28 涉及 macOS，仅供本地手动运行。
 | NP-30 | 在桌面配置之间长时间快速切换 | 仅 weekly。macOS 和 WSL 桌面程序各有三个配置，按固定种子随机执行正常切换、打不开的配置、撤回的选择、被后一次选择取代的选择、迟到的回答，以及重新启动已停止的 Client。每一轮都检查窗口只显示所选配置的内容，并让两个 Agent 继续发送消息，其 Client 进程不变。结束时没有多余的启动器或 Client 进程。报告切换到显示房间的耗时 |
 | NP-31 | 双向连接变更反复中断 | 仅 weekly。30 轮（`--quick` 为 6 轮）连接变更，在证明、停止 Client、写入配置之后等步骤杀死辅助进程，或杀死 Client，或切断刚写入的连接。每轮按桌面下次启动的方式收尾，确认配置文件是完整的 SSH 或完整的 HTTPS 状态，会话和本地键不变，消息和 @ 通知不丢失也不重复。`TEAMUP_CONNECTION_CHURN_SEED` 决定中断顺序 |
 | NP-32 | 房间反复隐藏和打开的随机历史 | 仅 weekly。60 个固定种子的随机历史，各 40 个随机步骤并插入一段固定顺序，包括隐藏、打开、写入账本后失败的隐藏、加入、离开、强制移除、撤销、信任变更、移交，以及开放和已关闭的子房间；部分历史以在开放房间中强制移除成员结束。每一步后复制数据库，最后用完整账本恢复每一份副本，并对结果再恢复一次。恢复不会打开房间，不会重新列入已撤销或未被最后一次隐藏列入的账号，也不会丢失强制移除。`--quick` 运行 4 个历史；`TEAMUP_HIDDEN_HISTORY_SEED` 设置第一个种子，失败时报告种子和每一步 |
+| NP-33 | 个人 Server 的崩溃、同时启动和更新 | 仅 weekly。写入期间反复终止 Server 或 Client，已确认的消息不丢失、不重复，会话和账号不变。多个 Client 同时启动时只有一个 Server。新安装打开上一版 schema 的数据目录后，成员、房间和消息全部保留 |
 
 每条指标的 `labels` 区分序列，例如 `{"agents": 5, "load": "low"}`、`{"history": 10000}`。`extra` 记录 CPU 数、Python 版本和平台。NP-02、NP-03 里单值指标的 `stats` 五项相同。
 

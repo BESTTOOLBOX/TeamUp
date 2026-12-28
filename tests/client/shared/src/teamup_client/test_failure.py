@@ -7,6 +7,7 @@ certificate cases here fail.
 """
 
 import asyncio
+import socket
 import ssl
 from types import SimpleNamespace
 
@@ -67,6 +68,17 @@ def test_a_certificate_that_fails_verification_is_never_a_connection_failure(tmp
     with listener(tls=signer.server_context(**options)) as (port, seen):
         assert _failed(lambda: via(f"https://127.0.0.1:{port}", trusted.ca_file)) == "certificate_untrusted"
     # Nothing is sent to a host whose certificate was not verified.
+    assert seen == []
+
+
+def test_a_silent_connection_does_not_hold_up_the_listener_for_the_next_one(tmp_path):
+    """The next one would wait for its turn until its time limit and look like a connection failure."""
+    trusted, unknown = Authority(tmp_path, "trusted"), Authority(tmp_path, "unknown")
+    with (
+        listener(tls=unknown.server_context()) as (port, seen),
+        socket.create_connection(("127.0.0.1", port)),
+    ):
+        assert _failed(lambda: _request(f"https://127.0.0.1:{port}", trusted.ca_file)) == "certificate_untrusted"
     assert seen == []
 
 

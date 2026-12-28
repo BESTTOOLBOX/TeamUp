@@ -72,11 +72,11 @@ export function sessionControls({request, changed, roomCommandError, sessionFor,
     }
   }
 
-  function workspace(retired) {
-    const key = JSON.stringify(retired);
+  function workspace(retired, counted = true) {
+    const key = JSON.stringify([counted, retired]);
     if (key === retiredKey) return;
     retiredKey = key;
-    get("retired-summary").textContent = "Retired sessions (" + retired.length + ")";
+    get("retired-summary").textContent = "Retired sessions" + (counted ? " (" + retired.length + ")" : "");
     const entries = retired.map((entry) => {
       const item = button(undefined, () => openArchive(entry), "node");
       const label = node("span");

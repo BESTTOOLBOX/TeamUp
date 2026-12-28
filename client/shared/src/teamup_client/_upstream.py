@@ -13,7 +13,7 @@ import httpx
 
 from ._failure import SERVER_UNAVAILABLE, exchange_step, transport_failure
 from ._local import LocalError, private_forward_socket, server_socket_refusal
-from ._personal import REFUSED, PersonalServer, PersonalServerError
+from ._personal import REPLACED, PersonalServer, PersonalServerError
 from ._protocol import decode_json, is_integer, is_secret, is_string
 from ._server_address import frozen_scope
 from .ipc import ClientError, refusal_reason
@@ -62,6 +62,13 @@ def unavailable(failure=None, *, refusal=None):
     # Why a direct origin could not be used (#572). Not part of the IPC envelope.
     error.failure = failure
     return error
+
+
+def _unreached(error):
+    """The class is kept: closing the connections can still reach the caller's time limit."""
+    failure = transport_failure(error)
+    exchange_step.set(failure)
+    return unavailable(failure)
 
 
 def not_sent(refusal=None):
@@ -487,7 +494,7 @@ async def connect(config, *, transport_ready=None, personal=None):
             try:
                 await personal.prove()
             except PersonalServerError as error:
-                if error.code == REFUSED:
+                if error.code == REPLACED:
                     raise ClientError("unauthorized", ERROR_MESSAGES["unauthorized"]) from None
                 raise unavailable(refusal=refusal) from None
         transport_ready = personal.available
@@ -704,14 +711,14 @@ class Upstream:
                     raise (not_sent() if isinstance(exc, httpx.ConnectError)
                            else outcome_unknown()) from None
                 if method != "GET" or attempt:
-                    raise unavailable(transport_failure(exc)) from None
+                    raise _unreached(exc) from None
             except httpx.PoolTimeout:
                 raise (not_sent() if send else NoTurn()) from None
             except httpx.ConnectTimeout as exc:
                 self._connection_failed()
-                raise (not_sent() if send else unavailable(transport_failure(exc))) from None
+                raise (not_sent() if send else _unreached(exc)) from None
             except httpx.HTTPError as exc:
-                raise (outcome_unknown() if send else unavailable(transport_failure(exc))) from None
+                raise (outcome_unknown() if send else _unreached(exc)) from None
             except RuntimeError:
                 if not client.is_closed:
                     raise
