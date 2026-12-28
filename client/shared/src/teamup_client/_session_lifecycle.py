@@ -355,6 +355,8 @@ class SessionLifecycle:
             return {}
         if capabilities.get("admin") is not True:
             return {}
+        if self.bindings.personal and not private:
+            return {}  # A browser cannot open the socket, and there is no other way in.
         access = {"admin_url": self.bindings.server_url + "/console/"}
         if private and self._upstream.server_socket is not None:
             access["server_socket"] = str(self._upstream.server_socket)

@@ -701,6 +701,62 @@
         "summary": "Grant Room Visibility As Account"
       }
     },
+    "/v1/account/rooms/{room_id}/visible-to/disable": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true,
+            "schema": {
+              "title": "Room Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_RoomVisibleToRevision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Disable Room Visible To V1 Account Rooms  Room Id  Visible To Disable Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Disable Room Visible To"
+      }
+    },
     "/v1/account/rooms/{room_id}/visible-to/enable": {
       "post": {
         "parameters": [
@@ -734,7 +790,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/_EnableRoomVisibleTo"
+                "$ref": "#/components/schemas/_RoomVisibleToRevision"
               }
             }
           },
@@ -1028,6 +1084,68 @@
           }
         },
         "summary": "Renew Account Session"
+      }
+    },
+    "/v1/auth/transport-ticket": {
+      "post": {
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportTicket"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Issue Transport Ticket"
+      }
+    },
+    "/v1/auth/transport-ticket/redeem": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketRedemption"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedeemedTicket"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Redeem Transport Ticket"
       }
     },
     "/v1/console/accounts": {
@@ -6572,6 +6690,23 @@
         "summary": "Grant Room Visibility"
       }
     },
+    "/v1/server-identity": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerIdentity"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Server Identity"
+      }
+    },
     "/v1/sync/capabilities": {
       "get": {
         "parameters": [
@@ -6762,6 +6897,37 @@
       "title": "AvailableRelease",
       "type": "object"
     },
+    "RedeemedTicket": {
+      "properties": {
+        "owner_id": {
+          "title": "Owner Id",
+          "type": "string"
+        },
+        "server_id": {
+          "title": "Server Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server_id",
+        "owner_id"
+      ],
+      "title": "RedeemedTicket",
+      "type": "object"
+    },
+    "ServerIdentity": {
+      "properties": {
+        "server_id": {
+          "title": "Server Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server_id"
+      ],
+      "title": "ServerIdentity",
+      "type": "object"
+    },
     "SubmittedUpdate": {
       "properties": {
         "job": {
@@ -6772,6 +6938,49 @@
         "job"
       ],
       "title": "SubmittedUpdate",
+      "type": "object"
+    },
+    "TicketRedemption": {
+      "additionalProperties": false,
+      "properties": {
+        "ticket": {
+          "maxLength": 512,
+          "title": "Ticket",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket"
+      ],
+      "title": "TicketRedemption",
+      "type": "object"
+    },
+    "TransportTicket": {
+      "properties": {
+        "expires_in": {
+          "title": "Expires In",
+          "type": "integer"
+        },
+        "owner_id": {
+          "title": "Owner Id",
+          "type": "string"
+        },
+        "server_id": {
+          "title": "Server Id",
+          "type": "string"
+        },
+        "ticket": {
+          "title": "Ticket",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "server_id",
+        "owner_id",
+        "expires_in"
+      ],
+      "title": "TransportTicket",
       "type": "object"
     },
     "UpdateJob": {
@@ -7076,21 +7285,6 @@
         "membership_id"
       ],
       "title": "_DeputyAppointment",
-      "type": "object"
-    },
-    "_EnableRoomVisibleTo": {
-      "additionalProperties": false,
-      "properties": {
-        "policy_revision": {
-          "minimum": 1.0,
-          "title": "Policy Revision",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "policy_revision"
-      ],
-      "title": "_EnableRoomVisibleTo",
       "type": "object"
     },
     "_Enrollment": {
@@ -8102,6 +8296,21 @@
         "client_request_id"
       ],
       "title": "_RoomShare",
+      "type": "object"
+    },
+    "_RoomVisibleToRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "policy_revision": {
+          "minimum": 1.0,
+          "title": "Policy Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "policy_revision"
+      ],
+      "title": "_RoomVisibleToRevision",
       "type": "object"
     },
     "_SessionRenewal": {

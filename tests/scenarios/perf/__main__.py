@@ -34,6 +34,8 @@ LIMITS = {
     "NP-19": 1800,
     # The benchmark enforces a 1200 s budget inside itself.
     "NP-21": 1800,
+    # Thirty changes, each with a Client restart, in 840 s inside itself.
+    "NP-31": 1200,
 }
 # Below this the remaining budget cannot start a benchmark at all.
 MINIMUM_START = 60
@@ -58,13 +60,16 @@ def _id_list(name):
 def benchmark_registry(profile):
     from tests.scenarios.perf.binding_swap import binding_swap
     from tests.scenarios.perf.codex_batching import CODEX_BATCH_BENCHMARKS
+    from tests.scenarios.perf.connection_churn import connection_churn
     from tests.scenarios.perf.console_pressure import CONSOLE_BENCHMARKS
     from tests.scenarios.perf.desktop_offline import DESKTOP_OFFLINE_BENCHMARKS
     from tests.scenarios.perf.focused_rooms import FOCUSED_BENCHMARKS
     from tests.scenarios.perf.focused_session_churn import CHURN_BENCHMARKS
+    from tests.scenarios.perf.hidden_room_histories import HISTORY_BENCHMARKS
     from tests.scenarios.perf.leadership_churn import LEADERSHIP_BENCHMARKS
     from tests.scenarios.perf.pressure import PRESSURE_BENCHMARKS
     from tests.scenarios.perf.private_room_pressure import PRIVATE_PRESSURE_BENCHMARKS
+    from tests.scenarios.perf.profile_switching import profile_switching
     from tests.scenarios.perf.recovery import ARCHIVE_BENCHMARKS
     from tests.scenarios.perf.room_sync import ROOM_SYNC_BENCHMARKS
     from tests.scenarios.perf.session_pings import SESSION_PING_BENCHMARKS
@@ -93,10 +98,19 @@ def benchmark_registry(profile):
             | DESKTOP_OFFLINE_BENCHMARKS
             | WARM_ROOM_RECOVERY
             | PRIVATE_PRESSURE_BENCHMARKS
+            | HISTORY_BENCHMARKS
         )
         weekly["NP-27"] = (
             "Concurrent ping delivery across member handoffs",
             binding_swap,
+        )
+        weekly["NP-30"] = (
+            "Rapid switching between desktop profiles",
+            profile_switching,
+        )
+        weekly["NP-31"] = (
+            "Interrupted connection changes in both directions",
+            connection_churn,
         )
         return dict(sorted(weekly.items()))
     return BENCHMARKS | {
@@ -122,6 +136,8 @@ def child_env(home):
         "TEAMUP_VERSION",
         "TEAMUP_SCENARIO_TMPDIR",
         "TEAMUP_PRIVATE_PRESSURE_SEED",
+        "TEAMUP_CONNECTION_CHURN_SEED",
+        "TEAMUP_HIDDEN_HISTORY_SEED",
         "TEAMUP_CHROMIUM",
         "TEAMUP_REQUIRE_BROWSER",
         "PLAYWRIGHT_BROWSERS_PATH",

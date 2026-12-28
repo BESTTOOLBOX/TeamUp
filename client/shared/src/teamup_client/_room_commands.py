@@ -392,17 +392,8 @@ class RoomCommands[ActiveBinding: Binding]:
         *,
         ephemeral_token: str | None = None,
     ) -> dict | None:
-        self._check_binding(binding)
-        command = self._store.find_command(scope, kind, retry_key, intent)
-        if (
-            command is not None and command.intent != intent and command.receipt is not None
-            and not command.blocked and kind == "send_message" and "wake_event_id" not in fields
-            and wake_event_from_key(fields["client_message_id"]) is not None
-        ):
-            # An ordinary pre-upgrade post and its later wake reply can share a key.
-            # Let the Server resolve each distinct unmarked payload, then retain its receipt.
-            retry_key = _fingerprint(["unmarked_wake", intent])
-            command = self._store.find_command(scope, kind, retry_key, intent)
+        self._check_result_binding(binding, scope, kind, fields, retry_key, intent)
+        retry_key, command = self._stored_command(scope, kind, fields, retry_key, intent)
         if command is not None:
             if command.intent != intent:
                 raise ClientError(
@@ -516,7 +507,7 @@ class RoomCommands[ActiveBinding: Binding]:
             receipt = await self._dispatch(
                 binding, command, ephemeral_token=ephemeral_token, marked=marked, unoffered=unoffered
             )
-        self._check_binding(binding)
+        self._check_result_binding(binding, scope, kind, fields, retry_key, intent)
         if not self._store.command_result_current(command.operation_id):
             raise _result_unavailable()
         try:
@@ -527,7 +518,7 @@ class RoomCommands[ActiveBinding: Binding]:
             if exc.code in ACCESS_LOST:
                 self._store.block_command(command.operation_id, redact=True)
             raise _result_unavailable() from None
-        self._check_binding(binding)
+        self._check_result_binding(binding, scope, kind, fields, retry_key, intent)
         if not self._store.release_command_result(command.operation_id):
             raise _result_unavailable()
         return result
@@ -535,6 +526,53 @@ class RoomCommands[ActiveBinding: Binding]:
     def _check_binding(self, binding: ActiveBinding) -> None:
         if not self._binding_current(binding):
             raise ClientError("not_found", "Local session is unavailable")
+
+    def _stored_command(
+        self,
+        scope: CommandScope,
+        kind: str,
+        fields: dict,
+        retry_key: str | None,
+        intent: str,
+    ) -> tuple[str | None, StoredCommand | None]:
+        """The command this request is about, under the key it is stored with."""
+        command = self._store.find_command(scope, kind, retry_key, intent)
+        if (
+            command is not None and command.intent != intent and command.receipt is not None
+            and not command.blocked and kind == "send_message" and "wake_event_id" not in fields
+            and wake_event_from_key(fields["client_message_id"]) is not None
+        ):
+            # An ordinary pre-upgrade post and its later wake reply can share a key.
+            # Let the Server resolve each distinct unmarked payload, then retain its receipt.
+            retry_key = _fingerprint(["unmarked_wake", intent])
+            command = self._store.find_command(scope, kind, retry_key, intent)
+        return retry_key, command
+
+    def _check_result_binding(
+        self,
+        binding: ActiveBinding,
+        scope: CommandScope,
+        kind: str,
+        fields: dict,
+        retry_key: str | None,
+        intent: str,
+    ) -> None:
+        """Answer a caller whose binding is gone by what the Client knows of its command.
+
+        The result itself stays hidden. Only a command of this session that the Client
+        stored with the Server's receipt for this very request is answered
+        `command_result_unavailable`, so that the caller does not take a committed command
+        for one that never happened and send it again. Any other command stays
+        `not_found`: one the Client never saw, another agent's included, one it stored
+        without a receipt, one under the same retry key for a different request, one the
+        Server rejected and one whose result was already released.
+        """
+        if self._binding_current(binding):
+            return
+        _, command = self._stored_command(scope, kind, fields, retry_key, intent)
+        if command is not None and command.intent == intent and command.receipt is not None:
+            raise _result_unavailable()
+        raise ClientError("not_found", "Local session is unavailable")
 
     async def _read(
         self, binding: ActiveBinding, path: str, query: dict | None = None

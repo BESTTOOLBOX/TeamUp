@@ -44,6 +44,7 @@ const actions = new Set([
   "/api/room-trusted-pool/reject", "/api/room-trusted-pool/update", "/api/room-visibility", "/api/room-recover-leadership",
   "/api/room-revive", "/api/private-retention-approvals",
   "/api/hidden-rooms", "/api/room-visible-to/grant", "/api/room-visible-to/revoke", "/api/room-visible-to/enable",
+  "/api/room-visible-to/disable",
 ]);
 const requestLimit = 128 * 1024;
 const headers = {
@@ -323,15 +324,15 @@ async function requestAdminSession(endpoint, {url, serverSocket}) {
   }
 }
 
-function createConsoleHandler(directory, getEndpoint, resetEndpoint = () => {}, desktopLogin, admin, connection, updates, settings) {
+function createConsoleHandler(directory, getEndpoint, resetEndpoint = () => {}, desktopLogin, admin, connection, updates, settings, page = {origin: CONSOLE_ORIGIN, shown: () => true}) {
   return async (request) => {
     const target = new URL(request.url);
-    if (target.protocol !== "teamup:" || target.host !== "console" || target.username || target.password) {
+    if (!request.url.startsWith(page.origin + "/") || target.username || target.password) {
       return failure(404, "not_found");
     }
-    if (settings && target.pathname === "/api/settings") return settings.handle(request);
+    if (settings && target.pathname === "/api/settings") return settings.handle(request, page);
     if (settings?.destination && request.method === "GET" && target.pathname === "/api/destination") {
-      if (request.initiatorOrigin !== CONSOLE_ORIGIN) return failure(403, "forbidden");
+      if (request.initiatorOrigin !== page.origin) return failure(403, "forbidden");
       if (request.url.includes("?")) return failure(400, "invalid_request");
       // Ask the Client attached to this profile each time: the endpoint can be
       // replaced while the app runs, so nothing is kept between requests.
@@ -356,7 +357,7 @@ function createConsoleHandler(directory, getEndpoint, resetEndpoint = () => {}, 
       (request.method === "POST" && target.pathname === "/api/connection/setup")
     );
     if (managesConnection) {
-      if (request.initiatorOrigin !== CONSOLE_ORIGIN) return failure(403, "forbidden");
+      if (request.initiatorOrigin !== page.origin) return failure(403, "forbidden");
       try {
         return await connectionRequest(request, target, getEndpoint, connection);
       } catch {
@@ -369,10 +370,10 @@ function createConsoleHandler(directory, getEndpoint, resetEndpoint = () => {}, 
       (actions.has(target.pathname) || taskAction.test(target.pathname));
     const update = updates && updateOperation(request.method, target.pathname);
     if (!isRead && !isAction && !opensAdmin && !update) return failure(404, "not_found");
-    if (request.initiatorOrigin !== CONSOLE_ORIGIN) return failure(403, "forbidden");
+    if (request.initiatorOrigin !== page.origin) return failure(403, "forbidden");
 
     if (update) {
-      if (request.url !== CONSOLE_ORIGIN + target.pathname) return failure(400, "invalid_request");
+      if (request.url !== page.origin + target.pathname) return failure(400, "invalid_request");
       return updateResponse(updates, update, request, headers);
     }
 

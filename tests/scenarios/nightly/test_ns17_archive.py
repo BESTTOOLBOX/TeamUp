@@ -10,6 +10,8 @@ from _stack import Server, allow, new_secret
 from teamup_server.collaboration import Collaboration
 from teamup_server.main import create_app
 
+from tests._running_time import server_ran_until
+
 
 @pytest.fixture
 def archive_api(ws):
@@ -267,7 +269,8 @@ def test_archive_inactivity_at_exact_deadline(ws):
             first_chat = {"client_message_id": "only-chat", "text": "Refresh once"}
             original = await call("POST", chat_url, body=first_chat)
 
-            now = start + timedelta(hours=24)
+            with server_ran_until(db, start + timedelta(hours=24)):
+                now = start + timedelta(hours=24)
             await call(
                 "POST",
                 f"/v1/rooms/{empty}/messages",
@@ -282,7 +285,8 @@ def test_archive_inactivity_at_exact_deadline(ws):
 
             now = start + timedelta(hours=46)
             assert await call("POST", chat_url, body=first_chat) == original
-            now = start + timedelta(hours=47)
+            with server_ran_until(db, start + timedelta(hours=47)):
+                now = start + timedelta(hours=47)
             await call(
                 "POST",
                 chat_url,

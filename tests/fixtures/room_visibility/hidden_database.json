@@ -1,0 +1,16 @@
+{
+ "built_from": "e2e6597b1a1c3f8e10878d81fd31561d4ce4277e",
+ "ledger": [
+  "{\"deployment_id\":\"24d443ae-167a-4295-9b50-691418d5542b\",\"digest\":\"b28aea5a9108decee8d325f46711740a5c9d66e7791457f0904f4d04d82ce26a\",\"kind\":\"visible_to_enabled\",\"payload\":{\"owner_ids\":[\"27e51a22-0f7c-4cda-838b-460b2296cc18\",\"d6b0bf06-0e20-4031-b434-8b0313d5f376\",\"f907a3a4-0cee-4eec-a0d0-b0df3c1038ce\"],\"room_id\":\"72c31f05-caa4-4346-bed1-92c3e9b8833f\",\"rooms\":[{\"fenced\":[],\"room_id\":\"72c31f05-caa4-4346-bed1-92c3e9b8833f\",\"trusted\":[\"27e51a22-0f7c-4cda-838b-460b2296cc18\"]}]},\"recorded_at\":\"2026-12-13T12:00:00Z\",\"schema\":1,\"seq\":1}",
+  "{\"deployment_id\":\"24d443ae-167a-4295-9b50-691418d5542b\",\"digest\":\"bcb47ee9f8df69e4110fa55d4bc4757beaefce6f2e4dcda52ebd0416910dc89f\",\"kind\":\"membership_revoked\",\"payload\":{\"member_id\":\"2481c140-9794-4560-8b62-85fba8f6ef62\",\"membership_id\":\"477580895eea42199da54071ef850212\",\"revoked_at\":\"2026-12-13T12:00:00Z\",\"room_id\":\"72c31f05-caa4-4346-bed1-92c3e9b8833f\"},\"recorded_at\":\"2026-12-13T12:00:00Z\",\"schema\":1,\"seq\":2}",
+  "{\"deployment_id\":\"24d443ae-167a-4295-9b50-691418d5542b\",\"digest\":\"758c75dc57f348e98ca44fd513fa576808a38b722c6140ed63a3cc41699972b3\",\"kind\":\"visible_to_revoked\",\"payload\":{\"owner_id\":\"d6b0bf06-0e20-4031-b434-8b0313d5f376\",\"revoked_at\":\"2026-12-13T12:00:00Z\",\"room_id\":\"72c31f05-caa4-4346-bed1-92c3e9b8833f\"},\"recorded_at\":\"2026-12-13T12:00:00Z\",\"schema\":1,\"seq\":3}"
+ ],
+ "members": {
+  "alice": "28d71ff6-e400-4577-9dc8-4eb35dea4850",
+  "bobby": "e2aeda36-6fbf-4244-ae31-4a39e32c999f",
+  "carol": "2481c140-9794-4560-8b62-85fba8f6ef62",
+  "dave": "4753b9c1-2031-4b0b-8fd9-c36f34c61a16"
+ },
+ "room_id": "72c31f05-caa4-4346-bed1-92c3e9b8833f",
+ "user_version": 20
+}

@@ -7,13 +7,13 @@ time is replaced: leases, deadlines and heartbeats read ``RoomClock``.
 
 import asyncio
 import hashlib
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import uvicorn
 from teamup_server.main import MAINTENANCE_CADENCE, LivenessPolicy, create_app
 
+from tests._running_time import has_running_record, server_ran_until
 from tests.scenarios._stack import Member, WaitTimeout, allow, free_port, new_secret
 
 LEASE = timedelta(hours=5)
@@ -21,9 +21,29 @@ NOTICE_WINDOW = timedelta(minutes=15)
 CADENCE = 15  # seconds a due notice or expiry can wait for the next maintenance pass
 
 
-@dataclass
 class RoomClock:
-    now: datetime = datetime(2026, 1, 1, tzinfo=UTC)
+    """The Server's clock. To set ``now`` means that the Server ran until then.
+
+    Otherwise the Server would take the jump for time in which it was off or asleep, which
+    counts toward no room deadline (docs/modules/room-archive.md#time-without-the-server).
+    """
+
+    def __init__(self, now: datetime = datetime(2026, 1, 1, tzinfo=UTC)):
+        self._now = now
+        self.database = None  # Set by the Server that reads this clock.
+
+    @property
+    def now(self) -> datetime:
+        return self._now
+
+    @now.setter
+    def now(self, moment: datetime) -> None:
+        # A database that no Server of this release has opened has no record to move.
+        if self.database is None or not has_running_record(self.database):
+            self._now = moment
+            return
+        with server_ran_until(self.database, moment):
+            self._now = moment
 
 
 class FocusedServer:
@@ -52,7 +72,7 @@ class FocusedServer:
         # None leaves the maintenance sweeps out, for a scenario that compares stored
         # state before and after, or that moves the clock and sweeps by itself.
         self.maintenance_cadence = MAINTENANCE_CADENCE
-        self.db = ws.path("focused.db")
+        self.db = clock.database = ws.path("focused.db")
         self.port = free_port()
         self._server = None
         self._serving = None

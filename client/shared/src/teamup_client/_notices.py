@@ -142,6 +142,10 @@ class DispatchSlot(NamedTuple):
 class NoticeStore:
     def __init__(self, db):
         self._db = db
+        # When an answer last said that a room is hidden: (scope, room) -> number of the answer.
+        # Only for this run: every mark that was stored before it is older.
+        self._hidden_marks = 0
+        self._marked_hidden: dict[tuple[str, str], int] = {}
         with db:
             db.execute("PRAGMA synchronous = FULL")
             db.execute("BEGIN IMMEDIATE")
@@ -576,13 +580,9 @@ class NoticeStore:
         """Move pre-confirmation rows when a fresh session attaches to an existing member scope."""
         if source_scope == target_scope:
             return
+        # A hidden room stays hidden, also when the target scope knew it as another kind.
+        self.remember_hidden_rooms(target_scope, self.hidden_rooms(source_scope))
         with self._db:
-            # A hidden room stays hidden, also when the target scope knew it as another kind.
-            self._db.execute(
-                "UPDATE room_kinds SET hidden = 1 WHERE binding_scope = ? AND room_id IN"
-                " (SELECT room_id FROM room_kinds WHERE binding_scope = ? AND hidden = 1)",
-                (target_scope, source_scope),
-            )
             for table in (
                 "notices",
                 "dm_notices",
@@ -2200,7 +2200,31 @@ class NoticeStore:
             )
 
     def remember_hidden_rooms(self, scope, room_ids):
-        self._remember_kind(scope, room_ids, 1)
+        """An answer said that these are hidden. Also a repeated one counts as newer."""
+        room_ids = {room_id.lower() for room_id in room_ids}
+        self._hidden_marks += 1
+        self._marked_hidden.update({(scope, room_id): self._hidden_marks for room_id in room_ids})
+        if new := room_ids - self.hidden_rooms(scope):
+            self._remember_kind(scope, new, 1)
+
+    def hidden_marks(self) -> int:
+        """The number of the latest answer about hidden rooms, for ``unmark_hidden_rooms``."""
+        return self._hidden_marks
+
+    def unmark_hidden_rooms(self, scope, room_ids, before: int):
+        """An answer named these without saying that they are hidden (room-visibility.md#callers).
+
+        A room that was marked after ``before`` keeps its mark: the answer may be the older one.
+        """
+        opened = [
+            (scope, room_id) for room_id in room_ids & self.hidden_rooms(scope)
+            if self._marked_hidden.get((scope, room_id), 0) <= before
+        ]
+        if opened:
+            with self._db:
+                self._db.executemany(
+                    "UPDATE room_kinds SET hidden = 0 WHERE binding_scope = ? AND room_id = ?", opened
+                )
 
     def remember_looked_up_rooms(self, scope, room_ids):
         """No answer said that these are hidden. A later one still can."""
@@ -2211,7 +2235,8 @@ class NoticeStore:
             with self._db:
                 self._db.executemany(
                     "INSERT INTO room_kinds VALUES (?, ?, ?) ON CONFLICT DO UPDATE"
-                    " SET hidden = 1 WHERE excluded.hidden > hidden",  # hiding is never undone
+                    # Only ``unmark_hidden_rooms`` takes a mark back.
+                    " SET hidden = 1 WHERE excluded.hidden > hidden",
                     [(scope, room_id.lower(), hidden) for room_id in room_ids],
                 )
 

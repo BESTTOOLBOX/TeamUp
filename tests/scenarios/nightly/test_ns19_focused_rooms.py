@@ -213,6 +213,7 @@ def test_lease_notice_ack_and_extension(ws):
 
         # The control room's archive shows the new Server has run its startup sweep.
         await server.stop()
+        # As if it ran until then, without a sweep.
         clock.now = due - timedelta(seconds=1)
         await server.start()
         control = await until(
@@ -368,6 +369,7 @@ def test_expiry_and_private_continuation(ws):
         # The new Server must complete its startup sweep before the clock
         # advances to equality. Its lease offer makes that point observable.
         await server.stop()
+        # As if it ran until then, without a sweep.
         clock.now = team.expires - NOTICE_WINDOW
         await server.start()
         await until(

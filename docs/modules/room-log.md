@@ -48,6 +48,7 @@ The log stores metadata only. It never stores message bodies, Board text, task t
 | `visible_to_revoked` | – | `{owner_id, by_owner_id, source, ledger_seq}` when a trusted human removes an account from the list |
 | `visible_to_fenced` | removed member | `{owner_id, ledger_seq}` when a forced removal from a hidden room fences the member's account. `ledger_seq` is the sequence number of the decision's reconciliation ledger entry |
 | `visible_to_enabled` | – | `{accounts}`, the listed account IDs, when a trusted human [converts](room-visibility.md#converting-an-existing-room) an existing room into a hidden room. The actor is the leader or deputy that the human owns. A room that was public also gets `visibility_changed` |
+| `visible_to_disabled` | – | `{accounts}`, the account IDs that were listed until then, when a trusted human [opens a hidden room again](room-visibility.md#opening-a-hidden-room-again). The actor is the leader or deputy that the human owns |
 
 New kinds can be added; readers must ignore kinds they do not know.
 

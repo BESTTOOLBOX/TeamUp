@@ -448,7 +448,9 @@ def test_ending_many_invitations_takes_one_ledger_entry(
     append = ReconciliationLedger.append
     monkeypatch.setattr(
         ReconciliationLedger, "append",
-        lambda self, kind, *rest: (appended.append(kind), append(self, kind, *rest))[1],
+        lambda self, kind, *rest, **options: (
+            appended.append(kind), append(self, kind, *rest, **options)
+        )[1],
     )
 
     assert _convert(world, lead.account, root).json()["visible_to"] == ["alice"]

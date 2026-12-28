@@ -42,6 +42,7 @@ const actions = new Set([
   "/api/room-trusted-pool/reject", "/api/room-trusted-pool/update", "/api/room-visibility", "/api/room-recover-leadership",
   "/api/room-revive", "/api/private-retention-approvals",
   "/api/hidden-rooms", "/api/room-visible-to/grant", "/api/room-visible-to/revoke", "/api/room-visible-to/enable",
+  "/api/room-visible-to/disable",
 ]);
 const requestLimit = 128 * 1024;
 const headers = {
@@ -136,15 +137,15 @@ async function forward(request, target, { port, token }) {
   });
 }
 
-function createConsoleHandler(directory, getEndpoint, resetEndpoint = () => {}, settings) {
+function createConsoleHandler(directory, getEndpoint, resetEndpoint = () => {}, settings, page = {origin: CONSOLE_ORIGIN, shown: () => true}) {
   return async (request) => {
     const target = new URL(request.url);
-    if (target.protocol !== "teamup:" || target.host !== "console" || target.username || target.password) {
+    if (!request.url.startsWith(page.origin + "/") || target.username || target.password) {
       return failure(404, "not_found");
     }
-    if (settings && target.pathname === "/api/settings") return settings.handle(request);
+    if (settings && target.pathname === "/api/settings") return settings.handle(request, page);
     if (settings?.destination && request.method === "GET" && target.pathname === "/api/destination") {
-      if (request.initiatorOrigin !== CONSOLE_ORIGIN) return failure(403, "forbidden");
+      if (request.initiatorOrigin !== page.origin) return failure(403, "forbidden");
       if (request.url.includes("?")) return failure(400, "invalid_request");
       // Ask the Client attached to this profile each time: the endpoint can be
       // replaced while the app runs, so nothing is kept between requests.
@@ -158,7 +159,7 @@ function createConsoleHandler(directory, getEndpoint, resetEndpoint = () => {}, 
     // First run only (#571): report an absent profile. With a Client endpoint
     // the route stays unpublished, and a failed launch can be asked again.
     if (settings && request.method === "GET" && target.pathname === "/api/connection" && !request.url.includes("?")) {
-      if (request.initiatorOrigin !== CONSOLE_ORIGIN) return failure(403, "forbidden");
+      if (request.initiatorOrigin !== page.origin) return failure(403, "forbidden");
       let endpoint;
       try { endpoint = await getEndpoint(); } catch { return failure(503, "unavailable"); }
       if (endpoint?.setupStatus) return Response.json(endpoint.setupStatus, {headers});
@@ -175,7 +176,7 @@ function createConsoleHandler(directory, getEndpoint, resetEndpoint = () => {}, 
     const isAction = request.method === "POST" &&
       (actions.has(target.pathname) || taskAction.test(target.pathname));
     if (!isRead && !isAction) return failure(404, "not_found");
-    if (request.initiatorOrigin !== CONSOLE_ORIGIN) return failure(403, "forbidden");
+    if (request.initiatorOrigin !== page.origin) return failure(403, "forbidden");
 
     const pending = getEndpoint();
     const refreshesEndpoint = target.pathname === "/api/workspace" || target.pathname === "/api/versions";

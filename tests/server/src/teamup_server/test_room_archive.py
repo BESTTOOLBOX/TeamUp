@@ -29,6 +29,7 @@ from test_contract import (
 )
 
 from tests._env import PROCESS_START_TIMEOUT
+from tests._running_time import server_ran_until
 
 
 def test_creator_freezes_room_and_keeps_history_and_roster(tmp_path):
@@ -290,6 +291,7 @@ def test_backup_and_restore_preserve_archived_room_through_the_api(tmp_path):
 
 
 def test_asgi_lifespan_runs_archive_maintenance(tmp_path):
+    """Two days without a Server close nothing; a day in which it ran does (#936)."""
     import httpx
     from teamup_server.main import create_app
 
@@ -297,9 +299,9 @@ def test_asgi_lifespan_runs_archive_maintenance(tmp_path):
     with api(database) as client:
         enroll(client, "sender")
         room(client)
-    clock = datetime.now(UTC) + timedelta(days=2)
+    clock = datetime.now(UTC)
 
-    async def verify():
+    async def archived():
         app = create_app(database, KEYS, clock=lambda: clock)
         async with (
             app.router.lifespan_context(app),
@@ -313,11 +315,16 @@ def test_asgi_lifespan_runs_archive_maintenance(tmp_path):
                     headers={"Authorization": f"Bearer {credential('sender')}"},
                 )
                 if len(result.json()["rooms"]) == 1:
-                    return
+                    return True
                 await asyncio.sleep(0.1)
-            assert len(result.json()["rooms"]) == 1
+            return False
 
-    asyncio.run(verify())
+    clock += timedelta(days=2)
+    assert not asyncio.run(archived())
+    moment = clock + timedelta(days=1)
+    with server_ran_until(database, moment):
+        clock = moment
+    assert asyncio.run(archived())
 
 
 def test_joined_replacement_session_of_the_creating_account_can_archive(tmp_path):

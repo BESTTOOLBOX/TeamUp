@@ -40,6 +40,11 @@ NEW_PASSWORD = "second TeamUp password"
 WRONG_PASSWORD = "a wrong TeamUp password"
 
 
+@pytest.fixture(autouse=True)
+def password_cost():
+    """These tests are about passwords, so they keep the product's real cost."""
+
+
 def account_command(db_path, *args):
     return [
         sys.executable,
@@ -282,6 +287,11 @@ def test_account_lifecycle_and_credential_isolation(tmp_path):
     db_path = tmp_path / "team.sqlite3"
     enter_password(db_path, "create", "alice", PASSWORD)
     enter_password(db_path, "create", "bob", PASSWORD)
+    # Other tests hash at a lower cost, so nothing else would notice if the product did too.
+    with closing(sqlite3.connect(db_path)) as connection:
+        digests = [digest for (digest,) in connection.execute("SELECT password_digest FROM accounts")]
+    assert len(digests) == 2
+    assert all(digest.startswith("$argon2id$v=19$m=19456,t=2,p=1$") for digest in digests)
     records = {
         line.split()[0]: line.split()[1:]
         for line in admin(db_path, "list").splitlines()

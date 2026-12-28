@@ -297,7 +297,7 @@ These rules apply to every checked listener in the table above. Once a revocatio
    - sending and revoking an invitation (`POST /api/room-invitations`, `POST /api/room-invitations/revoke`), and accepting one that the request names by ID or token (`POST /api/room-invitations/accept`);
    - creating a linked room with `visibility: private` (`POST /api/child-rooms`);
    - the human-account routes `POST /api/room-trusted-pool/confirm`, `/reject` and `/update`, `POST /api/room-visibility`, `POST /api/room-recover-leadership`, `POST /api/room-revive` and `POST /api/private-retention-approvals`;
-   - the [hidden-room](#hidden-rooms-795) routes `POST /api/hidden-rooms`, `POST /api/room-visible-to/grant`, `POST /api/room-visible-to/revoke` and `POST /api/room-visible-to/enable`.
+   - the [hidden-room](#hidden-rooms-795) routes `POST /api/hidden-rooms`, `POST /api/room-visible-to/grant`, `POST /api/room-visible-to/revoke`, `POST /api/room-visible-to/enable` and `POST /api/room-visible-to/disable`.
 3. **`unavailable`** when the check gets no answer, for every other write except turning wake off.
 4. Otherwise the write runs and gives its usual answer. On a Console with an offline cache that can be the cache's own `offline`; rules 1 to 3 come before it.
 
@@ -588,6 +588,7 @@ A [hidden room](room-visibility.md) can be found and joined only by the accounts
 - `visible_to_enabled: true` on a room that the Server marked as hidden, always with `visibility: "private"`. Other rooms have no such field. Archived rooms and child rooms pass the Server's own field through.
 - `hidden_rooms: true` on a ready session with a confirmed private path when the Server advertises `room_visibility`. The Client asks `GET /v1/sync/capabilities` once per connection, for all its sessions. Without a confirmed answer the field is absent, and the Console offers no hidden-room creation.
 - `room_hiding: true` beside it when the Server also advertises `room_hiding`, that is, when its operator lets people hide existing rooms.
+- `room_unhiding: true` beside `hidden_rooms` when the Server also advertises `room_unhiding`, that is, when its operator lets people [open a hidden room again](room-visibility.md#opening-a-hidden-room-again). A Server offers it with `room_hiding` or not at all. An older one can offer `room_hiding` alone.
 - `bindings_pending: true` on a live Workspace answer from which a session can be missing although it has not ended: the Client lost its connection to the Server and has not confirmed the session's binding again, or that happened during the read. A session that was retired, displaced or released is not pending. The field is absent otherwise, and an older Client never sends it. The private Workspace answers **Connecting** instead of a list with a pending binding. The native Windows desktop merges several profiles and sends `profiles` instead: for each one an opaque `id`, `pending`, and `history`, an opaque marker of that profile's own `room_history_epoch`. `pending` is true when the profile sends `bindings_pending`, cannot be read, or has a session that cannot be read; a profile that cannot be read has no `history`. Each session there has `profile`, the `id` of its own. An older shell sends neither field, and nothing counts as pending.
 
 **Whose directory.** The Workspace reads the [room directory](#room-discovery) with one ready session, and it prefers a session of the Console's own account. It keeps a hidden entry only when that session belongs to that account: the signed-in account, or the account of a headless Client's saved token. A Console whose account is unknown shows no hidden entry from the directory. **A hidden room that a local session has joined is shown in the Workspace of this Client even when another account owns that session** and the signed-in account is not on the room's list: the person at this computer runs the session and already sees its work. Only the Server's answer to that session decides what the room shows. Each refresh is built from the current answers alone, so a hidden room that the Server no longer returns is gone with that refresh, and from the saved offline Workspace with the next save. Before the Console shows or saves a hidden entry of the directory, the Client remembers for the session that read it that the room is hidden, so a room that was only listed and never joined is checked like a joined one. When that cannot be stored, the answer keeps no hidden entry. The same is remembered for a hidden room that a session has joined, from the session's own room list, so it does not depend on the directory. A joined room is shown even when that cannot be stored. For offline use, the Client saves a page or a Workspace entry of a hidden room only while it is remembered, and saves no page of a room that no list has named yet. When the Client [forgets a hidden room](room-visibility.md#callers), it also deletes the saved pages of that room and its entry in the saved offline Workspace itself, so nothing waits for this Console to be opened or connected. The other rooms of the saved Workspace stay. A child room stays without the reference to its parent, and is forgotten for itself. Where a name or a description contains the ID of the forgotten room, the ID is replaced by `…`. The room stays under that check when the session that read the directory ends, as long as another session of its account is left; when none is left, the Client erases the entry at once, joined or only listed, unless a live session of another account remembers the room. A session has ended when it was retired, displaced or released, or when its binding was removed; the rooms of one that is connected again come back with the next refresh of a connected Console. The entry is erased for the room, not for one account, so a second account in the same Client that can still see the room has it again after the next refresh of a connected Console.
@@ -601,28 +602,34 @@ A [hidden room](room-visibility.md) can be found and joined only by the accounts
 | `POST /api/room-visible-to/grant?room=UUID` | `{username}` | `POST /v1/account/rooms/{room_id}/visible-to` as the signed-in human |
 | `POST /api/room-visible-to/revoke?room=UUID` | `{username}` | `POST /v1/account/rooms/{room_id}/visible-to/revoke` as the signed-in human |
 | `POST /api/room-visible-to/enable?room=UUID` | `{policy_revision}` | `POST /v1/account/rooms/{room_id}/visible-to/enable` as the signed-in human |
+| `POST /api/room-visible-to/disable?room=UUID` | `{policy_revision}` | `POST /v1/account/rooms/{room_id}/visible-to/disable` as the signed-in human |
 
 - `POST /api/hidden-rooms` can never create a room that is not hidden. It answers the created room's `room_id`, `name`, `history_policy`, `visible_to_enabled` and `visible_to`. Any other field, for instance a visibility, is `invalid_request`.
-- The four writes read the Server's capability first, and `enable` also needs `room_hiding`. When the Server does not offer what they need they answer 409 `unsupported`, and nothing was sent. The read has no such check, because a Server without its ledger still shows the list of an existing hidden room.
-- **Retry.** An unconfirmed creation is kept as the member's durable command. The same entries repeat that command and cannot create a second room. Different entries answer `command_pending` until it is settled. A grant and a revoke may be repeated freely. Hiding a room cannot be undone, so the page never repeats it by itself: it reads the Workspace again after every answer, and a room that is hidden by then was hidden, whoever asked for it.
-- **An answer that arrives after a room denial.** A room read can be refused while one of these four writes is under way, for example with `board_ack_required` for the chat of a room that was just created. That refusal discards the reads under way, as described for `authority_epoch` above. It does not discard the answer of these writes: the answer says what became of the person's own change, and holds no content of a room. A sign-out, another account, a lost authority, a changed `room_history_epoch` and a changed Board or membership of the open room discard it as before. The page then says that it could not confirm the result, unless it has already cleared the list or closed the dialog.
+- The five writes read the Server's capability first. `enable` also needs `room_hiding`, and `disable` needs `room_unhiding`. When the Server does not offer what they need they answer 409 `unsupported`, and nothing was sent. The read has no such check, because a Server without its ledger still shows the list of an existing hidden room.
+- **Retry.** An unconfirmed creation is kept as the member's durable command. The same entries repeat that command and cannot create a second room. Different entries answer `command_pending` until it is settled. A grant and a revoke may be repeated freely. Hiding a room and opening it again change who can see it, so the page never repeats either by itself: it reads the Workspace again after every answer, and the label **Hidden** then says which state the room is in, whoever asked for it.
+- **An answer that arrives after a room denial.** A room read can be refused while one of these five writes is under way, for example with `board_ack_required` for the chat of a room that was just created. That refusal discards the reads under way, as described for `authority_epoch` above. It does not discard the answer of these writes: the answer says what became of the person's own change, and holds no content of a room. A sign-out, another account, a lost authority, a changed `room_history_epoch` and a changed Board or membership of the open room discard it as before. The page then says that it could not confirm the result, unless it has already cleared the list or closed the dialog.
 - **Reasons.** A refusal keeps its `state`. The hidden-room routes, a named invitation, a member removal and the trusted-pool and revival routes also add the Server's `reason` when it is one that [Hidden rooms](room-visibility.md#callers) or [Leadership](leadership.md#compatibility-and-errors) documents. Existing callers can ignore it.
 
 **In the page.**
 
 - A hidden room has the label **Hidden** beside its name in the Workspace, the room header, the list of child rooms and **Archived rooms**.
 - A hidden room without a local session says that this account can see it, that an agent can join with the room ID, and that an agent that was removed from the room needs an invitation; the directory does not say which agents were. It does not say "Invitation required".
-- **New hidden room** in the Workspace opens a dialog: the session that creates and leads the room, the name, the other accounts that can see it, and optional Rules and Protocol. Usernames can be typed or picked from the accounts in the Team directory. The dialog states that the creator's account is always included, that no other account can find the room, and that a hidden room cannot be made visible to everyone later. The button is shown only while a session has `hidden_rooms`. Closing the dialog discards the entries. While the connection is lost, the dialog stays open with its entries and every control but **Close** is disabled; it can be used again when the same session is ready for the same account. A sign-out, another account, an ended session and expired saved access close it and discard the entries. The session has ended when a successful refresh without `bindings_pending` no longer lists it, even when it was the only one. With the field, the connection counts as lost for a session that is not listed. On native Windows only the profile of the chosen session counts, for this and for a changed `room_history_epoch`: what happens to another profile neither closes the dialog nor keeps it open. A restored Server also discards the entries, with one limit: after an outage the page cannot tell a restored Server from the same one, so the same account keeps what it typed, and the Server checks the names again. The account of the chosen session is always included and never sent as another account; choosing another session applies that rule to the typed names again.
-- **Room Settings → Who can see this room** replaces **Room visibility** for a hidden room, which can never become public. Every member sees the accounts. For an account in the room's trusted pool the list also shows which accounts had a member removed, and offers **Add account**, **Remove** and **Let back in**. The Server says who that is: only then does its list carry `fenced`. The creator's account has no **Remove**, and neither has the account that this Console acts as, because a trusted account cannot be removed from the list. While the connection is lost, the pane keeps the list and the typed name, and its controls are disabled. When the room itself can no longer be shown, the pane closes and is cleared.
+- **New hidden room** in the Workspace opens a dialog: the session that creates and leads the room, the name, the other accounts that can see it, and optional Rules and Protocol. Usernames can be typed or picked from the accounts in the Team directory. The dialog states that the creator's account is always included, that no other account can find the room, and that it stays hidden unless a person who manages it stops hiding it, which the Server must allow. The button is shown only while a session has `hidden_rooms`. Closing the dialog discards the entries. While the connection is lost, the dialog stays open with its entries and every control but **Close** is disabled; it can be used again when the same session is ready for the same account. A sign-out, another account, an ended session and expired saved access close it and discard the entries. The session has ended when a successful refresh without `bindings_pending` no longer lists it, even when it was the only one. With the field, the connection counts as lost for a session that is not listed. On native Windows only the profile of the chosen session counts, for this and for a changed `room_history_epoch`: what happens to another profile neither closes the dialog nor keeps it open. A restored Server also discards the entries, with one limit: after an outage the page cannot tell a restored Server from the same one, so the same account keeps what it typed, and the Server checks the names again. The account of the chosen session is always included and never sent as another account; choosing another session applies that rule to the typed names again.
+- **Room Settings → Who can see this room** replaces **Room visibility** for a hidden room, which cannot be public while it is hidden. Every member sees the accounts. For an account in the room's trusted pool the list also shows which accounts had a member removed, and offers **Add account**, **Remove** and **Let back in**. The Server says who that is: only then does its list carry `fenced`. The creator's account has no **Remove**, and neither has the account that this Console acts as, because a trusted account cannot be removed from the list. While the connection is lost, the pane keeps the list and the typed name, and its controls are disabled. When the room itself can no longer be shown, the pane closes and is cleared.
 - **Remove** asks once more in place, and says what follows: the account can no longer find or open the room, and what it already saved stays with it. **Let back in** is the same grant for an account whose member was removed; it lifts the [rejoin fence](room-visibility.md#removal-and-the-rejoin-fence) in the room and in its open child rooms. The page says that an account was let back in only when the list it read afterwards answers `fenced: false`. While that list could not be read, the page says that the change was made and that the list will be read again, and it gives the result with the next list it reads.
 - **Add account** also sends the grant for an account that is already listed, because that lifts a fence which only a child room shows. The pane of the root room says so.
 - The account that this Console acts as has no **Let back in**, because nobody lifts a fence on their own account. Its row names a person of another trusted account as the way back, or, when the pool has no other account, a named invitation to the room it was removed from. A trusted account is not held out of the room it is trusted in, so its row says that it can still join, and that a child room can still hold it out. The page reads who is trusted from the trusted pool, and says neither when it cannot read it.
 - A child of a hidden room shows its parent's list without controls. A row with a fence says that the account is let back in from the parent room, and **Open the parent room’s list** opens that pane.
 - **Trusted accounts** of a hidden root room states that adding an account also lets it see the room. One-time tokens are not offered in a hidden room.
-- **Room Settings → Room visibility → Hide this room** turns an open root room into a hidden one, under [the Server's rules](room-visibility.md#converting-an-existing-room). It is offered while the acting session has `room_hiding`, to a person who may switch the room between public and private. **Hide this room…** says what follows and changes nothing; the focus goes to **Keep as it is**. **Hide room** sends the policy revision that was shown. If the page reads another revision while it asks, it closes the question and says that the trusted accounts or the visibility changed. While it cannot read the policy, it offers nothing and closes the question too. The page names the rule for who will be on the list and no names, because it does not know the members of every child room. As soon as the Workspace shows the room as hidden, **Who can see this room** replaces the pane, also when somebody else hid it.
+- **Room Settings → Room visibility → Hide this room** turns an open root room into a hidden one, under [the Server's rules](room-visibility.md#converting-an-existing-room). It is offered while the acting session has `room_hiding`, to a person who may switch the room between public and private. **Hide this room…** says what follows, also whether this Server lets a person stop hiding the room later, and changes nothing; the focus goes to **Keep as it is**. **Hide room** sends the policy revision that was shown. If the page reads another revision while it asks, it closes the question and says that the trusted accounts or the visibility changed. While it cannot read the policy, it offers nothing and closes the question too. The page names the rule for who will be on the list and no names, because it does not know the members of every child room. As soon as the Workspace shows the room as hidden, **Who can see this room** replaces the pane, also when somebody else hid it.
+- **Room Settings → Who can see this room → Stop hiding this room** opens a hidden root room again, under [the Server's rules](room-visibility.md#opening-a-hidden-room-again). It stands below the list. It is offered while the acting session has `room_unhiding`, by the same rule for the person as **Hide this room**, and only while the page knows the room's history setting.
+  - **Stop hiding this room…** asks and changes nothing; the focus goes to **Keep it hidden**. The question says that everyone on the Server will see the room and its open child rooms, and their names; that what was written while it was hidden is no longer secret, and what new members of this room can read under its `history_policy`; that each child room has its own history setting and may show people invited there everything that was written in it, because the page does not know the setting of every child room; that the list ends and who then needs an invitation; that child rooms which closed in the last day open up too, and that hiding the room again does not hide them; what making the room public later would mean; and that the room can be hidden again.
+  - If the room was changed again before the page could show the first change, the page says so instead of claiming the result, and offers the action again. It knows this from a policy revision above the one in the answer. The same holds for **Hide this room**.
+  - **Stop hiding** sends the policy revision that was shown. Another revision, or a policy that cannot be read, closes the question, as for **Hide this room**.
+  - As soon as the Workspace shows the room without the flag, **Room visibility** replaces the pane and says so, also when somebody else opened the room. **Hide this room** is offered there again without a reload, once the page has read the room's policy again: its revision moved with the change.
 - Every control can be reached and used with the keyboard. After a change the focus returns to a control that still exists, and results are announced in a status line, which stays in the accessibility tree while it is empty. At a width of 390 pixels names wrap, the **Hidden** label stays visible beside a long name, and nothing scrolls sideways. When the page leaves a room, it also removes the room's name and ID from the room header.
 
-A grant and a revoke act as the signed-in human, a creation as the chosen session's member. A Console without a signed-in account answers `unauthorized`, and the page asks the person to sign in. The native Windows desktop creates hidden rooms and shows the list, and names `teamup-client rooms` for changing it, because it has no signed-in human route. It does not offer **Hide this room** either; that needs a browser or the macOS desktop. The Windows page that works through MCP tools (`client/windows/desktop`) has no hidden-room routes: it shows the label and answers `unsupported`.
+A grant and a revoke act as the signed-in human, a creation as the chosen session's member. A Console without a signed-in account answers `unauthorized`, and the page asks the person to sign in. The native Windows desktop creates hidden rooms and shows the list, and names `teamup-client rooms` for changing it, because it has no signed-in human route. It offers neither **Hide this room** nor **Stop hiding this room**; they need a browser or the macOS desktop. The Windows page that works through MCP tools (`client/windows/desktop`) has no hidden-room routes: it shows the label and answers `unsupported`.
 
 ### Private room creation
 
@@ -650,13 +657,15 @@ Only the desktop Console origin may use the desktop settings bridge. Requests ar
 | `test` | Checks a draft using the chosen adapter. It does not publish a profile, change active credentials or send messages. With `id: "default"` during [first run](#first-run-connection-571) it also reports what the first-run `save` would refuse. |
 | `save` | Verifies a named draft before persisting and selecting it. An edit carries its previous profile ID. Changed destinations get a separate account and binding scope. |
 | `save` with `id: "default"` | First run only. Verifies a draft and publishes it as the original profile, which must be absent. See [First-run connection](#first-run-connection-571). |
-| `select` | Selects a saved ID. A switch opens a fresh view and preserves the previous profile. Native Clients keep serving their bindings. A prior session cannot authorize the new destination. |
+| `select` | Opens a saved ID in the same window, or fails and leaves the window as it is; see [Switching profiles](profile-switching.md). Native Clients keep serving their bindings. A prior session cannot authorize the new destination. |
+| `cancel` | Withdraws a selection that is still being opened. |
 | `remove` | Deletes one record from the catalog and nothing else: an unsupported record, or a named connection [whose profile file is proven to be gone](#a-saved-connection-whose-profile-file-is-gone-763). |
 | `alternatives` | Returns the other saved native connections as `{id, name, transport}`, for the [saved SSH connection offer](#the-saved-ssh-connection-offer). It changes nothing. |
+| `connection`, `move`, `return` | For the running native connection only: what it uses now, and [changing it](#changing-a-workspaces-connection-577) in place. |
 | Provider messaging | The desktop settings endpoint rejects read and send. Messages belong to the authenticated Client IPC session. |
 | `password`, `forget`, `update`, `browse` | Invoke an advertised local host action. The key picker returns a path only. |
 
-A private profile store owns connection metadata and selection. The Client configuration owner alone publishes native Client files, each with a separate socket. Existing configuration files are never rewritten by the manager. Editing a destination must not transfer a login, offline grant, active receipt or binding to another host. A stale edit fails. A catalog that cannot be loaded stops startup with an error and remains untouched. A transient read failure, including an interrupted fetch or undecodable response, preserves the last confirmed transcript and cursor. Access denial clears them. An unreachable profile can be replaced from Settings. Store saved credentials outside public profile data. Never return credentials, private key contents or raw network errors to the renderer. The profile and account are independent of reported connectivity.
+A private profile store owns connection metadata and selection. The Client configuration owner alone publishes native Client files, each with a separate socket. Existing configuration files are never rewritten by the manager. Editing a destination must not transfer a login, offline grant, active receipt or binding to another host. The one exception is [Change connection](#changing-a-workspaces-connection-577), a separate action in which the Client configuration owner rewrites the profile only after the new address has proven to be the same Server and account. A stale edit fails. A catalog that cannot be loaded stops startup with an error and remains untouched. A transient read failure, including an interrupted fetch or undecodable response, preserves the last confirmed transcript and cursor. Access denial clears them. An unreachable profile can be replaced from Settings. Store saved credentials outside public profile data. Never return credentials, private key contents or raw network errors to the renderer. The profile and account are independent of reported connectivity.
 
 SSH accepts a host or alias, optional user, SSH port and identity file path, and the TeamUp loopback port. Missing optional fields preserve the user's OpenSSH configuration. Require noninteractive authentication and strict host verification. HTTPS uses certificate verification. HTTP is limited to loopback.
 
@@ -758,7 +767,7 @@ the bridge makes of each answer, for `remove` and `save`.
 `tests/integration/test_settings_bridge.py`: the real bridge with the real helper
 removes and saves again, and every other file stays byte for byte as it was.
 `first-run-hosts.test.cjs`: the macOS and Windows (WSL2) main modules pass
-`missing` on and relaunch. `console-settings.test.mjs`: the button, the question
+`missing` on and show the original profile. `console-settings.test.mjs`: the button, the question
 and the messages.
 
 ### First-run connection (#571)
@@ -910,7 +919,7 @@ When the original profile is selected, **Connect** sends
    `test` and only probes; **Connect** then answers `update_required`.
 4. On `{"state":"ready"}` the bridge asks its host to reopen the Client
    endpoint and answers `{"state":"ready"}`. The process already runs the
-   original entry at this path, so no relaunch is needed: the macOS and
+   original entry at this path, so its view stays: the macOS and
    Windows (WSL2) hosts drop the cached setup answer, and the next request
    runs the launcher again. A host that supplies no reopen hook gets the
    switching latch and a relaunch, and the answer is `{"state":"switching"}`.
@@ -997,7 +1006,7 @@ operation, and every existing profile file stays byte-for-byte as it was.
 | `profile_exists` | Something exists at the original profile path. The helper maps the failed exclusive creation, and its earlier existence check, to this code and never replaces the file. **Try again** starts that profile's Client without a restart (#831). If it cannot be started, the startup message takes the place of the screen. |
 | `client_running` | Only from a Client runtime that predates #762, which on Windows (WSL2) is installed separately: a Client started for a deleted profile at the same path still runs. The message says that TeamUp is still running in the background from an earlier setup and to restart the computer, which ends that Client. The current helper never answers it. |
 | `update_required` | The installed Client runtime predates `setup`. An older helper validates the draft and then answers `invalid_request` to the unknown operation, without probing or writing; the bridge maps exactly that answer to `update_required`. A helper that implements `setup` never answers `invalid_request`. |
-| `switching` | A save or select already committed and the desktop is relaunching |
+| `switching` | A save or select already committed, or the window cannot move now |
 | `unavailable` (HTTP 503) | The helper could not be run or did not finish. If it was stopped after publication, the profile exists: a retry answers `profile_exists`, and **Try again** starts its Client. |
 
 Two saves at once are serialized by the bridge's queue. The first to succeed
@@ -1094,9 +1103,9 @@ Settings.
 
 ### Host and adapter boundary
 
-The Electron main process owns one catalog per base profile and atomically replaces its private file. Each native entry identifies an immutable Client destination. The default entry refers to the preexisting Client file. A changed destination gets a new file and socket. Managed SSH accepts optional `ssh_port` and `identity_file` in addition to `host` and `remote_port`. Those options are passed as separate arguments, validated before launch and included in credential scoping. The Windows Electron build runs the same adapter inside WSL and uses WSL paths. Host facilities encrypt saved provider secrets with Electron safeStorage and refuse to persist a secret without protected storage.
+The Electron main process owns one catalog per base profile and atomically replaces its private file. Each native entry identifies a Client destination that only a [connection change](#changing-a-workspaces-connection-577) can alter in place. The default entry refers to the preexisting Client file. A changed destination gets a new file and socket. Managed SSH accepts optional `ssh_port` and `identity_file` in addition to `host` and `remote_port`. Those options are passed as separate arguments, validated before launch and included in credential scoping. The Windows Electron build runs the same adapter inside WSL and uses WSL paths. Host facilities encrypt saved provider secrets with Electron safeStorage and refuse to persist a secret without protected storage.
 
-The host invokes `python -I -m teamup_client.settings` from its configured runtime over private standard streams. Its operations are `describe`, `test`, `create`, `setup`, `summary`, [`missing`](#a-saved-connection-whose-profile-file-is-gone-763) and a host-only `serve` operation. `summary` takes profile paths from the host and returns each profile's [display-safe destination](#client-read-get-apidestination), or null; see [the offer](#the-saved-ssh-connection-offer). A `config` path that `create`, `setup` or a first-run `test` uses and that is not absolute after `~` is expanded is refused with `invalid_configuration` and nothing is written. `setup` is `create` for the original profile: the same draft validation and probe, then exclusive publication with the profile's sockets in a [new private directory](#the-private-directory-of-an-original-profile-762) beside it. `test` with `first_run: true` and a `config` path is the first-run test: it also reports what `setup` would refuse at that path and publishes nothing. Any other `test` only probes and ignores `config`. Only the host allocates the profile file ID. Field descriptions are data. The service validates the complete draft against the selected provider. Activation relaunches the desktop against the saved selection. Existing agents remain attached to their original Client.
+The host invokes `python -I -m teamup_client.settings` from its configured runtime over private standard streams. Its operations are `describe`, `test`, `create`, `setup`, `summary`, [`missing`](#a-saved-connection-whose-profile-file-is-gone-763) and a host-only `serve` operation. `summary` takes profile paths from the host and returns each profile's [display-safe destination](#client-read-get-apidestination), or null; see [the offer](#the-saved-ssh-connection-offer). A `config` path that `create`, `setup` or a first-run `test` uses and that is not absolute after `~` is expanded is refused with `invalid_configuration` and nothing is written. `setup` is `create` for the original profile: the same draft validation and probe, then exclusive publication with the profile's sockets in a [new private directory](#the-private-directory-of-an-original-profile-762) beside it. `test` with `first_run: true` and a `config` path is the first-run test: it also reports what `setup` would refuse at that path and publishes nothing. Any other `test` only probes and ignores `config`. Only the host allocates the profile file ID. Field descriptions are data. The service validates the complete draft against the selected provider. Activation [shows the selected profile in the same window](profile-switching.md); the native Windows shell relaunches instead. Existing agents remain attached to their original Client.
 
 ### Workspace capabilities and room pages
 
@@ -1182,11 +1191,12 @@ Response, HTTP 200:
 {"destination": {"transport": "https", "origin": "https://team.example.com:8765"}}
 {"destination": {"transport": "ssh", "host": "team-server", "port": 8765}}
 {"destination": {"transport": "http", "origin": "http://127.0.0.1:8765"}}
+{"destination": {"transport": "personal"}}
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `transport` | The same identifiers as the Settings connection types (`ssh`, `https`, `http`). `"https"`: the profile's `server_url` is an HTTPS origin. `"ssh"`: the profile has `managed_ssh` (TeamUp owns the forward). `"http"`: a loopback HTTP origin without `managed_ssh`, shown as **Local**, whether reached over loopback TCP or through a user-provided `server_socket`. |
+| `transport` | The same identifiers as the Settings connection types (`ssh`, `https`, `http`). `"https"`: the profile's `server_url` is an HTTPS origin. `"ssh"`: the profile has `managed_ssh` (TeamUp owns the forward). `"http"`: a loopback HTTP origin without `managed_ssh`, shown as **Local**, whether reached over loopback TCP or through a user-provided `server_socket`. `"personal"`: the [personal Server](personal-server.md) on this computer. It has no other field, because its directory is a private path. |
 | `origin` (`https`, `http`) | The profile's normalized `server_url` (`server_origin`): `scheme://host[:port]`, default port omitted, IPv6 in brackets. It cannot carry userinfo, a path, a query or a fragment. |
 | `host` (`ssh`) | The OpenSSH host or alias as configured, with any `user@` prefix removed. |
 | `port` (`ssh`) | The TeamUp Server port on the SSH host (`managed_ssh.remote_port`), an integer from 1 to 65535. The SSH daemon port is not reported. |
@@ -1255,7 +1265,8 @@ is unchanged.
 
 The new refusal applies only when the private profile file was edited in place
 under a running Client that holds a Workspace, which no product flow does:
-Settings relaunches the app to change a connection. To use the edited profile,
+Settings never edits the profile file of a running Client in place: a
+[connection change](#changing-a-workspaces-connection-577) stops the Client first. To use the edited profile,
 restart the app (or the Client); it then loads that profile and, having no
 Workspace for it, shows and signs in to the new Server.
 
@@ -1310,6 +1321,7 @@ from the exact Console origin. The bridge always answers HTTP 200:
   default port written out (`https://host:443`, `http://localhost:80`); and a
   host with a percent-encoded character or a space (`a%40b`, `a b`). One form is looser: a host with non-ASCII letters is
   passed through as the Client wrote it, without normalization.
+- A `personal` destination is copied as its `transport` alone.
 - `failure` (#572) is copied only when it is one of the three
   [direct failure classes](#fixed-codes) and the destination is valid with
   transport `https`, or `http` without `private_socket`. Any other value is
@@ -1330,10 +1342,10 @@ from the exact Console origin. The bridge always answers HTTP 200:
   pass-through read list, and nothing is cached across Client endpoints.
 
 The macOS and Windows WSL bridges publish this route only when the settings
-host, which owns the profile name, is present. The app process serves one
-profile for its whole life: **select** and **save**
-in Settings relaunch the app. A response therefore always describes the profile
-the window shows; no response can carry another profile's destination or state.
+host, which owns the profile name, is present. Each profile has its own
+[view and page origin](profile-switching.md), and the bridge answers only the page of the shown one, with the name and
+the Client of that view. A response therefore always describes the profile whose
+page asked; no response can carry another profile's destination or state.
 
 The native Windows shell merges several Clients into one Workspace and has no
 single destination. It and the legacy Windows bridge do not publish this route. When the renderer itself
@@ -1348,7 +1360,7 @@ attributes. A **Connection details** button sits with it in one group. Pointer
 hover over the group, keyboard focus on the button, and click or Enter all
 show a small panel, a sibling outside the live region, with the profile name
 (when the host supplies one), the transport in words (**HTTPS**,
-**SSH tunnel**, **Local**; **Local, through a private socket** when
+**SSH tunnel**, **Local**, **Personal Server**; **Local, through a private socket** when
 `private_socket` is set), the destination, and whatever text the status shows
 at that moment. The state line is read from the status itself, never from a
 stored copy, so the two cannot disagree. The panel stays while the pointer is
@@ -1383,7 +1395,7 @@ moves keyboard focus:
   answer, a Client that then stops answering shows no destination.
 
 The kept value lives only in the page's memory and is dropped when the page
-reloads or the app relaunches for another profile.
+reloads or the window shows another profile.
 
 ### Compatibility
 
@@ -1642,7 +1654,9 @@ another network or the operator. Settings may point at its own optional
 ```
 
 one entry for each saved native connection other than the one this desktop
-process runs, the original configuration included. The bridge passes the
+process runs, the original configuration included. If the running connection was
+[changed from SSH](#changing-a-workspaces-connection-577), a separate
+`previous` key names it. The bridge passes the
 profile paths it already owns (never a path from the renderer) to the settings
 helper's `summary` operation, which reads each file with
 `read_config(…, load_trust=False)` and returns `ClientConfig.destination`, the
@@ -1676,8 +1690,8 @@ and, like every operation, runs in the bridge's queue and answers `switching`
 once a switch has committed. The renderer calls it once each time a failure
 appears and again when Settings closes while the failure is shown, because the
 file of a saved profile may have disappeared or come back. Adding or renaming a
-connection needs no such read: **Save & connect** relaunches the app, and the new
-page reads the list. The renderer never calls it per poll. After any error what
+connection needs no such read: **Save & connect** opens a new page, which reads the
+list, or fails inside Settings, which reads it again on closing. The renderer never calls it per poll. After any error what
 is on screen stays, and a later poll asks again, 30 seconds after the error at
 the earliest. Reading the list again clears the line about an earlier refused
 switch. The transport
@@ -1712,14 +1726,14 @@ automatically, on a timer or on page load. A click sends exactly
 `{"op":"select","id":"<id>"}`, the existing operation, and nothing else:
 
 - The request carries no username, password, token, grant or scope, and
-  `select` makes no helper call and no network request. It writes the
-  catalog's `active` entry and relaunches the desktop.
+  `select` makes no helper call. It starts or attaches to that profile's Client and then writes the
+  catalog's `active` entry and [shows the profile in this window](profile-switching.md).
 - The HTTPS profile is preserved byte-for-byte: its profile file, account
   token, Client socket, bindings, offline cache and Keychain item are not
   read, written or moved, and a running Client of the HTTPS profile is not
   stopped: one that has signed in keeps serving its agents. Those agents do not
   follow the window.
-- After the relaunch the SSH profile starts the way it always does. OpenSSH
+- After the switch the SSH profile starts the way it always does. OpenSSH
   runs in batch mode with strict host verification, so an unknown or changed
   host key gives `host_verification_failed` and no connection. The SSH profile
   has its own sign-in: its own profile file and account token, and a Keychain
@@ -1728,9 +1742,9 @@ automatically, on a timer or on page load. A click sends exactly
   asks for a username and password unless a sign-in was remembered for that
   profile or its Client is already signed in. A credential saved for the HTTPS
   profile is never submitted to it.
-- `select` is refused with `switching` once a save or select has committed,
-  and with HTTP 403 `forbidden` from any other origin. The renderer then shows
-  the existing message and nothing changes.
+- `select` fails without changing anything when that profile's Client cannot be
+  opened, and is refused with HTTP 403 `forbidden` from any other origin. The
+  renderer then shows a message and nothing changes.
 - A restart at any point opens whichever entry the catalog names. Before the
   catalog is written that is the HTTPS profile; after, the SSH profile. To go
   back, the person selects the HTTPS connection in Settings.
@@ -1789,3 +1803,140 @@ HTTP 503 with state `unavailable` and retries every class alike.
 - The real unpackaged macOS app with a temporary profile against a loopback
   TLS Server: without the CA, with the Server stopped, with a wrong password,
   and with and without a saved SSH connection.
+
+## Changing a Workspace's connection (#577)
+
+A person whose Workspace reaches the Server through SSH can move the same Workspace to the Server's HTTPS address, and back. The Workspace keeps its sessions, approvals, member and room IDs, pending work and local bindings. **Change connection** is separate from **Add connection**, which makes a separate Workspace for another Server or account.
+
+### Rules
+
+1. The new address must prove, before any account token, member token or password is sent to it, that it is the same running Server and that the ticket belongs to the same account. The proof is a [transport ticket](client-server-v1.md#server-identity-and-transport-tickets-577) issued over the current connection.
+2. The profile changes in place in one atomic write. That write is the only commit point: before it the profile file is byte for byte as it was, and after it a failed or interrupted change either completes or restores the old connection.
+3. No stored row is rewritten. The Client keeps its keys by freezing them (`workspace_scope`).
+4. The Client restarts during a change, so agent calls fail with `unavailable` until the Client runs again and, on the desktop, until the person has signed in. The remembered password and the offline view stay tied to the transport: the person enters the password once after a change.
+5. The change is offered from a managed SSH, private-socket or loopback HTTP connection to HTTPS, and from there back to exactly the connection before it. For another HTTPS address, go back first. A profile that began with HTTPS has nothing to change. A [personal Server](personal-server.md) has no HTTPS address, so its profile offers no change either. One that uses an `enrollment_key` instead of an account cannot be changed, because it cannot obtain a ticket.
+6. A changed profile belongs to this procedure only while its address is the one that was proven: the key of the configured address equals `workspace_scope.address`. After an edit by hand the procedure refuses with `connection_edited`, offers nothing and writes nothing. [`server-moved` or this action](#this-action-or-server-moved) says what to do then.
+
+### Profile fields
+
+| Field | Contents |
+| --- | --- |
+| `workspace_scope` | The local keys of the Workspace as they were before its first change: `state` (credentials, approvals, notices), `rooms` (room store), and `server` and `spellings` (what [`server-moved`](mcp-client-v1.md#owner-commands) and #854 use to recognize the address). `address` is the key of the one address that they cover. For any other address the field is ignored. The store labels the frozen key with both addresses, such as `https://team.example.com (moved from SSH team-server, …)`, so that `server-moved` can name it without confusing it with records kept under the HTTPS address itself. |
+| `expected_server` | `server_id` and `owner_id` from the ticket, and `confirmed`: false from the commit until the first check over the new connection succeeds. |
+| `previous_transport` | The former `server_url`, and `server_socket`, `managed_ssh` and `ca_file` if they were set. It is kept for as long as the Workspace uses HTTPS. |
+
+`expected_server` and `previous_transport` occur only together. Going back removes all three fields. If the SSH settings then give the same keys as before, which they do unless `secure_private` was edited meanwhile, the profile has the same contents as before the first change; otherwise `workspace_scope` stays.
+
+### The change
+
+The desktop's settings bridge asks the settings helper, a separate process of the Client runtime. It never sends a path or a credential to the renderer.
+
+One change runs at a time. From its first step to its end the helper holds the private lock `<socket>.change.lock`, which the system releases if the helper dies. A second `move` or `return` answers `change_in_progress`; `resume` waits for the lock. Steps 1 and 2 together have 45 seconds. The helper has its own deadline, shorter than the bridge's, because the bridge cannot end a helper inside WSL. It also does not begin step 3 if the desktop process that started it is known to have gone.
+
+1. **Probe.** Over HTTPS with certificate verification: `GET /v1/version` and `GET /v1/server-identity`. No credential.
+2. **Prove.** Through the current connection: read the identity, compare it, and obtain a ticket with the profile's account token. For managed SSH the helper opens its own forward in a private temporary directory, so the running Client is not disturbed. Then redeem the ticket over HTTPS, without a bearer, and compare both IDs. The Client keeps running until here, so a refusal interrupts nobody.
+3. **Stop and lock.** Ask the running Client to stop, wait until it has released the profile lock, and take that lock. If the profile is no longer what step 2 read, for example because another change or a sign-in finished first, stop with `profile_changed`.
+4. **Commit.** Replace the profile once.
+5. **Check.** Over HTTPS, read the identity, then the owner of the account token, and set `confirmed`. A saved login that has expired since step 2 is accepted, because the ticket named the account. If the check still fails after 15 seconds, put the former profile back and report `migration_rolled_back`. Undoing an unconfirmed change, here or in `resume`, is not *Going back* below: it restores the former fields for every kind of source, needs no ticket and keeps `account_token`.
+
+The desktop then opens the profile again in the same window, as after a start of the app: it drops everything it knew about the profile's Client, sign-in, connection and Admin window, loads the page again and starts the Client. If step 3 or a later one fails, the page stays and the Client is started again. While a change is under way the desktop starts no Client for this profile: a launch waits until the change is settled. Other profiles are not held up. A change does not begin while the window cannot move, for example while the password sheet is open (`switching`). If the bridge gets no answer from the helper, or an error after the Client was asked to stop, it runs `resume` before it allows a Client to start. The state that `resume` reports decides the answer: a change that turns out complete, for example because only the write of `confirmed` had failed, is reported as done. If `resume` cannot tell either, the answer is `change_unconfirmed` and the record of the open change stays, so the next opening of the profile asks again before it starts a Client.
+
+**Stopping the Client.** The helper creates the private file `<socket>.stop` beside the Client socket. A running Client looks for it every half second, removes it and stops as it does on `SIGTERM`. A Client that starts removes a leftover one. While the helper waits, it creates the file again whenever it is missing, so a Client that something else started meanwhile stops too. If the lock is not free after 30 seconds, for example because a Client that predates this rule is running, the helper withdraws the request and answers `client_not_stopped`; the profile was not changed.
+
+**Going back** is the same change in reverse. The former connection is opened, its identity must equal `expected_server.server_id`, a ticket is issued over HTTPS and redeemed over the former connection, and the former fields are restored in one write. There is no step 5, because the restored connection was checked just before. Two cases differ:
+
+- *HTTPS works, but the sign-in there has expired:* `sign_in_required`. If another account has signed in there, `account_mismatch`: sign in with the original account first.
+- *The expected Server cannot be reached over HTTPS:* there is no connection, no valid certificate, or no answer with the expected identity. Then there can be no ticket. A managed SSH connection may be restored without one, because SSH verifies its host and the identity check still applies. The write then also removes `account_token`, which may have been issued at another address, and the person signs in again. A private-socket or loopback HTTP connection has no host verification, so it is not restored without a ticket: `proof_unavailable`.
+
+A former connection that reaches a Server without the identity route is refused with `migration_unsupported`, also over SSH. Update that Server first. If HTTPS is down as well, the way out is by hand: edit the profile back to SSH and remove the three fields.
+
+### Interruption
+
+| Killed | State on disk | When the desktop next opens the profile |
+| --- | --- | --- |
+| During 1 or 2 | Unchanged. The Client still runs. | Nothing to do. If only the desktop was closed, the helper stops before step 3. |
+| During 3 | Unchanged. The Client may have stopped. | Starts the Client on the old connection. |
+| After 4, before the check finished | New connection, `confirmed: false`. | Runs step 5 again, for up to 15 seconds, then confirms or goes back. |
+| After 5 | New connection, confirmed. | Updates the desktop catalog. |
+
+Before the helper runs, the bridge records in its private catalog that a change of this profile is under way, so whoever opens the profile next knows to ask the helper (`resume`) before a Client starts. That is the next start of the desktop or, since [#575](profile-switching.md), a selection in the same window. Each profile has its own record (`changing` lists the profile paths), so another connection can be changed while one is unsettled, and settling one leaves the others. If `resume` cannot tell during a selection, the selection fails with `change_unconfirmed` and the window stays where it is. At a start the Client is started nevertheless; a profile that is not `confirmed` still refuses every other Server. `resume` waits until no other helper works on the profile, so it always reads a final state: a helper that had already passed step 3 when the desktop closed finishes first. If the profile was edited by hand meanwhile, `resume` changes nothing, and the desktop clears its record and starts the Client as usual. The catalog's type and fields of a named connection are a projection of the profile and are written from the helper's answer. A ticket that was never redeemed expires.
+
+### While the Workspace uses the new connection
+
+A Client whose profile has `expected_server` reads `GET /v1/server-identity` before its first other request to the Server, sign-in included, and again after a connection attempt to the address has failed. If the answer names another Server, no credential or password is sent: requests fail with `unavailable` (a send with `not_sent`), the message says that the address answers as another TeamUp Server, and the Client asks again after 30 seconds. The Client does not notice a Server that is replaced behind a proxy which keeps accepting connections, because no connection attempt fails: until the next failed attempt or restart, that Server receives the member tokens, as it would on any other profile. This part stays open in [#854](https://github.com/Jianyu010/TeamUp/issues/854). If the address cannot be reached the request fails as before. If the Server answers 404, it is a version without the route. The Client then goes on only if the profile is `confirmed` and its address is the one that was proven, because refusing would disconnect every agent of the Workspace whenever the Server is rolled back. There the Client trusts the address, as it does for every other profile. In any other case, an edited address above all, 404 counts as another Server, and nothing is sent. Step 5 and `resume` never accept it.
+
+An account other than `owner_id` that signs in later is treated as on any other profile: the Server decides what it may use.
+
+### Codes
+
+| Code | Meaning |
+| --- | --- |
+| `migration_unsupported` | One of the two addresses is a Server without these routes. Nothing was sent. Separate Workspaces remain possible. |
+| `server_identity_mismatch` | The new address is not the Server this Workspace uses, or could not redeem the ticket. No credential was sent to it. |
+| `account_mismatch` | The account signed in now is not the one the Workspace was changed with. |
+| `sign_in_required` | The current connection refused the account token, or the profile has none. |
+| `source_unavailable` | The current connection could not be opened, so there is no ticket. |
+| `rate_limited` | Too many tickets. Try again after two minutes. |
+| `profile_changed`, `client_not_stopped` | See step 3. The profile was not changed. |
+| `change_in_progress` | Another change of this profile is still running. |
+| `connection_edited` | The profile was edited by hand after a change. See rule 6. |
+| `proof_unavailable` | The way back has no host verification of its own and HTTPS cannot provide a ticket. |
+| `change_failed` | The change ended with an error of this computer after the Client was asked to stop, and the former connection is still in place. |
+| `change_unconfirmed` | It is not known yet which connection the profile has. TeamUp asks again before it next opens the profile. |
+| `migration_rolled_back` | The new connection stopped working after the commit. The former one is in place again. |
+| `connection_failed`, `certificate_untrusted`, `server_unavailable`, the SSH codes | The new address could not be used, as in **Test connection**. Nothing was changed. |
+
+### Settings bridge and helper
+
+`describe` answers `moves: true` when the runtime supports a change, and `list` passes it on; without it the renderer shows no action, and the bridge refuses the operations with `update_required`. The bridge accepts the operations only for the connection that this process runs, and answers `switching` once a change has committed.
+
+| Bridge operation | Answer |
+| --- | --- |
+| `{"op":"connection"}` | `{"current": destination, "previous": destination or null, "change": "move", "return" or null}`. `change` is null if the profile cannot be changed (rules 5 and 6). The rest are [display-safe destinations](#client-read-get-apidestination). |
+| `{"op":"move","fields":{"url","ca_file"}}` | `{"state":"switching"}` or `{"error": code}`. |
+| `{"op":"return"}` | The same. |
+
+When the running connection can go back to SSH, the answer of `alternatives` (#572) has a separate key, `"previous": {"id", "name"}`. The running connection never joins the `alternatives` list, so an older renderer, which ignores the key, cannot offer to select it. The problem notice then offers **Return "{name}" to SSH** and says that the Workspace and its agents go back together, unlike a switch to another saved connection. `list` carries `"notice"` when a change was still open as the profile was opened: `migration_rolled_back` if it was undone, `change_unconfirmed` if its outcome is still not known. `connection`, like `list` and `alternatives`, does not withdraw a pending selection; `move` and `return` do.
+
+### Compatibility
+
+| Combination | Behaviour |
+| --- | --- |
+| Older Server on either side | `migration_unsupported`; separate Workspaces as before |
+| Older Client runtime, newer desktop | No `moves`, so no action |
+| Older Client on a changed profile | Refuses to start ("Invalid Client configuration fields") and changes nothing. Go back to SSH before a downgrade |
+| Existing profiles | Nothing is migrated. An empty HTTPS connection made earlier stays until the person removes it |
+| Disconnected SSH connection (`connection.intent`) | The person's choice is kept: after going back it is still disconnected until they reconnect |
+| Browser Console, native Windows, CLI | No action. They run a changed profile like any other |
+
+### This action or `server-moved`
+
+[`teamup-client server-moved`](mcp-client-v1.md#owner-commands) is the way to move by hand. The two do not replace each other.
+
+| | Change connection | Edit the profile, then `server-moved` |
+| --- | --- | --- |
+| Use it when | A desktop Workspace goes from SSH, a private socket or loopback HTTP to HTTPS, or back, and the Server answers on both sides | The Server has a new host name, an HTTPS address becomes another one, the old address is already gone, or there is no desktop app |
+| Who says it is the same Server | The Server, with a one-time ticket | The owner |
+| What it writes | The profile only | Copies of records in the Client's store only |
+| Undo | **Return to SSH** | Edit the profile back |
+
+They cannot leave a profile half-moved between them:
+
+- Each one needs the profile lock, so they never run at the same time. Each write is atomic.
+- After a change the Workspace still uses its one set of records. `server-moved --from` the former address is therefore refused, because the Client has no other records under that name, also when a change was interrupted between steps 4 and 5. If the store has records of the same SSH address under other settings, such as another key file, the command adds those to the same set. `server-moved --from` any third address adds to that same set, so its result survives both a rollback and going back.
+- After a later edit by hand of a changed profile, `server-moved` copies the records to the new address, and sessions may then continue there. Going back would bring up the older set, so rule 6 refuses it. Remove the three fields above with such an edit, so the profile is an ordinary one again; otherwise a later rollback of the Server to a version without the identity route stops every agent. Run `server-moved` without `--from` first and pass the label it shows for the earlier records. To use SSH again, edit the profile back in the same way, and run `server-moved` if agents were used at the edited address. It fills empty places only; for a session that was bound again meanwhile, see *Way back* in the [Client contract](mcp-client-v1.md#session-attachment).
+- If the profile was used by hand at the same HTTPS address before the change, the records of that time stay under that address. Sessions that exist only there are withheld; `server-moved --from https://…` adds them.
+
+**What this does for [#854](https://github.com/Jianyu010/TeamUp/issues/854).** A change never sends a member token, an account token or a password to an address that has not redeemed a ticket from the old one. The only exception is going back over managed SSH without a ticket, to the address those member credentials already belong to. This is the proof that #854 asked for, for this one path. Not solved: a profile without `expected_server` still sends `account_token` or `enrollment_key` to whatever address is written into `server_url` by hand. With `expected_server`, an edit that leads to another Server by mistake is caught, but a Server that lies about its identity is not, and neither is one that takes over behind a running proxy until the next failed connection. #854 stays open for these parts.
+
+### Long-lived agent connections
+
+What was observed, and no more than that. `teamup-mcp` opens a new local connection for each call, and the one long-lived connection it holds, the Claude Code `attach`, is opened again by the same process after the Client has restarted and the person has signed in, with a delay of at most 10 seconds between tries. An agent started before a change therefore works after it with the same `TEAMUP_SOCKET`. A call made while the Client is stopped fails with `unavailable`, and TeamUp does not repeat it. A mention that arrives while the Client is stopped wakes the agent afterwards. A wake that the Client was submitting at the moment it stopped is not repeated, as after any Client restart ([wake delivery](mcp-client-v1.md#wake-delivery)); the mention stays in `teamup_notifications`.
+
+### Verification of a connection change
+
+- `tests/system/test_connection_move.py` runs a real Server, Client, agent and settings helper with a real HTTPS listener: identities and wake before and after each way (from a local forward, a real OpenSSH server and loopback HTTP), a restored database copy and another Server with the same username, an older Server, the helper or the Client killed at each step, two changes at once, a sign-in during a change, the way back with and without HTTPS, and `server-moved` before and after a change.
+- `tests/client/shared/src/teamup_client/test_connection_change.py` covers the profile fields, a Client that does not stop and a helper whose desktop has gone. `tests/server/src/teamup_server/test_transport_tickets.py` covers the routes.
+- `tests/client/shared/desktop/profile-switch-hosts.test.cjs` runs both desktop hosts' own main modules: opening the profile again after a change, a refused change, and a selection that has to settle one first.
+- `tests/client/shared/desktop/settings.test.cjs`, the Console's `console-settings.test.mjs` and `console-destination.test.mjs`, and `tests/integration/test_settings_bridge.py` cover the bridge, the renderer and both with the real helper.
+- NS-50 (nightly) and NP-31 (weekly) in the [scenario catalog](../../tests/scenarios/README.md). None of these run on native Windows, which offers no change. No test covers the packaged desktop apps or a Client inside WSL.

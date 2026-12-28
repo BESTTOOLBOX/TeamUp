@@ -42,6 +42,7 @@ from ._reachability import (
     wake_readiness,
     with_polling,
 )
+from ._server_address import names_personal, rooms_profile, server_address
 from ._upstream import NoTurn, console_account_owner, unavailable
 from .ipc import ClientError
 from .wake_driver import HARNESS_KINDS, owned_socket
@@ -146,46 +147,6 @@ class Verdict:
     unknown: frozenset[str] = frozenset()  # Refused, but never had a member here. It stays in use.
 
 
-@dataclass(frozen=True)
-class ServerAddress:
-    """The address that credentials belong to."""
-
-    key: str  # The records' key, the same as in earlier Clients.
-    label: str
-    server: str  # What the Client's settings say about which Server this is.
-    spellings: tuple[str, ...] = ()  # Other keys that these settings can have had.
-
-
-def server_address(config) -> ServerAddress:
-    url, server_socket = config.server_url, getattr(config, "server_socket", None)
-    ssh = getattr(config, "managed_ssh", None)
-    if server_socket is None:
-        return ServerAddress(url, url, url)
-    if ssh is None:
-        key = hashlib.sha256(f"{url}\0{server_socket}".encode()).hexdigest()
-        return ServerAddress(key, f"{url} via {server_socket}", key)
-
-    def spelled(identity_file, port, private):
-        settings = replace(ssh, ssh_port=port, identity_file=identity_file)
-        return replace(config, secure_private=private, managed_ssh=settings).remember_scope
-
-    # The key depends on the identity file, on port 22 written out and on secure_private,
-    # and none of them says which Server this is.
-    default = ssh.ssh_port in (None, 22)
-    ports = (None, 22) if default else (ssh.ssh_port,)
-    label = f"SSH {ssh.host.rpartition('@')[2]}" + ("" if default else f":{ssh.ssh_port}")
-    return ServerAddress(
-        config.remember_scope,
-        f"{label}, Server port {ssh.remote_port}, via {server_socket}",
-        spelled(None, ports[0], True),
-        tuple(
-            key for identity_file in dict.fromkeys((ssh.identity_file, None))
-            for port in ports for private in (True, False)
-            if (key := spelled(identity_file, port, private)) != config.remember_scope
-        ),
-    )
-
-
 def _stored_credentials(notices):
     return [BindingManager._session_binding(row) for row in notices.sessions()]
 
@@ -220,6 +181,10 @@ def server_moved(notices, config, source: str | None) -> dict:
                 )
         else:
             raise ConfigError("Several addresses have that label. Pass the address instead.")
+    if names_personal(notices.server_label(source)) != names_personal(address.label):
+        raise ConfigError(
+            "A personal Server and a shared one are never the same Server. Nothing was moved."
+        )
     moved = notices.move_server(source, address, sessions, config.bindings)
     return {
         "server": address.label, "from": notices.server_label(source) or source,
@@ -250,6 +215,7 @@ class BindingManager:
     ):
         self.server_url = config.server_url
         self.server_label = server_address(config).label
+        self.personal = getattr(config, "personal_server", None) is not None
         self.secure_private = getattr(config, "secure_private", True) is True
         self._signed_in_console = signed_in_console and config.account_token is not None
         self.account_token = config.account_token
@@ -260,13 +226,7 @@ class BindingManager:
         self.registration_token = config.account_token or config.enrollment_key
         self.owner_key = owner_key(config)
         address = server_address(config)
-        self.server_profile = (
-            config.remember_scope
-            if getattr(config, "managed_ssh", None) is not None
-            else hashlib.sha256(
-                f"{self.server_url}\0{getattr(config, 'server_socket', None) or ''}".encode()
-            ).hexdigest()
-        )
+        self.server_profile = rooms_profile(config)
         self.state_profile = address.key
         self._server_aliases = notices.start_at(
             address, [*_stored_credentials(notices), *config.bindings]

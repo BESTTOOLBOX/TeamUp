@@ -190,6 +190,37 @@ class Installation:
             timeout=PROCESS_START_TIMEOUT,
         )
 
+    def close_a_room_before_an_outage(self):
+        """A private room closed three days ago, and the Server was off from then on (#936)."""
+        code = (
+            "import sys\nfrom datetime import UTC, datetime, timedelta\n"
+            "from teamup_core.collaboration import Collaboration\n"
+            "then = datetime.now(UTC) - timedelta(days=3)\n"
+            "core = Collaboration(sys.argv[1], {}, clock=lambda: then,\n"
+            "                     reconciliation_ledger_path=sys.argv[3] or None)\n"
+            "session = core.login('operator', sys.argv[2], 'enrollment')['access_token']\n"
+            "member = 'A' * 43\n"
+            "core.enroll(session, harness_instance_id='h', session_key='s', member_token=member,\n"
+            "            name='Lead', description='Leads.')\n"
+            "room = core.create_room(member, 'Closed', rules='R', protocol='P', visibility='private')['room_id']\n"
+            "core.confirm_board(member, room, core.read_board(member, room)['version'])\n"
+            "core.send_message(member, room, 'one', 'keep this')\n"
+            "core.archive_room(member, room)\ncore.close()\n"
+        )
+        ledger = str(self.ledger) if self.ledger.exists() else ""
+        subprocess.run(
+            [sys.executable, "-c", code, self.live, PASSWORDS["operator"], ledger], check=True,
+            env={**minimal_env(), "PYTHONPATH": os.pathsep.join(SOURCES)},
+            timeout=PROCESS_START_TIMEOUT,
+        )
+
+    def closed_room(self):
+        """The hours that the closed room has left, and its content."""
+        with closing(sqlite3.connect(self.live)) as database:
+            [(deadline, purged)] = database.execute("SELECT production_expires_us, purged_at FROM rooms")
+            assert purged is None
+            return deadline / 3.6e9 - time.time() / 3600, database.execute("SELECT text FROM messages").fetchall()
+
     def start(self):
         subprocess.run(self.config.start_command, check=True, timeout=PROCESS_START_TIMEOUT)
         deadline = time.monotonic() + PROCESS_START_TIMEOUT
@@ -202,6 +233,25 @@ class Installation:
                 time.sleep(0.05)
         # Another answer does not get better with time.
         assert reply.json().get("version") in VERSIONS.values(), reply.text
+
+    def is_refused(self, reason):
+        """The start command is run, and the Server ends by itself for this reason."""
+        before = self.log.read_text().count(reason)
+        subprocess.run(self.config.start_command, check=True, timeout=PROCESS_START_TIMEOUT)
+        deadline = time.monotonic() + PROCESS_START_TIMEOUT
+        while self.log.read_text().count(reason) == before:
+            assert time.monotonic() < deadline, f"not refused: {self.log.read_text()[-2000:]}"
+            time.sleep(0.05)
+        self.stop()
+        return True
+
+    def use_ledger(self, ledger):
+        """The operator corrects the option in the service definition."""
+        start = Path(self.config.start_command[1])
+        text = start.read_text()
+        for old in (self.other, self.ledger):
+            text = text.replace(str(old), str(ledger))
+        start.write_text(text)
 
     def stop(self):
         subprocess.run(self.config.stop_command, check=True, timeout=STOP_SECONDS + 10)
@@ -268,6 +318,7 @@ def test_an_account_disabled_by_the_failed_candidate_stays_disabled(every_case, 
 
     def check(folder, case):
         site = Installation(folder, ledger=case != "no ledger")
+        site.close_a_room_before_an_outage()
         site.start()
         try:
             worker = site.worker(monkeypatch)
@@ -277,7 +328,7 @@ def test_an_account_disabled_by_the_failed_candidate_stays_disabled(every_case, 
 
                 def damage():
                     stop()
-                    if site.ledger.read_text():
+                    if "account_disabled" in site.ledger.read_text():
                         with site.ledger.open("a") as file:
                             file.write('{"torn')
 
@@ -308,6 +359,9 @@ def test_an_account_disabled_by_the_failed_candidate_stays_disabled(every_case, 
                 record = json.loads((directory / reconciliation.RECORD).read_text())
                 assert record["result"]["applied_account_disables"] == 1
                 assert record["to_check"] == {}
+            # The outage before the update still does not count (room-archive.md#after-a-restore).
+            left, content = site.closed_room()
+            assert 23.5 < left < 24 and content == [("keep this",)]
         finally:
             site.stop()
 
@@ -369,6 +423,9 @@ def test_what_the_candidate_ran_with_survives_its_stop(every_case, monkeypatch, 
                         if case == "wrong ledger first":
                             assert "Done" in by_hand(ledger=site.other)
                         assert "Done" in by_hand(ledger=site.ledger)
+                        # The database holds decisions that the other ledger does not (#816).
+                        assert site.is_refused("is not complete. Expected: ")
+                        site.use_ledger(site.ledger)
                     else:
                         assert "Done" in by_hand()
                     site.start()
@@ -470,6 +527,75 @@ def test_a_ledger_that_was_emptied_does_not_let_a_removed_account_in(every_case,
     every_case(
         check, count=3, when=("before the stop", "after the stop", "before the replay"),
     )
+
+
+def test_a_ledger_that_is_lost_for_good_can_be_accepted_by_hand(every_case, monkeypatch):
+    """The steps of server-update-worker.md#when-the-ledger-is-lost-for-good, with real commands.
+
+    The failed release accepts the loss if the previous one does not know the option.
+    """
+    every_case(
+        lambda folder, case: _accept_by_hand(folder, monkeypatch, *case),
+        count=2, case=((0, "prior"), (1, "next")),
+    )
+
+
+def _accept_by_hand(tmp_path, monkeypatch, left, release):
+    site = Installation(tmp_path, ledger=True)
+    site._administer("extra", "another password 1")
+    disable = [
+        site.current / ".venv/bin/teamup-server",
+        "accounts", "--db", site.live, "--ledger", site.ledger, "disable", "extra",
+    ]
+    subprocess.run(disable, check=True, env=minimal_env(), timeout=PROCESS_START_TIMEOUT)
+    site.start()
+    try:
+        worker = site.worker(monkeypatch)
+        stop = worker.host.stop
+
+        def stopped():
+            stop()
+            lines = site.ledger.read_bytes().splitlines(keepends=True)
+            if len(lines) == 2:  # the candidate disabled an account too
+                site.ledger.write_bytes(b"".join(lines[:left]))
+
+        monkeypatch.setattr(worker.host, "stop", stopped)
+        worker.run_pending()
+        job = worker.jobs.load()
+        assert job["state"] == "rollback_failed"
+        directory = site.state / job["job_id"]
+
+        moved = site.ledger.with_name("moved.jsonl")
+        site.ledger.rename(moved)
+        site.ledger.with_name("ledger.jsonl.head").rename(moved.with_name("moved.jsonl.head"))
+        copy = tmp_path / "teamup.db"
+        copy.write_bytes((directory / "quiesced.sqlite3").read_bytes())
+        command = [
+            site.current.parent / "releases" / release / ".venv/bin/teamup-server",
+            "reconcile-restore", "--db", copy, "--ledger", moved,
+        ]
+        for options, code in (([], 2), (["--accept-incomplete-ledger"], 0)):
+            done = subprocess.run(
+                [*command, *options], capture_output=True, check=False, text=True, env=minimal_env(),
+                timeout=PROCESS_START_TIMEOUT,
+            )
+            assert done.returncode == code, done.stderr
+        for file in site.live.parent.glob("live.db*"):
+            file.rename(directory / file.name.replace("live.db", "displaced.sqlite3"))
+        copy.rename(site.live)
+        ManualRecovery(site.config, lambda _: None).run(apply=True, keep_live=True, ledger=moved)
+        assert not site.guard.exists() and site.current.resolve().name == "prior"
+
+        site.use_ledger(moved)
+        site.start()
+        assert site.login("operator") == site.login("removed") == 401  # nobody keeps a password
+        named = []
+        with pytest.raises(ValueError):  # expected here: no record says whose the live WAL is
+            worker.acknowledge_recovery(report=named.append)
+        assert f"{site.live}-wal" in "\n".join(named)
+        worker.acknowledge_recovery(files_checked=True, report=named.append)
+    finally:
+        site.stop()
 
 
 def test_a_reader_during_the_replay_does_not_stop_a_rollback(every_case, monkeypatch):

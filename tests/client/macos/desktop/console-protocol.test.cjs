@@ -123,7 +123,7 @@ test("relays named reads and writes with the main process credential", async (t)
   assert.equal((await handle(consoleRequest(visibleTo, { method: "POST" }))).status, 404);
   const listed = "?room=01234567-89ab-4cde-8123-456789abcdef";
   for (const write of ["/api/hidden-rooms?session=local", "/api/room-visible-to/grant" + listed, "/api/room-visible-to/revoke" + listed,
-    "/api/room-visible-to/enable" + listed]) {
+    "/api/room-visible-to/enable" + listed, "/api/room-visible-to/disable" + listed]) {
     assert.equal((await handle(consoleRequest(write))).status, 404);
     assert.equal((await handle(consoleRequest(write, { method: "POST" }, "https://example.com"))).status, 403);
     assert.equal((await handle(consoleRequest(write, { method: "POST" }))).status, 409);
@@ -200,6 +200,7 @@ test("relays named reads and writes with the main process credential", async (t)
     ["/api/room-visible-to/grant" + listed, "POST", ""],
     ["/api/room-visible-to/revoke" + listed, "POST", ""],
     ["/api/room-visible-to/enable" + listed, "POST", ""],
+    ["/api/room-visible-to/disable" + listed, "POST", ""],
     ["/api/versions", "GET", ""],
     [notice, "GET", ""],
     [archive, "GET", ""],

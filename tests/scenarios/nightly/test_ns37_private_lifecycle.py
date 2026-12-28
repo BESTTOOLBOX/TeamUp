@@ -377,6 +377,7 @@ def test_private_room_lifecycle_end_to_end(ws) -> None:
                 # The NO_DRIVER heartbeat arms grace synchronously. Stop the
                 # worker before moving time across both maintenance deadlines.
                 await server.stop()
+                # As if it ran until then, without a sweep.
                 clock.now += timedelta(hours=24, minutes=1)
                 await server.start()
                 await _expect_closure(api, alice_a1_tok, priv_revive_ok, "trusted_leadership_lost")

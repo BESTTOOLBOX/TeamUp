@@ -2501,6 +2501,100 @@ def test_first_setup_refuses_a_dangling_sidecar_link(tmp_path):
         _require_windows_database(database, allow_create=True)
 
 
+def _failed_look(error=5):
+    """A look that fails in a way ``Path.exists()`` and ``os.path.lexists`` take for "no".
+
+    The error object is built for these tests: errno ENOENT with a Windows error
+    number that is not "not found". Both answer "no" for it on every platform and
+    version, while ``name_is_absent`` refuses it, as only the error number decides.
+    Windows does not raise this object for access denied, so a test here shows that
+    the code asks the published check, not how one real error is answered.
+    """
+    failure = OSError(2, "injected")
+    failure.winerror = error
+    return failure
+
+
+def _fail_looks(patch, blocked, failure, allowed=0):
+    """Make every look at one path fail once ``allowed`` looks went through.
+
+    ``Path.exists()`` goes through ``os.stat``; ``os.path.lexists`` and
+    ``name_is_absent`` go through ``os.lstat``.
+    """
+    seen = []
+
+    def failing(real):
+        def look(path, *arguments, **options):
+            if str(path) == str(blocked):
+                seen.append(path)
+                if len(seen) > allowed:
+                    raise failure
+            return real(path, *arguments, **options)
+
+        return look
+
+    for name in ("stat", "lstat"):
+        patch.setattr(os, name, failing(getattr(os, name)))
+
+
+def _provisioned_root(tmp_path):
+    """A provisioned root that holds its one-use marker and no database yet."""
+    private = create_private_directory(tmp_path / "private")
+    marker = private / ".teamup-first-setup"
+    marker.touch()
+    return private / "teamup.sqlite3", marker
+
+
+def test_first_setup_refuses_a_leftover_sidecar_it_cannot_look_at(tmp_path, monkeypatch):
+    """Only a definite "not found" means there is no leftover sidecar (#844)."""
+    from teamup_server import main as server_main
+    from teamup_server.main import _require_windows_database
+
+    database, marker = _provisioned_root(tmp_path)
+    sidecar = Path(f"{database}-wal")
+    sidecar.write_bytes(b"sidecar")
+    with monkeypatch.context() as patch:
+        # The Windows branch runs on every platform, as in test_notices.py.
+        patch.setattr(server_main, "sys", SimpleNamespace(platform="win32"))
+        _fail_looks(patch, sidecar, _failed_look())
+        with pytest.raises(ValueError, match="private_path_sidecar"):
+            _require_windows_database(database, allow_create=True)
+    # The one-use marker is unspent, so the root can still be provisioned.
+    assert marker.exists()
+
+
+def test_first_setup_refuses_a_database_it_cannot_look_at(tmp_path, monkeypatch):
+    """A look at the database that failed is not "there is no database" (#844)."""
+    from teamup_server import main as server_main
+    from teamup_server.main import _require_windows_database
+
+    database, marker = _provisioned_root(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(server_main, "sys", SimpleNamespace(platform="win32"))
+        _fail_looks(patch, database, _failed_look())
+        with pytest.raises(ValueError, match="private_path_type"):
+            _require_windows_database(database, allow_create=True)
+    assert marker.exists()
+
+
+def test_first_setup_keeps_its_marker_when_the_last_look_at_the_database_fails(
+    tmp_path, monkeypatch
+):
+    """The look right before the marker is spent is not "no database" either (#844)."""
+    from teamup_server import main as server_main
+    from teamup_server.main import _require_windows_database
+
+    database, marker = _provisioned_root(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(server_main, "sys", SimpleNamespace(platform="win32"))
+        # The first look says the database is absent; the one before the marker
+        # is spent fails.
+        _fail_looks(patch, database, _failed_look(), allowed=1)
+        with pytest.raises(ValueError, match="private_path_type"):
+            _require_windows_database(database, allow_create=True)
+    assert marker.exists()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows reparse points")
 def test_open_storage_refuses_a_dangling_sidecar_link(tmp_path):
     from teamup_server.private_paths import WindowsStorageGuard

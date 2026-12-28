@@ -103,6 +103,10 @@ class Deployment:
         """Reconcile a copy of ``backup``; return the Server on it, its database and the summary."""
         database = self.root / name
         shutil.copy2(backup, database)
+        if ledger is not None and ledger.name.startswith("only-"):
+            # A ledger that was made for the test is not the one whose head was recorded.
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute("DELETE FROM reconciliation_ledger_heads")
         summary = Collaboration(database, {}, clock=self.clock).reconcile_restored_database(
             ledger_path=ledger or self.ledger, require_ledger=True
         )
@@ -508,7 +512,8 @@ def test_trust_moves_on_from_an_account_that_was_disabled_after_the_conversion(l
     assert (summary["hidden_rooms_to_check"], summary["trust_to_check"]) == ([root], [])
 
 
-def test_an_account_removed_after_the_conversion_stays_out_beside_others(live: Deployment) -> None:
+@pytest.mark.parametrize("opened", [False, True], ids=["hidden", "opened-again"])
+def test_an_account_removed_after_the_conversion_stays_out_beside_others(live: Deployment, opened: bool) -> None:
     root = live.room("private")
     dave = live.enroll("dave", "Dave")
     live.trust(root, add=("dave", "erin"))
@@ -526,6 +531,8 @@ def test_an_account_removed_after_the_conversion_stays_out_beside_others(live: D
     )
     live.svc.recover_room_leadership(live.sessions["bobby"], root, bob["member_id"])
     live.svc.enable_room_visible_to(live.sessions["bobby"], root, live.revision(root))
+    if opened:
+        live.svc.disable_room_visible_to(live.sessions["bobby"], root, live.revision(root))
     live.remove(root, dave, by=bob)
 
     svc, database, summary = live.restore(backup)
