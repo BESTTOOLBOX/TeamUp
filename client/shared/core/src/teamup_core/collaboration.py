@@ -4499,10 +4499,11 @@ class Collaboration:
             "WHERE room_id IN (SELECT room_id FROM rooms WHERE archived_at IS NULL)",
             (time_off, now_us + _CHILD_LEASE // timedelta(microseconds=1)),
         )
-        # A negative deadline belongs to a purge that has begun, so none may become negative here.
+        # A negative deadline belongs to a purge that has begun. A step back can only make one
+        # negative that had passed already, and a passed deadline stays passed.
         waiting = "archived_at IS NOT NULL AND purged_at IS NULL AND production_expires_us > 0"
         connection.execute(
-            f"UPDATE rooms SET production_expires_us = MAX(1, {moved('production_expires_us')}) WHERE {waiting}",
+            f"UPDATE rooms SET production_expires_us = {moved('production_expires_us')} WHERE {waiting}",
             (time_off, now_us + _PRIVATE_PRODUCTION_RETENTION_MICROS),
         )
         connection.create_function(
