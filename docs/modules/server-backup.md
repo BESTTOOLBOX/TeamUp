@@ -205,6 +205,8 @@ Use a new destination path for each run. The command captures committed writes e
 
 For a [personal Server](personal-server.md#storage), snapshot only `teamup.db` in its data directory. Do not copy `owner.key`: a restored database gets a new key at its next start.
 
+A personal Server keeps no reconciliation ledger, so its restore does not need `reconcile-restore`. Stop the TeamUp Client, put the snapshot in place and start the Client again. Every open room continues with the time that it had left when the snapshot was made, because the [time since then](room-archive.md#time-without-the-server) does not count. What was closed, removed or deleted after the snapshot is back as it was then, including a closed private room's content for the rest of its 24 hours.
+
 Treat the snapshot as production data. It includes private conversations and authentication records. Restrict access to recovery operators. Transfer snapshots only over the authenticated SSH connection to the backup host.
 
 ## Verify a restore
@@ -518,9 +520,9 @@ A private closure in the verified ledger takes precedence over a public room in 
 
 #### Rooms after a restore (#936)
 
-After the recorded decisions, `reconcile-restore` gives every room that is still open [new time](room-archive.md#after-a-restore). **In each room, somebody has to post a message within 24 hours after the restore. In a private room, a trusted leader or deputy also has to come online within these 24 hours. Otherwise the room closes. A private room's content is deleted 24 hours after it closes,** unless its longer archive was approved; the history of a public room stays readable, but the room does not open again. A child room stays open for five hours, and its leader can extend that in the last 15 minutes.
+After the recorded decisions, `reconcile-restore` gives every room that is still open [new time](room-archive.md#after-a-restore). **In each room, somebody has to post a message within 24 hours after the restore. In a private room, a trusted leader or deputy also has to come online within these 24 hours. Otherwise the room closes. A private room's content is deleted 24 hours after it closes,** unless its longer archive was approved; the history of a public room stays readable, but the room does not open again. A child room stays open for five hours, and its leader can extend that in the last 15 minutes. Only [time while the Server runs](room-archive.md#time-without-the-server) counts, so the time between the command and the start of the Server is not lost.
 
-So tell the people before you start the Server, and start it soon after the command. If hours have passed since, run `reconcile-restore` again right before the start: the time counts from the last run. Do not run it again once the Server has worked with the database.
+So tell the people before you start the Server. If you start an earlier release that does not have this rule, start it soon after the command, or run `reconcile-restore` again right before the start. Do not run it again once the Server has worked with the database.
 
 #### Which removals a restore replays
 
