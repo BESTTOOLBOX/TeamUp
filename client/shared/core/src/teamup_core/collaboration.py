@@ -7713,6 +7713,9 @@ class Collaboration:
                 raise CollaborationError("invalid_request")
             if visible_to is not None and not isinstance(visible_to, list):
                 raise CollaborationError("invalid_request")
+            # The list belongs to the parent: a child names no accounts, in a repeated request either.
+            if visible_to:
+                raise CollaborationError("conflict")
             if parent_vis == "private":
                 if visibility == "public":
                     raise CollaborationError("conflict")
@@ -7747,10 +7750,9 @@ class Collaboration:
                         if _visible_to_enabled(connection, existing["room_id"]) else {}
                     ),
                 }
-            # The list belongs to the parent: a child names no accounts, and a hidden room
-            # never sits under a room that is not hidden. Asked after the lookup above, because
-            # the parent of a child made with an empty list can have been opened since.
-            if visible_to is not None and (visible_to or not parent_hidden):
+            # A hidden room never sits under a room that is not hidden. Asked after the lookup above,
+            # because the parent of a child made with an empty list can have been opened since.
+            if visible_to is not None and not parent_hidden:
                 raise CollaborationError("conflict")
             # An account that was removed leads no new child here, whoever let its member
             # back in: its people could neither revoke it nor archive the room.
