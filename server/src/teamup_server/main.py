@@ -60,6 +60,13 @@ _EMPTY_LEDGER_WARNING = (
     "again before the Server starts."
 )
 
+_EMPTY_LEDGER_ACCEPTED = (
+    "The reconciliation ledger is empty, and this database records that this was accepted for good with "
+    "--accept-incomplete-ledger. So this is expected. Do not restore the backup again: that would undo the "
+    "acceptance. If decisions were recorded since then, the ledger has been lost again: look for it before the "
+    "Server starts."
+)
+
 
 def create_app(
     db_path: str | Path,
@@ -192,6 +199,8 @@ def _compose(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if collaboration.ledger_recorded is not None:  # said here, because uvicorn has set up its log now
+            logging.getLogger("uvicorn.error").info(collaboration.ledger_recorded)
         collaboration.leave_out_time_off()  # Before anything judges a room.
         collaboration.start_liveness()
         try:
@@ -337,6 +346,26 @@ def _require_windows_database(
     return identities
 
 
+_APPLIED_HERE = (
+    "As far as the database and the witness show, this database has applied all the lost entries itself. So "
+    "no access was ended and nothing was undone. Open rooms got new time. The lost entries can no longer be "
+    "replayed: a restore from a backup older than the lost decisions will be refused. Take a new backup now. "
+    "If this database is a restored backup, run the command again now without the option, before the Server "
+    "starts. Otherwise decisions can be missing."
+)
+_ALL_ENDED = (
+    "All access was ended. BEFORE you reset any password, look at rooms_to_check. A public room among them may "
+    "have been hidden or made private. A private room among them may have been closed: it is open again. If a "
+    "public room has to be private, first reset only the password of one person who is trusted there, and let "
+    "that person make it private. Then reset the others, and only for accounts that should still exist. "
+    "closes_at is the deadline of each room."
+)
+
+
+def _say_first(warning: str) -> None:
+    print(warning, file=sys.stderr, flush=True)
+
+
 def _storage_guard(setup: dict):
     if sys.platform != "win32":
         return None
@@ -468,19 +497,35 @@ def main() -> None:
             type=Path,
             help="Deployment-scoped reconciliation ledger recording closures, revocations, and account disables",
         )
+        parser.add_argument(
+            "--accept-incomplete-ledger",
+            action="store_true",
+            help=(
+                "Accept for good, in this one run, that the ledger lost entries. Unless the database has "
+                "applied them all, this ends every password, session, connection, grant and invitation. "
+                "Read 'A ledger that is lost for good' in the Server backup guide first."
+            ),
+        )
         args = parser.parse_args(sys.argv[2:])
         if not args.db.is_file():
             parser.error("--db must point to the existing restored database")
         try:
+            if args.accept_incomplete_ledger:
+                ledger_repair.require_private_folder(args.ledger)
             setup = _require_windows_database(args.db)
             with _offline_core(args.db, setup) as core:
                 summary = core.reconcile_restored_database(
                     ledger_path=args.ledger,
                     require_ledger=True,
+                    accept_incomplete_ledger=_say_first if args.accept_incomplete_ledger else None,
                 )
                 print(json.dumps(summary))
-                if not summary["ledger_entries_applied"]:
-                    print(_EMPTY_LEDGER_WARNING, file=sys.stderr)
+                if "incomplete_ledger" in summary:
+                    applied_here = summary["incomplete_ledger"]["applied_here"]
+                    print(_APPLIED_HERE if applied_here else _ALL_ENDED, file=sys.stderr)
+                elif not summary["ledger_entries_applied"]:
+                    accepted = summary.get("empty_ledger_accepted")
+                    print(_EMPTY_LEDGER_ACCEPTED if accepted else _EMPTY_LEDGER_WARNING, file=sys.stderr)
         except (ValueError, CollaborationError, PrivatePathError) as exc:
             parser.error(str(exc))
         return
@@ -550,8 +595,9 @@ def main() -> None:
     parser.add_argument(
         "--allow-room-hiding",
         action="store_true",
-        help="Let people hide a room that already exists. Needs --reconciliation-ledger. Turn it on only "
-        "after the update to this release is accepted: the release before cannot read what it writes",
+        help="Let people hide a room that already exists, and open a hidden room again. Needs "
+        "--reconciliation-ledger. Turn it on only after the update to this release is accepted: the "
+        "release before cannot restore what it writes",
     )
     parser.add_argument(
         "--record-access-decisions",

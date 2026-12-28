@@ -482,6 +482,37 @@ def test_a_restore_adds_nothing_twice(world, start_after):
     assert {closed(world.core, room) for room in rooms.values()} == {None} and kept(world.core, archived)
 
 
+@pytest.mark.parametrize("start_after", [0, 1, 30])
+def test_an_accepted_loss_of_the_ledger_adds_nothing_on_top(world, start_after):
+    """The live database goes on: open rooms get the full time, a closed one keeps what it had left."""
+    rooms = rooms_of_every_kind(world)
+    archived = private_room(world, "Closed")
+    post(world, world.lead, archived)
+    world.core.archive_room(world.lead, archived)
+    world.core.reset_account_password("bobby", "a newer password")
+    before = left(world)
+    world.core.close()
+    entries = world.ledger.read_bytes().splitlines(keepends=True)
+    world.ledger.write_bytes(b"".join(entries[:-1]))
+
+    world.now += 30 * HOUR
+    core = collaboration.Collaboration(world.db, {}, clock=lambda: world.now)
+    result = core.reconcile_restored_database(
+        ledger_path=world.ledger, require_ledger=True, accept_incomplete_ledger=lambda _: None
+    )
+    core.close()
+    assert result["incomplete_ledger"]["applied_here"]
+    world.now += start_after * HOUR
+    serve(world)
+    assert_only_moved(world, {
+        (room, kind): before[room, kind] if room == archived else FULL[kind]
+        for room, kind in before if kind != "grace"
+    })
+    present(world)
+    maintain(world.core)
+    assert {closed(world.core, room) for room in rooms.values()} == {None} and kept(world.core, archived)
+
+
 def test_a_restored_file_without_the_command_goes_on_too(world):
     """The restore of a personal Server, which keeps no ledger."""
     rooms = rooms_of_every_kind(world)

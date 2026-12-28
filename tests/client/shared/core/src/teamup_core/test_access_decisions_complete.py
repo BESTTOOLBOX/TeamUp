@@ -115,8 +115,8 @@ OTHER_TABLES = {
     "access_decisions", "child_rooms", "deployment_identity", "dms", "id_counters", "inbox_events",
     "leadership_heartbeats", "liveness_alert_deliveries", "liveness_alert_marks", "liveness_alerts",
     "liveness_idle", "liveness_memberships", "log_access_audit", "member_joined_events", "messages",
-    "private_retention_approvals", "private_room_archives", "reconciliation_attestations", "room_activity",
-    "room_change_heads", "room_change_transaction", "room_changes", "room_command_receipts",
+    "private_retention_approvals", "private_room_archives", "reconciliation_attestations",
+    "reconciliation_ledger_heads", "reconciliation_ledger_losses", "room_activity", "room_change_heads", "room_change_transaction", "room_changes", "room_command_receipts",
     "room_command_secret", "room_control_notices", "room_departures", "room_invitation_requests",
     "room_leadership", "room_log", "room_membership_revisions", "room_message_additional_mentions",
     "room_pool_proposals", "room_system_lines", "room_task_schema", "room_visible_to_decisions",
@@ -135,6 +135,9 @@ EXCEPTIONS = {
         "Known gap: an account removed from the trusted accounts is trusted again.",
     ("update_trusted_pool_directly", "room_trusted_pool", "-"):
         "Known gap: an account removed from the trusted accounts is trusted again.",
+    ("disable_room_visible_to", "?", "-"):
+        "A hidden room opened again: the restored room is hidden, with the list of the backup.",
+    ("disable_room_visible_to", "rooms", "visible_to_enabled"): "As above.",
     ("renew_account_session", "account_sessions", "expires_at"): "It only prolongs a live session.",
     ("open_local_owner_session", "account_sessions", "expires_at"):
         "It only prolongs the local owner's session, and leaves a revoked one alone.",

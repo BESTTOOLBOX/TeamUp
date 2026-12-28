@@ -4,11 +4,13 @@ Contract: docs/modules/server-backup.md, "Repair an unterminated last line".
 """
 
 import argparse
+import sys
 from pathlib import Path
 
 from .collaboration import CollaborationError, StorageGuard, ledger_state_offline
 from .private_paths import PrivatePathError, require_windows_private
 from .reconciliation_ledger import (
+    LedgerHead,
     UnterminatedLine,
     finish_unterminated_line,
     remove_unterminated_line,
@@ -59,6 +61,18 @@ _ADVICE = {
 }
 
 
+def require_private_folder(ledger: Path) -> None:
+    """On Windows a saved line gets the access rules of the ledger's folder."""
+    try:
+        require_windows_private(ledger.resolve().parent)
+    except PrivatePathError as exc:
+        raise ValueError(
+            f"{exc.category}: the removed line is saved in the ledger's folder, which is "
+            f"not private to your account. Nothing was changed. Move the ledger and its witness {ledger.name}.head "
+            "together to a private folder first"
+        ) from None
+
+
 def run(args: argparse.Namespace, storage_guard: StorageGuard | None) -> None:
     # Before the database is locked: looking for a line in the database itself would hang.
     if not args.ledger.is_file():
@@ -66,17 +80,17 @@ def run(args: argparse.Namespace, storage_guard: StorageGuard | None) -> None:
     if args.ledger.samefile(args.db):
         raise ValueError("--ledger points to the database, not to the ledger")
     if args.remove is not None:
-        try:  # On Windows the saved line gets the access rules of this folder.
-            require_windows_private(args.ledger.resolve().parent)
-        except PrivatePathError as exc:
-            raise ValueError(
-                f"{exc.category}: the removed line is saved in the ledger's folder, which is "
-                "not private to your account. Nothing was changed. Move the ledger to a "
-                "private folder first"
-            ) from None
+        require_private_folder(args.ledger)
     try:
-        with ledger_state_offline(args.db, storage_guard=storage_guard) as (deployment, applied):
-            print(_repair(args, deployment, applied))
+        with ledger_state_offline(
+            args.db, storage_guard=storage_guard, ledger=args.ledger
+        ) as (deployment, applied, recorded):
+            if recorded.witness_problem is not None:
+                print(
+                    f"Warning: the witness {recorded.witness_problem}. The ledger is checked only "
+                    "against the database.", file=sys.stderr,
+                )
+            print(_repair(args, deployment, applied, recorded.required))
     except CollaborationError as exc:
         if exc.code != "database_busy":
             raise
@@ -85,18 +99,20 @@ def run(args: argparse.Namespace, storage_guard: StorageGuard | None) -> None:
         ) from None
 
 
-def _repair(args: argparse.Namespace, deployment: str, applied: set[str]) -> str:
+def _repair(
+    args: argparse.Namespace, deployment: str, applied: set[str], recorded: tuple[LedgerHead, ...]
+) -> str:
     if args.finish is not None:
         line = finish_unterminated_line(
             args.ledger, expected_deployment_id=deployment, applied=applied,
-            sha256=args.finish.lower(),
+            sha256=args.finish.lower(), recorded=recorded,
         )
         if line is not None:
             return f"{_describe(line)}\nThe missing newline was appended."
     elif args.remove is not None:
         removed = remove_unterminated_line(
             args.ledger, expected_deployment_id=deployment, applied=applied,
-            sha256=args.remove.lower(),
+            sha256=args.remove.lower(), recorded=recorded,
         )
         if removed is not None:
             line, saved = removed
@@ -106,7 +122,7 @@ def _repair(args: argparse.Namespace, deployment: str, applied: set[str]) -> str
             )
     else:
         line = unterminated_line(
-            args.ledger, expected_deployment_id=deployment, applied=applied
+            args.ledger, expected_deployment_id=deployment, applied=applied, recorded=recorded
         )
         if line is not None:
             advice = _ADVICE[line.content].format(sha=line.sha256)
