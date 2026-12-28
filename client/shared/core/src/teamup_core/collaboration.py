@@ -17,7 +17,7 @@ from contextlib import (
     suppress,
 )
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from hashlib import sha256
@@ -36,6 +36,17 @@ from argon2.exceptions import VerifyMismatchError
 
 from . import liveness as _liveness
 from ._command_journal import CommandJournal, JournalEntry, JournalError
+from ._ledger_head import (
+    HeadCheck,
+    LedgerHead,
+    RecordedLedger,
+    WitnessError,
+    applied_all_that_is_missing,
+    read_witness,
+    witness_heads,
+    witness_path,
+    write_witness,
+)
 from ._room_changes import (
     begin_room_change_group,
     cursor_key,
@@ -61,7 +72,13 @@ from .reconciliation_ledger import (
     LedgerEntry,
     ReconciliationLedger,
     ReconciliationLedgerError,
+    UnterminatedLine,
+    describe_head,
+    finish_unterminated_line,
     load_and_verify_ledger,
+    remove_unterminated_line,
+    require_whole,
+    survey_ledger,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -311,6 +328,10 @@ _VISIBLE_TASK = """
     )
 """
 _ROOM_IDLE_MICROS = 24 * 60 * 60 * 1_000_000
+# Time without the Server (room-archive.md#time-without-the-server): how old the record gets
+# before it is renewed, and how much of the time between two records counts at most.
+_RUNNING_RECORD_MICROS = 15 * 1_000_000
+_RUNNING_COUNTED_MICROS = 60 * 1_000_000
 _ROOM_ARCHIVE_BATCH = 100
 # Purge of expired private rooms (room-archive.md#purge-in-bounded-batches-824).
 _PURGE_BATCH_ROWS = 1_000
@@ -2754,11 +2775,65 @@ def _open_refusal(error: BaseException) -> str | None:
     return None
 
 
+def _own_heads(connection: sqlite3.Connection) -> tuple[LedgerHead, ...]:
+    return tuple(
+        LedgerHead(entries, sha256) for entries, sha256 in connection.execute(
+            "SELECT entries, sha256 FROM reconciliation_ledger_heads ORDER BY entries"
+        )
+    )
+
+
+def _accepted_losses(connection: sqlite3.Connection) -> tuple[tuple[LedgerHead, ...], bool]:
+    """The heads that were accepted as lost, and whether that ever left the ledger empty."""
+    rows = [tuple(row) for row in connection.execute(
+        "SELECT entries, sha256, found_entries FROM reconciliation_ledger_losses ORDER BY loss_id"
+    )]
+    lost = dict.fromkeys(LedgerHead(entries, sha256) for entries, sha256, _ in rows if sha256 is not None)
+    return tuple(lost), any(found == 0 for _, _, found in rows)
+
+
+def _with_witness(
+    recorded: RecordedLedger, ledger: Path | None, deployment_id: str
+) -> RecordedLedger:
+    """Read this before the ledger, which may grow in between."""
+    if ledger is None:
+        return recorded
+    try:
+        return replace(recorded, witness=tuple(read_witness(ledger, deployment_id)))
+    except WitnessError as error:
+        return replace(recorded, witness_problem=str(error))
+
+
+@dataclass(frozen=True)
+class _LostEntries:
+    """A loss of ledger entries that the operator accepts for good (#816)."""
+
+    heads: tuple[LedgerHead, ...]  # none if only an applied decision shows the loss
+    found: LedgerHead
+    decisions: frozenset[str]  # the digests that the database has noted and the ledger lacks
+    proven: bool  # the database has applied every lost entry itself
+    shared: int  # the ledger still begins with this many entries of the database's own ledger
+
+    @property
+    def described(self) -> str:
+        if not self.heads:
+            return "Expected: decisions that this database has applied. " + self._found
+        expected = max(self.heads, key=lambda head: head.entries)
+        return f"Expected: it begins with {describe_head(expected)}. {self._found}"
+
+    @property
+    def _found(self) -> str:
+        return f"Found: {describe_head(self.found)}."
+
+
 @contextmanager
 def ledger_state_offline(
-    db_path: str | Path, *, storage_guard: StorageGuard | None = None
-) -> Iterator[tuple[str, set[str]]]:
-    """The deployment ID and the digests of the applied ledger decisions of a stopped Server.
+    db_path: str | Path, *, storage_guard: StorageGuard | None = None, ledger: Path | None = None
+) -> Iterator[tuple[str, set[str], RecordedLedger]]:
+    """What the database of a stopped Server knows of its ledger.
+
+    That is its deployment ID, the digests of the ledger decisions it has applied, and what it
+    and the witness beside ``ledger`` have recorded about the ledger.
 
     Until the block ends no other process can open the database. The database and its WAL
     are not changed, unlike when ``Collaboration`` opens them (server-backup.md, #904).
@@ -2807,7 +2882,12 @@ def ledger_state_offline(
                         "SELECT digest FROM room_visible_to_decisions"
                     )
                 } if "room_visible_to_decisions" in tables else set()
-                yield deployment_id, applied
+                if "access_decisions" in tables:
+                    applied |= {digest for (digest,) in connection.execute("SELECT digest FROM access_decisions")}
+                recorded = (  # One from before this release has recorded nothing.
+                    _own_heads(connection), *_accepted_losses(connection)
+                ) if {"reconciliation_ledger_heads", "reconciliation_ledger_losses"} <= tables else ((), (), False)
+                yield deployment_id, applied, _with_witness(RecordedLedger(*recorded), ledger, deployment_id)
                 connection.execute("ROLLBACK")
         except sqlite3.Error as error:
             refusal = _open_refusal(error)
@@ -2979,6 +3059,8 @@ class Collaboration:
         self._storage_release_failed = False
         # The Server's idle connection; see hold_database_open.
         self._serving = False
+        # Whether write transactions keep the record of the running time; see leave_out_time_off.
+        self._records_running = False
         self._held_connection: sqlite3.Connection | None = None
         self._checkpoint_due = False
         self._checkpointed_at = monotonic()
@@ -3004,10 +3086,15 @@ class Collaboration:
         self._live_ledger: ReconciliationLedger | None = None
         # Set while this context replays a ledger, see _without_ledger.
         self._replaying: ContextVar[bool] = ContextVar("ledger_replaying", default=False)
+        self._witness_failed = False
+        # Set by the start that recorded the ledger for the first time (#816).
+        self.ledger_recorded: str | None = None
         self._deployment_id: str = ""
         self._write_lock = Lock()
         # The running write turn: its method's name and its monotonic start.
         self._write_turn: tuple[str, float] | None = None
+        # In a write transaction of a serving Server, the one time that everything in it uses.
+        self._transaction_time: ContextVar[datetime | None] = ContextVar("transaction_time", default=None)
         self._command_transaction: ContextVar[_CommandTransaction | None] = ContextVar(
             "room_command_transaction", default=None
         )
@@ -3113,6 +3200,25 @@ class Collaboration:
                     reconciled_seq INTEGER NOT NULL,
                     ledger_digest TEXT NOT NULL,
                     reconciled_at TEXT NOT NULL
+                )
+            """)
+            # Older releases ignore both, so the schema version does not change (#816). Every
+            # entry between the lowest and the highest head was decided by this database.
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS reconciliation_ledger_heads (
+                    entries INTEGER PRIMARY KEY,
+                    sha256 TEXT NOT NULL
+                )
+            """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS reconciliation_ledger_losses (
+                    loss_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    accepted_at TEXT NOT NULL,
+                    entries INTEGER,
+                    sha256 TEXT,
+                    found_entries INTEGER NOT NULL,
+                    found_sha256 TEXT NOT NULL,
+                    proven INTEGER NOT NULL
                 )
             """)
             connection.execute("""
@@ -3372,6 +3478,15 @@ class Collaboration:
                 connection.execute("PRAGMA user_version = 19")
             self._migrate_access_decisions(connection)
             self._migrate_room_visibility(connection)
+            # An earlier release ignores this table, so the schema version stays.
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS server_running (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    recorded_us INTEGER NOT NULL
+                )
+                """
+            )
             if version < 20:
                 # A binary that predates hidden rooms would list them in the directory,
                 # so it must refuse this database (room-visibility.md#migration).
@@ -3414,16 +3529,107 @@ class Collaboration:
             self._live_ledger = ReconciliationLedger(
                 self._reconciliation_ledger_path, self._deployment_id
             )
+            self._adopt_ledger(self._reconciliation_ledger_path)
+
+    def _adopt_ledger(self, path: Path) -> None:
+        """Refuse a ledger that lost entries; otherwise record what it holds (#816).
+
+        The ledger is read without the write lock. If somebody records a decision in the
+        meantime, look again.
+        """
+        while True:
             # The database first, then the ledger. A decision is written to the ledger before
             # it commits, so one made by another process in between is in the later read.
             with self._transaction() as connection:
-                applied = self._applied_decisions(connection)
-            self._require_ledger_holds_decisions(
-                applied,
-                load_and_verify_ledger(
-                    self._reconciliation_ledger_path, expected_deployment_id=self._deployment_id
-                ) if self._reconciliation_ledger_path.exists() else [],
+                applied, recorded = self._applied_decisions(connection), self._recorded_ledger(connection, path)
+            check, exists = HeadCheck(recorded.required), path.exists()
+            entries = load_and_verify_ledger(
+                path, expected_deployment_id=self._deployment_id, check=check
+            ) if exists else []
+            self._require_whole_ledger(path, applied, entries, check, exists=exists)
+            heads = witness_heads(check.head, recorded.losses)
+            if recorded.own[-1:] == (check.head,) and list(recorded.witness) == heads and not recorded.witness_problem:
+                return
+            with self._transaction(write=True) as connection:
+                if self._recorded_ledger(connection, path) != recorded:
+                    continue
+                if recorded.own[-1:] != (check.head,):
+                    self._set_heads(connection, [check.head])
+                self._write_witness(path, heads, recorded.witness_problem)
+            break
+        if not recorded.own:
+            if not exists:
+                _LOGGER.warning(
+                    "The reconciliation ledger %s does not exist. A new one starts with 0 entries. If this "
+                    "deployment already has a ledger, stop the Server now and correct --reconciliation-ledger.",
+                    path,
+                )
+            else:
+                self.ledger_recorded = f"Recorded the reconciliation ledger {path}: {describe_head(check.head)}"
+
+    def _recorded_ledger(self, connection: sqlite3.Connection, ledger: Path) -> RecordedLedger:
+        return _with_witness(
+            RecordedLedger(_own_heads(connection), *_accepted_losses(connection)), ledger, self._deployment_id
+        )
+
+    @staticmethod
+    def _set_heads(connection: sqlite3.Connection, heads: Iterable[LedgerHead]) -> None:
+        connection.execute("DELETE FROM reconciliation_ledger_heads")
+        connection.executemany(
+            "INSERT INTO reconciliation_ledger_heads (entries, sha256) VALUES (?, ?)",
+            [(head.entries, head.sha256) for head in heads],
+        )
+
+    @staticmethod
+    def _record_loss(connection: sqlite3.Connection, lost: _LostEntries, now_text: str) -> None:
+        """One row for each head that is lost for good; one without a head if none was recorded."""
+        heads: list[LedgerHead | None] = [*lost.heads] or [None]
+        connection.executemany(
+            """
+            INSERT INTO reconciliation_ledger_losses
+                (accepted_at, entries, sha256, found_entries, found_sha256, proven)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    now_text, None if head is None else head.entries, None if head is None else head.sha256,
+                    lost.found.entries, lost.found.sha256, lost.proven,
+                )
+                for head in heads
+            ],
+        )
+
+    @staticmethod
+    def _holds_hidden_room(connection: sqlite3.Connection) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM rooms WHERE visible_to_enabled = 1 AND purged_at IS NULL LIMIT 1"
+        ).fetchone() is not None
+
+    def _write_witness(self, ledger: Path, heads: list[LedgerHead], problem: str | None = None) -> None:
+        """Best effort: a witness that is behind is still true and refuses nothing."""
+        kept, failure = None, None
+        if heads:
+            try:
+                kept = write_witness(ledger, self._deployment_id, heads)
+            except OSError as error:
+                failure = error.strerror or str(error)
+        if problem is not None or kept is not None:
+            done = (
+                f"The witness was kept as {kept}, and a new one is written" if kept is not None
+                else f"The witness was left as it is{'' if failure is None else f', and it could not be written: {failure}'}"
             )
+            _LOGGER.warning(
+                "The witness %s. It cannot show whether the ledger lost entries that are newer than this "
+                "database. The ledger was checked only against the database. %s.",
+                problem or f"{witness_path(ledger)} proved nothing", done,
+            )
+        elif failure is not None and not self._witness_failed:
+            _LOGGER.warning(
+                "The witness %s could not be written: %s. Decisions go on without it. Until it can be "
+                "written, a loss of entries that are newer than a backup is not noticed.",
+                witness_path(ledger), failure,
+            )
+        self._witness_failed = failure is not None
 
     @property
     def _reconciliation_ledger(self) -> ReconciliationLedger | None:
@@ -3450,8 +3656,8 @@ class Collaboration:
     def has_used_ledger(self) -> bool:
         """Whether this database shows that its deployment keeps a reconciliation ledger.
 
-        False proves nothing: only hidden-room decisions, recorded access decisions and a
-        reconciled restore leave a trace.
+        False proves nothing: a release before #816 leaves a trace only of hidden-room
+        decisions, recorded access decisions and a reconciled restore.
         """
         with self._transaction() as connection:
             return connection.execute(
@@ -3459,6 +3665,7 @@ class Collaboration:
                 SELECT EXISTS (SELECT 1 FROM room_visible_to_decisions)
                     OR EXISTS (SELECT 1 FROM access_decisions)
                     OR EXISTS (SELECT 1 FROM reconciliation_attestations)
+                    OR EXISTS (SELECT 1 FROM reconciliation_ledger_heads)
                 """
             ).fetchone()[0] == 1
 
@@ -3478,10 +3685,39 @@ class Collaboration:
         if not self._hidden_rooms_supported():
             raise CollaborationError("conflict", reason="reconciliation_ledger_required")
 
-    def _record_ledger(self, kind: str, payload: dict[str, object], recorded_at: str) -> None:
+    def _record_ledger(
+        self, kind: str, payload: dict[str, object], recorded_at: str, connection: sqlite3.Connection
+    ) -> None:
         """Append one decision, if a ledger is kept."""
         if self._reconciliation_ledger is not None:
-            self._reconciliation_ledger.append(kind, payload, recorded_at)
+            self._append_decision(connection, kind, payload, recorded_at)
+
+    def _append_decision(
+        self, connection: sqlite3.Connection, kind: str, payload: dict[str, object], recorded_at: str
+    ) -> LedgerEntry:
+        """Append one decision, and record the ledger's new head beside it and in this transaction.
+
+        Every entry goes this way. A ledger that lost entries is refused, or the new head
+        would hide the loss (server-backup.md#a-ledger-that-lost-entries-816).
+        """
+        assert self._reconciliation_ledger is not None
+        present = tuple(
+            LedgerHead(row["entries"], row["sha256"]) for row in connection.execute(
+                "SELECT entries, sha256 FROM reconciliation_ledger_heads ORDER BY entries DESC LIMIT 1"
+            )
+        )
+        check = HeadCheck(present)
+        entry = self._reconciliation_ledger.append(kind, payload, recorded_at, check=check)
+        self._write_witness(
+            self._reconciliation_ledger.path, witness_heads(check.head, _accepted_losses(connection)[0])
+        )
+        if present != (check.before,):  # an older release, or a failed transaction, wrote more
+            self._set_heads(connection, [check.before])
+        connection.execute(
+            "INSERT INTO reconciliation_ledger_heads (entries, sha256) VALUES (?, ?)",
+            (check.head.entries, check.head.sha256),
+        )
+        return entry
 
     def _record_access_ended(
         self, connection: sqlite3.Connection, kind: str, payload: dict[str, object]
@@ -3493,7 +3729,7 @@ class Collaboration:
         """
         if self._record_access_decisions and self._reconciliation_ledger is not None:
             self._note_access_decision(
-                connection, self._reconciliation_ledger.append(kind, payload, self._now())
+                connection, self._append_decision(connection, kind, payload, self._now())
             )
 
     @staticmethod
@@ -3517,7 +3753,7 @@ class Collaboration:
         )
 
     def _undecided_access(
-        self, connection: sqlite3.Connection, entries: list[LedgerEntry]
+        self, connection: sqlite3.Connection, entries: list[LedgerEntry], shared: int
     ) -> set[int]:
         """The access decisions that this database does not hold, by sequence number.
 
@@ -3534,11 +3770,17 @@ class Collaboration:
             for row in connection.execute("SELECT * FROM access_decisions")
         }
         undecided: set[int] = set()
+        # A noted entry that the ledger has lost (#816) came after the first ``shared`` entries,
+        # which the database's own ledger began with too. Nothing shows its order to the others:
+        # they can be newer, if the ledger went on after the loss. So those are applied, and all
+        # of them if no recorded head is left.
+        digests = {entry.digest for entry in entries}
+        lost = {subject for subject, digest in noted.items() if digest not in digests}
         held: set[tuple[str, str, str]] = set()
         for entry in reversed(entries):
             if entry.kind in _ACCESS_DECISION_KINDS:
                 subject = self._access_subject(entry)
-                if noted.get(subject) == entry.digest:
+                if noted.get(subject) == entry.digest or subject in lost and entry.seq <= shared:
                     held.add(subject)
                 if subject not in held:
                     undecided.add(entry.seq)
@@ -3556,8 +3798,7 @@ class Collaboration:
         applied on a restore, which fails closed. Returns the ledger sequence number.
         """
         self._require_visibility_ledger()
-        assert self._reconciliation_ledger is not None
-        entry = self._reconciliation_ledger.append(kind, payload, recorded_at)
+        entry = self._append_decision(connection, kind, payload, recorded_at)
         self._note_visibility_decision(connection, room_id, entry)
         return entry.seq
 
@@ -3601,25 +3842,42 @@ class Collaboration:
         )
 
     @staticmethod
-    def _applied_decisions(connection: sqlite3.Connection) -> set[str]:
+    def _applied_decisions(connection: sqlite3.Connection) -> dict[str, str]:
+        """The digest of each ledger decision that this database has noted, and its table."""
         return {
-            row["digest"] for row in connection.execute("SELECT digest FROM room_visible_to_decisions")
+            row["digest"]: row["source"] for row in connection.execute(
+                "SELECT digest, 'room' AS source FROM room_visible_to_decisions "
+                "UNION ALL SELECT digest, 'access' FROM access_decisions"
+            )
         }
 
     @staticmethod
-    def _require_ledger_holds_decisions(applied: set[str], entries: list[LedgerEntry]) -> None:
-        """Refuse a ledger that lacks a hidden-room decision this database applied.
+    def _require_whole_ledger(
+        path: Path, applied: Mapping[str, str], entries: list[LedgerEntry], check: HeadCheck, *,
+        exists: bool = True,
+    ) -> None:
+        """Refuse a ledger that lacks a decision this database applied, or a recorded head.
 
         Such a ledger was replaced or cut back. Entries are matched by digest, so a
         different entry with the same sequence number does not pass. Going on with it
         would let a restore skip, or never see, a revoke or a fence.
         """
-        if applied - {entry.digest for entry in entries}:
+        lacking = {applied[digest] for digest in applied.keys() - {entry.digest for entry in entries}}
+        advice = (
+            "The ledger file was replaced or cut back. Use this deployment's original ledger file, or "
+            'read "A ledger that is lost for good" in the Server backup guide.'
+        )
+        if "room" in lacking:
             raise ReconciliationLedgerError(
                 "Reconciliation blocked: this database holds hidden-room decisions (visible_to) "
-                "that the reconciliation ledger does not contain. The ledger file was replaced "
-                "or cut back. Use this deployment's original ledger file. A Server started without "
+                f"that the reconciliation ledger does not contain. {advice} A Server started without "
                 "--reconciliation-ledger keeps hidden rooms readable and closed to changes."
+            )
+        require_whole(path, check, exists=exists)
+        if lacking:
+            raise ReconciliationLedgerError(
+                "Reconciliation blocked: this database holds access decisions that the reconciliation "
+                f"ledger does not contain. {advice}"
             )
 
     def _migrate_room_leadership(self, connection: sqlite3.Connection) -> None:
@@ -4430,6 +4688,97 @@ class Collaboration:
         if connection is not None:
             connection.close()
 
+    def leave_out_time_off(self) -> None:
+        """Move the room deadlines by the time without the Server, now and from here on.
+
+        The Server calls this before it serves, and an offline command before it judges a
+        room. From then on every write transaction does the same before anything else
+        (room-archive.md#time-without-the-server).
+        """
+        self._records_running = True
+        with self._transaction(write=True):
+            pass  # The transaction itself does the work.
+
+    def _keep_running_record(self, connection: sqlite3.Connection) -> None:
+        now_us = _utc_micros(self._now_datetime())
+        record = connection.execute("SELECT recorded_us FROM server_running").fetchone()
+        last_us = self._last_trace_of_running(connection, now_us) if record is None else record[0]
+        passed = 0 if last_us is None else now_us - last_us
+        if record is not None and -_RUNNING_COUNTED_MICROS <= passed < _RUNNING_RECORD_MICROS:
+            return
+        time_off = passed if passed < 0 else max(0, passed - _RUNNING_COUNTED_MICROS)
+        if time_off:
+            self._move_room_deadlines(connection, time_off, now_us)
+        self._write_running_record(connection, now_us)
+
+    @staticmethod
+    def _write_running_record(connection: sqlite3.Connection, now_us: int) -> None:
+        connection.execute(
+            "INSERT INTO server_running VALUES (1, ?) "
+            "ON CONFLICT (singleton) DO UPDATE SET recorded_us = excluded.recorded_us",
+            (now_us,),
+        )
+
+    @staticmethod
+    def _last_trace_of_running(connection: sqlite3.Connection, now_us: int) -> int | None:
+        """When an earlier release, which kept no record, last ran as far as the data shows."""
+        return connection.execute(
+            """
+            SELECT MAX(at) FROM (
+                SELECT MAX(observed_at) AS at FROM leadership_heartbeats WHERE observed_at <= ?1
+                UNION ALL SELECT teamup_expiry_micros(at) FROM (
+                    SELECT at FROM room_log ORDER BY log_id DESC LIMIT 1)
+                UNION ALL SELECT teamup_expiry_micros(created_at) FROM (
+                    SELECT created_at FROM messages ORDER BY message_id DESC LIMIT 1)
+            ) WHERE at <= ?1
+            """,
+            (now_us,),
+        ).fetchone()[0]
+
+    @staticmethod
+    def _move_room_deadlines(connection: sqlite3.Connection, time_off: int, now_us: int) -> None:
+        """Move the four room deadlines by ``time_off``, which is negative after a step back.
+
+        A move forward makes no deadline earlier, and none later than its full time from now.
+        """
+        def moved(column: str) -> str:
+            return f"CASE WHEN ?1 < 0 THEN {column} + ?1 ELSE MAX({column}, MIN({column} + ?1, ?2)) END"
+
+        connection.execute(
+            f"UPDATE rooms SET last_chat_at = {moved('last_chat_at')} WHERE archived_at IS NULL",
+            (time_off, now_us),
+        )
+        connection.execute(
+            f"UPDATE rooms SET leadership_grace_deadline_us = {moved('leadership_grace_deadline_us')} "
+            "WHERE archived_at IS NULL AND leadership_grace_deadline_us IS NOT NULL",
+            (time_off, now_us + _PRIVATE_GRACE_MICROS),
+        )
+        # Without the old offer the leader is told of the new deadline.
+        connection.execute(
+            f"UPDATE child_rooms SET expires_us = {moved('expires_us')}, "
+            "offered_epoch = NULL, offered_member_id = NULL "
+            "WHERE room_id IN (SELECT room_id FROM rooms WHERE archived_at IS NULL)",
+            (time_off, now_us + _CHILD_LEASE // timedelta(microseconds=1)),
+        )
+        # A negative deadline belongs to a purge that has begun. A step back can only make one
+        # negative that had passed already, and a passed deadline stays passed.
+        waiting = "archived_at IS NOT NULL AND purged_at IS NULL AND production_expires_us > 0"
+        connection.execute(
+            f"UPDATE rooms SET production_expires_us = {moved('production_expires_us')} WHERE {waiting}",
+            (time_off, now_us + _PRIVATE_PRODUCTION_RETENTION_MICROS),
+        )
+        connection.create_function(
+            "teamup_rfc3339", 1, lambda at: _rfc3339(_EPOCH + timedelta(microseconds=at)), deterministic=True
+        )
+        connection.execute(
+            f"""
+            UPDATE room_control_notices SET expires_at = teamup_rfc3339(r.production_expires_us),
+                detail = json_set(detail, '$.production_expires_at', teamup_rfc3339(r.production_expires_us))
+            FROM (SELECT room_id, production_expires_us FROM rooms WHERE {waiting}) AS r
+            WHERE room_control_notices.room_id = r.room_id AND kind = 'private_room_closed'
+            """
+        )
+
     def hold_database_open(self) -> None:
         """Server startup: keep one idle connection open until ``close``.
 
@@ -4631,6 +4980,7 @@ class Collaboration:
             self._take_write_turn() if write else nullcontext(),
             closing(connection),
         ):
+            fixed_time = None
             try:
                 if write:
                     self._verify_storage()
@@ -4641,6 +4991,10 @@ class Collaboration:
                 grouped = write and self._room_changes_ready
                 if grouped:
                     begin_room_change_group(connection, self._new_id)
+                if write and self._records_running:
+                    # A computer that sleeps after the record is read must not judge a room by the later time.
+                    fixed_time = self._transaction_time.set(self._now_datetime())
+                    self._keep_running_record(connection)
                 yield connection
                 if grouped:
                     end_room_change_group(connection)
@@ -4661,6 +5015,9 @@ class Collaboration:
             except BaseException:
                 connection.rollback()
                 raise
+            finally:
+                if fixed_time is not None:
+                    self._transaction_time.reset(fixed_time)
 
     @contextmanager
     def _take_write_turn(self) -> Iterator[None]:
@@ -4715,6 +5072,8 @@ class Collaboration:
         return self._id_factory(f"{purpose}:{index}")
 
     def _now_datetime(self) -> datetime:
+        if fixed := self._transaction_time.get():
+            return fixed
         value = self._clock()
         if value.tzinfo is None:
             value = value.replace(tzinfo=UTC)
@@ -5049,7 +5408,7 @@ class Collaboration:
                 if revoked is None:
                     raise CollaborationError("not_found")
                 if record_missing:
-                    self._record_missing_disable(revoked, username)
+                    self._record_missing_disable(connection, revoked, username)
                 return
             owner_id = account["owner_id"]
             if operator_token is not None and self._is_operator(connection, owner_id):
@@ -5060,7 +5419,9 @@ class Collaboration:
             self._purge_account_record(connection, owner_id, username, now_dt, now_text, notified)
         self._notify(notified)
 
-    def _record_missing_disable(self, revoked: sqlite3.Row, username: str) -> None:
+    def _record_missing_disable(
+        self, connection: sqlite3.Connection, revoked: sqlite3.Row, username: str
+    ) -> None:
         """Write the entry of an already disabled account, unless the ledger holds one.
 
         Its ID and name are never used again, so the late entry cannot hit another account.
@@ -5084,6 +5445,7 @@ class Collaboration:
                 "disabled_at": revoked["revoked_at"],
             },
             self._now(),
+            connection,
         )
 
     def _purge_account_record(
@@ -5219,6 +5581,7 @@ class Collaboration:
             "account_disabled",
             {"owner_id": owner_id, "username": username, "disabled_at": now_text},
             now_text,
+            connection,
         )
         connection.execute("DELETE FROM room_pool_proposals WHERE lead_owner_id = ?", (owner_id,))
         connection.execute("DELETE FROM access_decisions WHERE subject_id = ?", (owner_id,))
@@ -9789,6 +10152,7 @@ class Collaboration:
                         "resolved_at": now_text,
                     },
                     now_text,
+                    connection,
                 )
 
             self._apply_join(connection, room_id, member_id, consumed_invitation_id, now_us, notified)
@@ -10134,12 +10498,14 @@ class Collaboration:
     def _hidden_before(self, connection: sqlite3.Connection, room_id: str) -> bool:
         """Whether a restore can bring an open room back hidden: its root was hidden once.
 
+        Once a loss was accepted (#816), the note about that can be among the lost ones.
         A Server without its ledger can record nothing, and a removal is not refused for it.
         """
         return self._hidden_rooms_supported() and connection.execute(
             """
             SELECT 1 FROM room_visible_to_decisions
-            WHERE room_id = ? AND kind IN ('visible_to_enabled', 'visible_to_trusted') LIMIT 1
+            WHERE room_id = ? AND kind IN ('visible_to_enabled', 'visible_to_trusted')
+            UNION ALL SELECT 1 FROM reconciliation_ledger_losses LIMIT 1
             """,
             (_visible_root(connection, room_id),),
         ).fetchone() is not None
@@ -10967,6 +11333,7 @@ class Collaboration:
                     "resolved_at": resolved_at,
                 },
                 resolved_at,
+                connection,
             )
 
     def _end_room_membership(
@@ -11034,6 +11401,7 @@ class Collaboration:
                 "revoked_at": revoked_at,
             },
             revoked_at,
+            connection,
         )
         connection.execute(
             """
@@ -11713,6 +12081,7 @@ class Collaboration:
                         **({"frozen_visible_to": frozen_visible} if frozen_visible is not None else {}),
                     },
                     now,
+                    connection,
                 )
                 # Close any live private children in the same transition without rolling up work into the closing parent.
                 live_children = connection.execute(
@@ -12882,13 +13251,17 @@ class Collaboration:
 
     @staticmethod
     def _counting_conversions(
-        connection: sqlite3.Connection, room_id: str, entries: list[LedgerEntry]
+        connection: sqlite3.Connection, room_id: str, entries: list[LedgerEntry], lost: _LostEntries | None
     ) -> list[LedgerEntry]:
         """Which of a room's conversions that this snapshot has not applied decide its list.
 
         Over a hidden room only one from after that hidden period: the live room must have been
         opened in between, which no entry says. An entry that a later one replaces is history
         (room-visibility.md#a-room-that-was-opened-and-hidden-again).
+
+        A noted hiding that the ledger has lost (#816) is later than the entries that the
+        database's own ledger began with too. One after those cannot name it in ``replaces``,
+        and can be newer, so for that one it does not count.
         """
         if _visible_to_enabled(connection, room_id):
             noted = {row["digest"]: row["ledger_seq"] for row in connection.execute(
@@ -12898,15 +13271,20 @@ class Collaboration:
                 """,
                 (room_id,),
             )}
-            entries = [
-                entry for entry in entries
-                if (
-                    noted.keys() <= set(entry.payload["replaces"]) if "replaces" in entry.payload
-                    # The first release that hides rooms does not say what it replaces. An
-                    # attempt that failed before the room was hidden has a lower number.
-                    else entry.seq > max(noted.values(), default=0)
-                )
-            ]
+            known = noted if lost is None else {
+                digest: seq for digest, seq in noted.items() if digest not in lost.decisions
+            }
+
+            def is_later(entry: LedgerEntry) -> bool:
+                if lost is not None and entry.seq <= lost.shared and known != noted:
+                    return False
+                if "replaces" in entry.payload:
+                    return known.keys() <= set(entry.payload["replaces"])
+                # The first release that hides rooms does not say what it replaces. An
+                # attempt that failed before the room was hidden has a lower number.
+                return entry.seq > max(known.values(), default=0)
+
+            entries = [entry for entry in entries if is_later(entry)]
         replaced = {digest for entry in entries for digest in entry.payload.get("replaces", ())}
         return [entry for entry in entries if entry.digest not in replaced]
 
@@ -13272,22 +13650,271 @@ class Collaboration:
             "trust_from_backup": trust_from_backup,
         }
 
+    def _survey_loss(
+        self, path: Path, recorded: RecordedLedger, applied: Mapping[str, str], hidden: bool,
+        warn: Callable[[str], None],
+    ) -> _LostEntries:
+        """What an incomplete ledger lacks. Says what will end, then mends a torn last line.
+
+        A complete ledger is refused, so that the option cannot stay in a script.
+        """
+        check = HeadCheck((*recorded.required, *recorded.own))
+        digests, line = survey_ledger(path, expected_deployment_id=self._deployment_id, check=check)
+        gone = set(check.missing)
+        missing = [head for head in dict.fromkeys(recorded.required) if head in gone]
+        if line is not None and line.content == "newer":
+            raise ReconciliationLedgerError(
+                "Reconciliation blocked: the last line of the ledger was written by a newer release. "
+                "Use that release or a later one. Nothing was changed."
+            )
+        lacking = frozenset(applied.keys() - digests)
+        if not missing and not lacking and (digests or not hidden or recorded.accepted_empty):
+            raise ReconciliationLedgerError(
+                "Reconciliation blocked: no recorded entry is missing from the ledger, but its last line has no "
+                "newline. Run teamup-server repair-ledger. Nothing was changed."
+                if line is not None else
+                "Reconciliation blocked: the ledger is complete, so there is no loss to accept. Nothing was "
+                "changed. Run the command again without --accept-incomplete-ledger."
+            )
+        # ``check`` has counted a whole last record that lacks only its newline, with the newline.
+        # So its head is also the head after the mending below.
+        lost = _LostEntries(
+            tuple(missing), check.head, lacking,
+            applied_all_that_is_missing(recorded.own, recorded.witness, missing, check.head),
+            max((head.entries for head in recorded.own if head not in gone), default=0),
+        )
+        if not lost.proven:
+            warn(
+                f"Warning: this ledger lacks entries. {lost.described} What was decided in the lost ones is "
+                "not known: accounts that were disabled, members who were removed, access that was ended, "
+                "invitations that ended, private rooms that were closed or made private, rooms that were "
+                "hidden. This command now ends all passwords, sessions, member connections, grants and "
+                f"invitations in {self._db_path}, and the memberships in private rooms of everybody who is "
+                "not trusted there, also if this is the live database.\n"
+                "DEADLINE: each private room closes in 24 hours, a linked room in 5 hours, and its content is "
+                "deleted 24 hours after that, unless a trusted person takes it over before. Start the Server "
+                "soon, and do this for each private room in rooms_to_check: reset the password of one trusted "
+                "account, sign in, connect its agent, recover the leadership of the room (recover-leadership), "
+                "and post a message.\n"
+                "Enrollment keys in TEAMUP_ENROLLMENT_KEYS are not ended, because they are in the Server's "
+                "environment. If the Server has any, replace them before it starts."
+            )
+        if line is not None:
+            self._mend_last_line(path, line, warn)
+        return lost
+
+    def _mend_last_line(self, path: Path, line: UnterminatedLine, warn: Callable[[str], None]) -> None:
+        if line.content == "record":
+            finish_unterminated_line(
+                path, expected_deployment_id=self._deployment_id, applied=frozenset(), sha256=line.sha256
+            )
+            return
+        removed = remove_unterminated_line(
+            path, expected_deployment_id=self._deployment_id, applied=frozenset(), sha256=line.sha256
+        )
+        if removed is not None:
+            warn(f"The unfinished last line of the ledger was removed. It is saved in {removed[1]}")
+
+    def _end_all_access(
+        self, connection: sqlite3.Connection, now_us: int, now_text: str, notified: set[str]
+    ) -> None:
+        """End whatever an unknown lost entry could have ended.
+
+        It goes by what the database holds, never by a list of entry kinds. A private room
+        keeps the members of the accounts that it trusts, or nobody could keep it open.
+        """
+        for account in connection.execute("SELECT owner_id FROM accounts").fetchall():
+            self._revoke_account_sessions(connection, account["owner_id"])
+        connection.execute("UPDATE accounts SET password_digest = ''")
+        for table in sorted({statement.split()[2] for statement in _GRANT_ENDS.values()}):
+            connection.execute(f"DELETE FROM {table}")
+        for member in connection.execute(
+            "SELECT member_id FROM member_bindings JOIN members USING (member_id) WHERE bound = 1 AND retired = 0"
+        ).fetchall():
+            binding = _binding_row(connection, member["member_id"])
+            self._unbind(connection, binding, binding["binding_epoch"] + 1, now_text)
+            notified.add(member["member_id"])
+        connection.execute(
+            "UPDATE room_invitations SET status = 'revoked', resolved_at = ? WHERE status = 'pending'", (now_text,)
+        )
+        for room in connection.execute(
+            "SELECT DISTINCT room_id FROM room_visible_to JOIN rooms USING (room_id) WHERE archived_at IS NULL"
+        ).fetchall():
+            root = room["room_id"]
+            trusted = {
+                owner for each in self._visible_family(connection, root)
+                for owner in self._trusted_owners(connection, each)
+            }
+            for listed in connection.execute(
+                "SELECT owner_id FROM room_visible_to WHERE room_id = ?", (root,)
+            ).fetchall():
+                if listed["owner_id"] not in trusted:
+                    connection.execute(
+                        "DELETE FROM room_visible_to WHERE room_id = ? AND owner_id = ?", (root, listed["owner_id"])
+                    )
+                    self._revoke_in_closed_rooms(connection, root, listed["owner_id"])
+        for room in connection.execute(
+            "SELECT room_id FROM rooms WHERE visibility = 'private' AND archived_at IS NULL ORDER BY room_id"
+        ).fetchall():
+            room_id = room["room_id"]
+            state = _room_leader(connection, room_id)
+            if state is not None and state["leader_member_id"] is not None and not _is_trusted_member(
+                connection, room_id, state["leader_member_id"]
+            ):
+                self._departing_room_leader(connection, state, notified, reason="pool_changed")
+            connection.execute(
+                """
+                DELETE FROM room_members WHERE room_id = ?1 AND member_id NOT IN (
+                    SELECT member_id FROM members JOIN room_trusted_pool AS p USING (owner_id) WHERE p.room_id = ?1
+                )
+                """,
+                (room_id,),
+            )
+            notified.update(self._reconcile_room_roles(connection, room_id, now_us, cause="restore_reconcile"))
+
+    def _open_rooms_to_check(
+        self, connection: sqlite3.Connection, also: set[str], trust_recorded: set[str]
+    ) -> list[dict]:
+        """Every open room, and those of ``also``, after a loss that nobody can look up."""
+        found = []
+        for room in connection.execute(
+            """
+            SELECT room_id, name, visibility, visible_to_enabled, archived_at, last_chat_at, c.expires_us
+            FROM rooms LEFT JOIN child_rooms AS c USING (room_id)
+            WHERE archived_at IS NULL OR room_id IN (SELECT value FROM json_each(?)) ORDER BY room_id
+            """,
+            (json.dumps(sorted(also)),),
+        ).fetchall():
+            closes_us = room["expires_us"] or room["last_chat_at"] + _ROOM_IDLE_MICROS
+            found.append({
+                **self._private_room_to_check(connection, room["room_id"], room["room_id"] not in trust_recorded),
+                "name": room["name"], "visibility": room["visibility"],
+                "visible_to_enabled": bool(room["visible_to_enabled"]),
+                **({"closes_at": _rfc3339(_EPOCH + timedelta(microseconds=closes_us))}
+                   if room["archived_at"] is None else {}),
+            })
+        return found
+
+    @staticmethod
+    def _attest(connection: sqlite3.Connection, entries: list[LedgerEntry], now_text: str) -> None:
+        """Note that this database holds every one of these entries."""
+        seq, digest = (entries[-1].seq, entries[-1].digest) if entries else (0, "")
+        connection.execute(
+            """
+            INSERT INTO reconciliation_attestations (reconciled_seq, ledger_digest, reconciled_at)
+            VALUES (?, ?, ?)
+            """,
+            (seq, digest, now_text),
+        )
+
+    def _forget_lost_decisions(
+        self, connection: sqlite3.Connection, entries: list[LedgerEntry], lost: _LostEntries
+    ) -> None:
+        """Take back the notes of decisions that the ledger lacks, or the next start refuses it.
+
+        A noted access decision proves that the earlier ones about the same subject are held
+        too, so the last of those that the ledger still has takes its place.
+        """
+        digests = json.dumps(sorted(lost.decisions))
+        hidden = {
+            row["room_id"] for row in connection.execute(
+                "DELETE FROM room_visible_to_decisions WHERE digest IN (SELECT value FROM json_each(?)) "
+                "RETURNING room_id, kind", (digests,),
+            ).fetchall() if row["kind"] in ("visible_to_enabled", "visible_to_trusted")
+        }
+        forgotten = {
+            (row["subject_id"], row["access"], row["room_id"]) for row in connection.execute(
+                """
+                DELETE FROM access_decisions WHERE digest IN (SELECT value FROM json_each(?))
+                RETURNING subject_id, access, room_id
+                """,
+                (digests,),
+            ).fetchall()
+        }
+        for entry in entries:
+            # Over a hidden room, an older hiding that was never applied would count as a later one
+            # without the lost note. Over an open room it counts anyway, and has to: a note
+            # would skip it (room-visibility.md#a-room-that-was-opened-and-hidden-again).
+            if (
+                entry.kind == "visible_to_enabled" and entry.payload["room_id"] in hidden
+                and _visible_to_enabled(connection, str(entry.payload["room_id"]))
+            ):
+                self._note_visibility_decision(connection, str(entry.payload["room_id"]), entry)
+            if entry.kind in _ACCESS_DECISION_KINDS and self._access_subject(entry) in forgotten:
+                self._note_access_decision(connection, entry)
+
     def reconcile_restored_database(
         self,
         *,
         ledger_path: str | Path | None = None,
         require_ledger: bool = False,
+        accept_incomplete_ledger: Callable[[str], None] | None = None,
     ) -> dict:
-        """Reconcile a restored backup against surviving ledger decisions before promotion (#292, #316)."""
+        """Reconcile a restored backup against surviving ledger decisions before promotion (#292, #316).
+
+        ``accept_incomplete_ledger`` accepts for good that the ledger lost entries, in this one
+        run (server-backup.md#a-ledger-that-is-lost-for-good-816). It is called with the
+        warning before anything is changed.
+        """
         if require_ledger and ledger_path is None:
             raise ReconciliationLedgerError(
                 "Reconciliation blocked: a verified reconciliation ledger is required before promotion"
             )
-        entries = (
-            load_and_verify_ledger(Path(ledger_path), expected_deployment_id=self._deployment_id)
-            if ledger_path is not None
-            else []
-        )
+        entries: list[LedgerEntry] = []
+        check, lost = HeadCheck(), None
+
+        def require_unchanged(connection: sqlite3.Connection) -> None:
+            if (
+                self._recorded_ledger(connection, ledger) != recorded
+                or self._applied_decisions(connection) != applied
+                or lost is not None and lost.found != check.head
+            ):
+                raise ReconciliationLedgerError(
+                    "Reconciliation blocked: a decision was recorded while this command ran. Stop the "
+                    "Server and run the command again. No decision was applied."
+                )
+
+        if ledger_path is not None:
+            ledger = Path(ledger_path)
+            with self._transaction() as connection:
+                applied, recorded = self._applied_decisions(connection), self._recorded_ledger(connection, ledger)
+                holds_hidden_room = self._holds_hidden_room(connection)
+            if recorded.witness_problem is not None:
+                self._write_witness(ledger, [], recorded.witness_problem)
+            if accept_incomplete_ledger is not None and ledger.is_file():
+                lost = self._survey_loss(ledger, recorded, applied, holds_hidden_room, accept_incomplete_ledger)
+            # One read for the check, for the replay and for the head that is recorded.
+            check = HeadCheck(recorded.required)
+            entries = load_and_verify_ledger(ledger, expected_deployment_id=self._deployment_id, check=check)
+            if lost is not None and lost.proven:
+                # Nothing is replayed and nothing ends. People get the full time to come back, as
+                # after every restore. The running record stays as it is: from it, the next start
+                # gives the closed rooms the time back that passed without the Server.
+                with self._transaction(write=True) as connection:
+                    require_unchanged(connection)
+                    now_dt = self._now_datetime()
+                    now_text = _rfc3339(now_dt)
+                    self._restart_open_room_deadlines(connection, _utc_micros(now_dt))
+                    first = recorded.own[0].entries
+                    if entries and (not first or connection.execute(
+                        "SELECT 1 FROM reconciliation_attestations WHERE ledger_digest = ?",
+                        (entries[first - 1].digest,),
+                    ).fetchone()):
+                        # It holds every entry that is left: those up to its first own one are
+                        # attested, the others are its own. A backup that was never reconciled
+                        # gets no attestation, because it can lack some.
+                        self._attest(connection, entries, now_text)
+                    self._forget_lost_decisions(connection, entries, lost)
+                    self._record_loss(connection, lost, now_text)
+                    self._set_heads(connection, recorded.own[:recorded.own.index(check.head) + 1])
+                    known = witness_heads(check.head, _accepted_losses(connection)[0])
+                self._write_witness(ledger, known)
+                return {
+                    "incomplete_ledger": {"accepted": lost.described, "applied_here": True},
+                    "rooms_to_check": [],
+                    "deployment_id": self._deployment_id,
+                    "ledger_entries_applied": 0,
+                }
         purged_rooms = 0
         revoked_invitations = 0
         applied_visibility_revocations = 0
@@ -13314,10 +13941,12 @@ class Collaboration:
             if ledger_path is not None:
                 # A ledger that lacks a decision this snapshot applied is not this
                 # deployment's full ledger; nothing is changed.
-                self._require_ledger_holds_decisions(self._applied_decisions(connection), entries)
-            if not entries and (connection.execute(
-                "SELECT 1 FROM rooms WHERE visible_to_enabled = 1 AND purged_at IS NULL LIMIT 1"
-            ).fetchone() or self._applied_decisions(connection)):
+                require_unchanged(connection)
+                if lost is None:
+                    self._require_whole_ledger(ledger, applied, entries, check)
+            if not entries and lost is None and not (
+                ledger_path is not None and recorded.accepted_empty
+            ) and (self._holds_hidden_room(connection) or "room" in self._applied_decisions(connection).values()):
                 # A snapshot cannot prove that a listed account was not revoked afterwards,
                 # so a hidden room is never promoted without the recorded revokes. Neither is one
                 # that is open again: it may have been hidden once more since. An empty
@@ -13343,7 +13972,7 @@ class Collaboration:
             connection.execute("UPDATE room_shares SET revoked = 1 WHERE claimed_by IS NULL")
             notified_reconcile: set[str] = set()
             undone_removals = self._undone_removals(connection, entries)
-            undecided_access = self._undecided_access(connection, entries)
+            undecided_access = self._undecided_access(connection, entries, 0 if lost is None else lost.shared)
             revoked_memberships = {
                 entry.payload.get("membership_id")
                 for entry in entries if entry.kind == "membership_revoked"
@@ -13353,7 +13982,7 @@ class Collaboration:
                 if entry.kind == "visible_to_enabled" and not self._decision_in_snapshot(connection, entry):
                     conversions.setdefault(str(entry.payload["room_id"]), []).append(entry)
             conversions = {
-                rid: self._counting_conversions(connection, rid, recorded)
+                rid: self._counting_conversions(connection, rid, recorded, lost)
                 for rid, recorded in conversions.items()
             }
             replaced = {
@@ -13407,7 +14036,10 @@ class Collaboration:
                             applied_closures += 1
                         elif (
                             room["production_expires_us"] is None
-                            or room["production_expires_us"] > orig_exp
+                            # The snapshot's own deadline of this closure counts: time without
+                            # the Server can have moved it (room-archive.md#after-a-restore).
+                            or room["archived_at"] != payload["archived_at"]
+                            and room["production_expires_us"] > orig_exp
                         ):
                             connection.execute(
                                 "UPDATE rooms SET production_expires_us = ? WHERE room_id = ?",
@@ -13644,7 +14276,11 @@ class Collaboration:
                 )]}
                 for rid in unconfirmed_trust if rid not in closed
             ]
+            if lost is not None:
+                self._forget_lost_decisions(connection, entries, lost)
+                self._end_all_access(connection, now_us, now_text, notified_reconcile)
             self._restart_open_room_deadlines(connection, now_us)
+            self._write_running_record(connection, now_us)
             lost_rooms = self._close_untrusted_rooms(connection, now_dt, notified_reconcile)
             # Also told as it is now: a later entry can have ended an account, a member or a room.
             enabled = {row["username"] for row in self._accounts(connection)}
@@ -13671,19 +14307,29 @@ class Collaboration:
                 )
                 if found["needs_leader"] or row["room_id"] in made_private and not row["visible_to_enabled"]:
                     private_rooms_to_check.append(found)
+            rooms_to_check = (
+                self._open_rooms_to_check(connection, lost_rooms, trust_recorded)
+                if lost is not None else []
+            )
             rotate_generation(connection, self._new_id)
             connection.execute("DELETE FROM room_command_receipts")
             reconciled_seq = entries[-1].seq if entries else 0
-            ledger_digest = entries[-1].digest if entries else ""
             if ledger_path is not None:
-                connection.execute(
-                    """
-                    INSERT INTO reconciliation_attestations (reconciled_seq, ledger_digest, reconciled_at)
-                    VALUES (?, ?, ?)
-                    """,
-                    (reconciled_seq, ledger_digest, now_text),
-                )
+                self._attest(connection, entries, now_text)
+                if lost is not None:
+                    self._record_loss(connection, lost, now_text)
+                self._set_heads(connection, [check.head])
+                known = witness_heads(check.head, _accepted_losses(connection)[0])
+        if ledger_path is not None and lost is not None:
+            # Only once it is committed: a stop before that must leave what the witness proves. A
+            # stop or a failure here leaves it behind until the next start of the Server.
+            self._write_witness(ledger, known)
         return {
+            **({"empty_ledger_accepted": True}
+               if ledger_path is not None and not entries and lost is None and recorded.accepted_empty else {}),
+            **({"incomplete_ledger": {
+                "accepted": lost.described, "applied_here": False,
+            }, "rooms_to_check": rooms_to_check} if lost is not None else {}),
             "deployment_id": self._deployment_id,
             "ledger_entries_applied": len(entries),
             "reconciled_seq": reconciled_seq,
@@ -14316,6 +14962,7 @@ class Collaboration:
                         "resolved_at": resolved_at,
                     },
                     resolved_at,
+                    connection,
                 )
             return self._format_invitation(row, now_us)
 

@@ -91,6 +91,13 @@ def _restore(world: World, backup: Path, ledger: Path) -> tuple[dict, Path]:
         core.close()
 
 
+def _forget_heads(database: Path, ledger: Path) -> None:
+    """Leave the files as a release from before the recorded head does."""
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("DELETE FROM reconciliation_ledger_heads")
+    ledger.with_name(f"{ledger.name}.head").unlink(missing_ok=True)
+
+
 def _start(world: World, database: Path, ledger: Path) -> None:
     Collaboration(database, {}, clock=world.clock, reconciliation_ledger_path=ledger).close()
 
@@ -380,6 +387,7 @@ def test_an_old_hidden_room_without_an_entry_gets_none_and_needs_a_ledger_that_i
     world.hidden_room(lead)
     with closing(sqlite3.connect(world.db_path)) as connection, connection:
         connection.execute("DELETE FROM room_visible_to_decisions")
+    _forget_heads(world.db_path, _ledger(world))
     _ledger(world).write_bytes(b"")
     world.start()  # the start cannot notice it, and writes nothing afterwards
     assert (_entries(world), _noted(world)) == ([], set())
@@ -431,8 +439,8 @@ def test_a_damaged_first_entry_is_reported_as_damaged(world: World) -> None:
         _start(world, world.db_path, _ledger(world))
 
 
-def test_an_empty_ledger_is_accepted_again_when_every_hidden_room_is_purged(world: World) -> None:
-    """The limit of the check: a purge removes the notes about its room."""
+def test_a_lost_ledger_is_noticed_also_when_every_hidden_room_is_purged(world: World) -> None:
+    """A purge removes the notes about its room, but not the recorded head (#816)."""
     lead = world.member(world.account("alice"), "Lead")
     room_id = world.hidden_room(lead)
     world.ok(lead, "POST", f"/v1/rooms/{room_id}/archive")
@@ -442,6 +450,13 @@ def test_an_empty_ledger_is_accepted_again_when_every_hidden_room_is_purged(worl
     assert _noted(world) == set()
     empty = world.root / "empty.jsonl"
     empty.touch()
+    for use in (
+        lambda: _restore(world, _backup(world), empty), lambda: _start(world, world.db_path, empty),
+    ):
+        with pytest.raises(ReconciliationLedgerError, match="is not complete.* 2 entries.*Found: 0 entries"):
+            use()
+    # A release from before the head recorded none, so there the limit stays.
+    _forget_heads(world.db_path, _ledger(world))
     _restore(world, _backup(world), empty)
     _start(world, world.db_path, empty)
 

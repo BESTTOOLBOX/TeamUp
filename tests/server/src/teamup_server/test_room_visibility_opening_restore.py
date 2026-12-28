@@ -293,7 +293,7 @@ def test_a_removal_whose_entry_cannot_be_written_fails(live: Deployment, monkeyp
     story = Story(live, "converted")
     story.open()
 
-    def broken(*_: object) -> None:
+    def broken(*_: object, **__: object) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(live.svc._reconciliation_ledger, "append", broken)

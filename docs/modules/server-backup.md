@@ -205,6 +205,14 @@ Use a new destination path for each run. The command captures committed writes e
 
 For a [personal Server](personal-server.md#storage), snapshot only `teamup.db` in its data directory. Do not copy `owner.key`: a restored database gets a new key at its next start.
 
+A personal Server keeps no reconciliation ledger, so its restore does not need `reconcile-restore`:
+
+1. Stop the TeamUp Client.
+2. Move the live database `teamup.db` out of the data directory into a new private directory, and each sidecar with it: `teamup.db-wal` and `teamup.db-shm`, if they are there. After a crash or a power cut they are. **Never put the snapshot beside an old `teamup.db-wal`:** SQLite would apply the newer writes to it without an error, `PRAGMA integrity_check` can still say `ok`, and the database would not be the snapshot.
+3. Copy the snapshot to `teamup.db` in the data directory, with mode `0600`, and start the Client again.
+
+Every open room continues with the time that it had left when the snapshot was made, because the [time since then](room-archive.md#time-without-the-server) does not count. What was closed, removed or deleted after the snapshot is back as it was then, including a closed private room's content for the rest of its 24 hours.
+
 Treat the snapshot as production data. It includes private conversations and authentication records. Restrict access to recovery operators. Transfer snapshots only over the authenticated SSH connection to the backup host.
 
 ## Verify a restore
@@ -414,9 +422,9 @@ The receiver stores the copy as `<source>.reconciliation.jsonl` with mode `0600`
 
 If both give an answer, they must agree. If neither does, for example because the Server is stopped or was started in a way that the capture does not recognize, the source never assumes that there is no ledger. It sends `unknown`:
 
-- With `teamup_server` set, the capture runs `reconcile-restore` on the snapshot with an empty ledger. That command refuses a database that has applied hidden-room decisions. The problem is then `needed`, and the job fails.
+- With `teamup_server` set, the capture runs `reconcile-restore` on the snapshot with an empty ledger. That command refuses a database that has recorded a ledger with entries. The problem is then `needed`, and the job fails.
 - If that test cannot run, the problem is `untested`, and the job fails too.
-- Otherwise the job warns and succeeds. The manifest keeps `unknown`. Without `teamup_server` this is also the answer for a database with such decisions, because only the Server's release can tell. The test looks for hidden-room decisions only. A disabled account leaves no mark in the database. A [recorded access decision](#record-access-decisions) does leave one, but the test does not look at it.
+- Otherwise the job warns and succeeds. The manifest keeps `unknown`. Without `teamup_server` this is also the answer for a database with such decisions, because only the Server's release can tell. The test notices a [recorded head](#a-ledger-that-lost-entries-816), a hidden-room decision and a [recorded access decision](#record-access-decisions). A database that was only used with releases before the head shows the last two at most: there, a disabled account alone leaves no mark.
 - If the generation before it had a ledger, the receiver reports `not_sent` instead, and the job fails. It goes on doing so until the source sends a ledger or says `"none"`.
 
 So set `ledger` for every source. `"none"` also ends the warning. The [sample](#install-the-source-command) shows both.
@@ -433,7 +441,7 @@ So set `ledger` for every source. `"none"` also ends the warning. The [sample](#
 | `not_copied` | The copy failed, for example because the source's scratch directory or the receiver's disk is full. The receiver publishes the database if there is room for that and the small manifest. | Free space. |
 | `differs` | The setting and the running Server, or two running Servers, name different ledgers. The copy is the one that the running Server uses, if there is just one. | Correct `sources.json` or the service. |
 | `refused` | `reconcile-restore` ran and said that the ledger is damaged, belongs to another deployment or lacks decisions of the database. | Restore the pair into a private directory as below. The command prints the reason. |
-| `needed` | It is not known which ledger the Server uses, and `reconcile-restore` does not accept the database with an empty one. | Set `ledger` for the source. |
+| `needed` | It is not known which ledger the Server uses, and `reconcile-restore` does not accept the database with an empty one, because the database shows that the deployment [has a ledger](#a-ledger-that-lost-entries-816). | Set `ledger` for the source. |
 | `untested` | The restore test could not run or gave no verdict: `teamup_server` is not set, the command cannot run or failed for another reason, such as a full scratch directory, or the time was used up. | Set `teamup_server` for the source and check that the database owner can run it. Free space in the scratch directory, or raise `timeout_seconds` together with the receiver's SSH deadline. |
 | `not_sent` | Earlier generations had a ledger and the source sends none now. | Set `ledger` for the source: the path, or `"none"` if the option was removed. |
 
@@ -468,7 +476,7 @@ Use a regular file on a trusted local filesystem with reliable locking. All proc
 
 Each append verifies the ledger and assigns its next sequence under one exclusive file lock. Readers cooperate using the same lock protocol. POSIX uses `flock` and requires directory sync support and readable parent directories through the filesystem root on each writer instance’s first append, including after an upgrade to an existing ledger. A directory sync failure prevents that append and forces a retry on the next attempt. Windows uses an exclusive byte-range lock even for readers and fails on lock timeout. Windows flushes the file but has no portable directory flush.
 
-Verifying the full prefix costs O(n) per append for n bytes of ledger history. Live decisions can hold the SQLite write transaction while acquiring the ledger lock and verifying and syncing the file. Restore reads the ledger and releases its lock before beginning the SQLite write transaction. Never wait for SQLite while holding the ledger lock. The two stores commit separately. A later database rollback can leave a durable security decision ahead of SQLite.
+Verifying the full prefix costs O(n) per append for n bytes of ledger history. Live decisions can hold the SQLite write transaction while acquiring the ledger lock and verifying and syncing the file. Restore and the start of the Server read the ledger and release its lock before beginning the SQLite write transaction. In that transaction they check that nobody recorded another decision in between. Never wait for SQLite while holding the ledger lock. The two stores commit separately. A later database rollback can leave a durable security decision ahead of SQLite.
 
 Append requires a supported decision kind, a string timestamp and a JSON object with string keys at every nesting level. Values must round-trip through JSON unchanged, including finite numbers. Invalid input raises a validation error before writing a record. The writer verifies the exact serialized record before appending it and returns the parsed snapshot.
 
@@ -482,7 +490,7 @@ A Server that is killed while it appends can leave a last line without its newli
 teamup-server repair-ledger --db /path/to/teamup.db --ledger /path/to/reconciliation.jsonl
 ```
 
-This changes neither the ledger nor the database. It verifies every complete line, checks that the ledger holds each hidden-room decision that the database has applied, and shows the unterminated line with its position, size and SHA-256. Without such a line it says that there is nothing to do. It refuses any other damage, and it refuses while a Server or another program has the database open.
+This changes neither the ledger nor the database. It verifies every complete line, checks that the ledger holds each hidden-room decision that the database has applied and [every recorded head](#a-ledger-that-lost-entries-816), and shows the unterminated line with its position, size and SHA-256. Without such a line it says that there is nothing to do. It refuses any other damage. If entries are missing as well, a part of a line is not removed here; [a ledger that is lost for good](#a-ledger-that-is-lost-for-good-816) says what to do. It also refuses while a Server or another program has the database open.
 
 What to do depends on the line, and the output says which case it is:
 
@@ -513,15 +521,96 @@ teamup-server reconcile-restore \
   --ledger /path/to/reconciliation.jsonl
 ```
 
-Promotion is blocked (nonzero exit) if the ledger is missing, unreadable, corrupted, cut off in the middle of an entry, or belongs to a different deployment. Promotion is blocked as well when an index that [purging expired private rooms needs](room-archive.md#purge-in-bounded-batches-824) is missing and cannot be built, or is wrong, for example partial or on another column; the command then applies no decision. A ledger that was cut back at the end of an entry, or emptied, still verifies, and the entries that are gone are not replayed. The command notices this in two cases. It warns about every empty ledger that it accepts. And it refuses a ledger that lacks a [hidden-room decision](#hidden-rooms-need-the-ledger-795) which the database has applied, and an empty ledger for a database that holds a room that is or was hidden and is not purged. Any other shortened ledger goes unnoticed. A valid run applies all post-snapshot decisions idempotently, preserves original private-room expiry deadlines, purges expired private rooms, denies revoked accounts/memberships/invitations, rotates the sync generation, invalidates stale command receipts, and records a durable reconciliation attestation.
+Before you put the reconciled copy in the place of the live database, stop the Server and move the live database away together with its `-wal` and `-shm`, [as for a personal Server](#take-a-snapshot). An old `-wal` would change the copy without an error.
 
-A private closure in the verified ledger takes precedence over a public room in an older snapshot with the same ID. Reconciliation applies private admission and the original closure and production expiry times, including the deadline in the closure notice. Replaying the decision cannot reopen the room or extend that deadline. Each private room has its own closure record. For recoverable closures the ledger stores the trusted account IDs at closure. If an older record omits them and the snapshot was still active, the restored room stays closed without revival authority.
+Promotion is blocked (nonzero exit) if the ledger is missing, unreadable, corrupted, cut off in the middle of an entry, or belongs to a different deployment. Promotion is blocked as well when an index that [purging expired private rooms needs](room-archive.md#purge-in-bounded-batches-824) is missing and cannot be built, or is wrong, for example partial or on another column; the command then applies no decision. It is blocked too if the ledger [lost entries](#a-ledger-that-lost-entries-816) that the database or the witness recorded, if it lacks a [hidden-room decision](#hidden-rooms-need-the-ledger-795) or an [access decision](#record-access-decisions) that the database has applied, and if it is empty although the database holds a room that is or was hidden and is not purged. The command warns about every empty ledger that it accepts. A valid run applies all post-snapshot decisions idempotently, preserves original private-room expiry deadlines, purges expired private rooms, denies revoked accounts/memberships/invitations, rotates the sync generation, invalidates stale command receipts, and records a durable reconciliation attestation.
+
+A private closure in the verified ledger takes precedence over a public room in an older snapshot with the same ID. Reconciliation applies private admission and the original closure and production expiry times, including the deadline in the closure notice. Replaying the decision cannot reopen the room or extend that deadline. If the snapshot already holds this closure, the room keeps the snapshot's deadline, which [time without the Server](room-archive.md#after-a-restore) can have moved later. Each private room has its own closure record. For recoverable closures the ledger stores the trusted account IDs at closure. If an older record omits them and the snapshot was still active, the restored room stays closed without revival authority.
+
+#### A ledger that lost entries (#816)
+
+A ledger that was emptied, cut back or replaced by an older copy still verifies line by line. So TeamUp also remembers how much it held. A **head** is the number of the first entries and the SHA-256 of their bytes. It is recorded in two places:
+
+- **In the database,** in the same transaction as each decision, at the start of a Server with a ledger, and by `reconcile-restore`.
+- **In the witness,** the small file `<ledger>.head` beside the ledger. The Server replaces it after each new entry, and `reconcile-restore` when it [accepts a loss](#a-ledger-that-is-lost-for-good-816). It holds the deployment ID, numbers and hashes, and no decision. Only the witness can tell that a ledger lost entries that are newer than a backup, because the backup does not know them.
+
+A ledger is complete if it begins with every recorded head. More entries after a head are always fine. An incomplete ledger is refused by the start of the Server, by each new decision, and by `reconcile-restore`, `repair-ledger` and `accounts` with `--ledger`:
+
+```text
+Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl is not complete. Expected: it begins with 12 entries, head 3f9a0c61d2be. Found: 7 entries, head 81c4e07754aa. Nothing was changed. If this is not the ledger that this database was last used or reconciled with, correct the path: --reconciliation-ledger in the start command of the Server, --ledger in a command. If it is, put the original file back, or the newest complete copy. If no complete copy exists, read "A ledger that is lost for good" in the Server backup guide.
+```
+
+- **Before you update to this release, copy the ledger to another place.** Until the first start, nothing but a copy can replace lost entries.
+- **The first start with this release** records the ledger as it is, and logs `Recorded the reconciliation ledger` with the path and the number of entries. Compare it with your copy. Entries that were lost before that cannot be noticed, except by the [decisions that the database has applied](#hidden-rooms-need-the-ledger-795). If the file does not exist, the Server warns: check the path, because a mistyped one is accepted at this start only.
+- **An earlier release** ignores the head and the witness. You can go back to one and forward again; the entries that it wrote are recorded at the next start with this release.
+- **Copy the ledger as a binary file.** An editor or a transfer that changes line ends makes it incomplete.
+- **The witness belongs to the original ledger at its place.** If you move or rename the ledger, move both files together, while the Server is stopped. Do not copy the witness along with a copy of the ledger: the copy can be older. To use a copy, put it at the place of the original, where the witness still is.
+- **A missing witness** proves nothing and refuses nothing. The next start or decision writes a new one.
+- **A witness that is damaged, unreadable or of another deployment** does not stop anything either. A warning says that the ledger was checked only against the database. The Server keeps the file as `<ledger>.head.unreadable-<number>` and writes a new one. If the Server cannot write the witness, for example on a full disk, it logs a warning once and goes on.
+
+**Not noticed:** a loss from before the first start with this release; entries newer than the backup, if the witness is lost too or is behind, because it could not be written or an earlier release wrote the last entries; a ledger and a witness that were replaced together by older ones; anything done by somebody with the rights of the Server's account.
+
+#### A ledger that is lost for good (#816)
+
+**First look for a complete copy,** for example in the [scheduled backups](#backing-up-the-reconciliation-ledger-897). Put it at the place of the original and start the Server. If it is refused, or if there is no copy, go on here. If a Server update has just ended as `rollback_failed`, follow [these steps](server-update-worker.md#when-the-ledger-is-lost-for-good) instead.
+
+1. Stop the Server, and keep a copy of the database, the ledger and the witness.
+2. Put the newest copy of the ledger at the place of the original. Leave the witness there. If you have no copy, create an empty file. Either way the file must belong to the Server's user and have mode `0600`: a Server that cannot write it starts, and then refuses every decision.
+3. Run this once, on the database that you want to use. It may be the live database of the stopped Server or a restored one:
+
+   ```sh
+   teamup-server reconcile-restore \
+     --db /path/to/teamup.db \
+     --ledger /path/to/reconciliation.jsonl \
+     --accept-incomplete-ledger
+   ```
+
+The option exists only in this command and counts for this run only. A complete ledger is refused with it. Damage inside the ledger is still refused; use a copy instead. If the last line is cut off, the command saves the part beside the ledger, as `repair-ledger --remove` does, and cuts it.
+
+**What happens depends on the database.** So try it first: copy the database with its sidecars, the ledger and the witness into a new private folder, with their names, and run the command on these copies. `applied_here` in the result says which of the two cases it is. **Do not try it on the original ledger:** the command tells the witness beside the ledger that it is given, also if you never use the database. After that, every other database that knew the lost entries is of the second case, also the live one. If you did, stop the Server and put back the copies from step 1, all three together.
+
+- **The database has applied every lost entry itself.** This needs the live database, the witness, and a copy or rest of the ledger that is not too old. It is **not** this case if nothing is left of a ledger that had entries before the first start with this release, or if the copy is older than that start. The same holds for a copy from before the last restore of this database, or from before the last start after an earlier release. No access ends and nothing is undone. The command accepts the loss, and gives every open room [new time](#rooms-after-a-restore-936), so that people have the full time to come back. It changes nothing else, and says so. A closed room keeps the time that it had left when the Server stopped, because [time without the Server](room-archive.md#time-without-the-server) does not count. Two things remain for you:
+  - Take a new backup at once: a restore from a backup that is older than the lost decisions is refused from now on.
+  - If this database is a restored backup, run the command again now without the option, before the Server starts. Otherwise decisions can be missing.
+
+  The command recognizes this case by the database and the witness. If the [witness is behind](#a-ledger-that-lost-entries-816), entries that only another database knew can be lost without a word about them.
+- **In every other case nobody knows what was decided in the lost entries.** So the command ends all access that a lost entry could have ended. It says this before it changes anything:
+
+  | Ended | How it comes back |
+  |---|---|
+  | every sign-in and every password | [`accounts reset-password`](#record-access-decisions) |
+  | every grant: Console, account management, Server updates, maintenance, logs, transcripts | grant it again |
+  | every session of a member | its owner connects it again |
+  | every open invitation and unused share link | invite again |
+  | memberships in private and hidden rooms, except those of accounts that the room trusts | join or invite again |
+  | accounts on the list of a hidden room that nobody trusts there | add them again |
+
+  Accounts, messages, tasks, trusted accounts and the deadlines of closed rooms stay.
+
+  **After a long outage, closed private rooms can lose their content in this command.** For their deadlines, the time without the Server counts here. Starting the Server once before the command would prevent that, but the Server refuses to start with this ledger. Open rooms get the full time. The copy from step 1 still holds the content.
+
+**Then act within a day.** Every open room gets [new time](#rooms-after-a-restore-936), as after each restore. But nobody has a session now, so **each private room closes after 24 hours, a linked room after five hours, and the content of a private room is deleted 24 hours later,** unless a trusted person takes it over before. The result names every open room. `visible_to_enabled` is `true` for a [hidden room](room-visibility.md) and `false` for every other one; `visibility` is `private` for both a hidden room and an ordinary private room:
+
+```json
+"rooms_to_check": [{"room_id": "…", "name": "…", "visibility": "private", "visible_to_enabled": false, "accounts": ["alice"], "needs_leader": true, "trust_from_backup": true, "closes_at": "…"}]
+```
+
+1. **Look at the list before you reset any password.** A room with `visibility` `public` may have been made private or hidden in a lost entry, and an ordinary private room (`private`, with `visible_to_enabled` `false`) may have been hidden, also one that was hidden before and opened again. A hidden room (`visible_to_enabled` `true`) stays hidden; if it had been opened, a trusted person opens it again. A private room may have been closed; it is open again. If a public room has to be private, first reset only the password of one person who is trusted there, and let that person make it private. The other way round, a room that was public can be private now. The command applies again each entry that is left, unless the database and the ledger show that it is an older one: they cannot if nothing is left that this database recorded itself. Then make the room public again.
+2. If the Server has enrollment keys in `TEAMUP_ENROLLMENT_KEYS`, replace them. The command cannot end them, because they are in the Server's environment.
+3. Start the Server. Reset the password of one trusted account of each private room. That person signs in, connects an agent, recovers the leadership of the room as described for [`needs_leader`](#record-access-decisions), and posts a message.
+4. Then reset the other passwords, and only for accounts that should still exist: a disabled account may be back.
+
+A room whose `accounts` is empty was closed by the command, because nobody is trusted there any more.
+
+The database remembers the accepted loss, and so does the witness, as soon as the command has ended. If the witness cannot be written, the command warns and the loss is still accepted; the next start of the Server writes it. Until then, do not accept the loss on another database. A backup from before the acceptance does not know of it, so restoring that backup is refused again. The first start of the Server accepts the ledger as it is now. If the ledger was empty, a later `reconcile-restore` says that this was accepted, and its result holds `"empty_ledger_accepted": true`.
 
 #### Rooms after a restore (#936)
 
-After the recorded decisions, `reconcile-restore` gives every room that is still open [new time](room-archive.md#after-a-restore). **In each room, somebody has to post a message within 24 hours after the restore. In a private room, a trusted leader or deputy also has to come online within these 24 hours. Otherwise the room closes. A private room's content is deleted 24 hours after it closes,** unless its longer archive was approved; the history of a public room stays readable, but the room does not open again. A child room stays open for five hours, and its leader can extend that in the last 15 minutes.
+After the recorded decisions, `reconcile-restore` gives every room that is still open [new time](room-archive.md#after-a-restore). **In each room, somebody has to post a message within 24 hours after the restore. In a private room, a trusted leader or deputy also has to come online within these 24 hours. Otherwise the room closes. A private room's content is deleted 24 hours after it closes,** unless its longer archive was approved; the history of a public room stays readable, but the room does not open again. A child room stays open for five hours, and its leader can extend that in the last 15 minutes. Only [time while the Server runs](room-archive.md#time-without-the-server) counts, so the time between the command and the start of the Server is not lost.
 
-So tell the people before you start the Server, and start it soon after the command. If hours have passed since, run `reconcile-restore` again right before the start: the time counts from the last run. Do not run it again once the Server has worked with the database.
+**Do not restore a backup in order to rescue the content of a closed private room.** If the room closed after the backup, the restore uses the purge deadline that the ledger recorded when the room closed. While the Server was off, that deadline did not come closer for the running database, but the ledger does not know this. So after a long outage, the restore can purge the content at once. A backup that already holds the closure keeps the time that the room had left in it, minus the time from the backup to the restore. If you run the command on the live database of a Server that was off for long, for example after a power cut, start the Server once before: only a start gives the closed rooms the time back that passed without the Server. This is not possible [when the ledger is lost for good](#a-ledger-that-is-lost-for-good-816), because the Server then refuses to start.
+
+So tell the people before you start the Server. If you start an earlier release that does not have this rule, start it soon after the command, or run `reconcile-restore` again right before the start. Do not run it again once the Server has worked with the database.
 
 #### Which removals a restore replays
 
@@ -655,7 +744,7 @@ The Admin Console records a disabled account in the ledger. The local command do
 teamup-server accounts --db /path/to/teamup.db --ledger /path/to/reconciliation.jsonl disable USERNAME
 ```
 
-Run it as the Server's user. It writes the ledger first and then the database, like the Server. The file must exist. Without `--ledger`, the command refuses if the database shows that the deployment uses a ledger, that is, if it holds a hidden-room decision or a recorded access decision, or was reconciled after a restore. In every other case it cannot know, so it disables the account and prints a warning. An account disabled that way has no entry, and a restore from an older backup enables it again. Run the command again with `--ledger` to add the entry. This also works for accounts that were disabled earlier, and for a disabled account that has an entry the command writes no second one. `disable` does not need `--record-access-decisions`. The commands that create an account, grant something or list accounts refuse `--ledger`, because they are not recorded.
+Run it as the Server's user. It writes the ledger first and then the database, like the Server. The file must exist. Without `--ledger`, the command refuses if the database shows that the deployment uses a ledger, that is, if it holds a hidden-room decision or a recorded access decision, was reconciled after a restore, or was used with a ledger by this release or a later one. In every other case it cannot know, so it disables the account and prints a warning. An account disabled that way has no entry, and a restore from an older backup enables it again. Run the command again with `--ledger` to add the entry. This also works for accounts that were disabled earlier, and for a disabled account that has an entry the command writes no second one. `disable` does not need `--record-access-decisions`. The commands that create an account, grant something or list accounts refuse `--ledger`, because they are not recorded.
 
 ### Hidden rooms need the ledger (#795)
 
@@ -722,10 +811,10 @@ A [hidden room](room-visibility.md) is a room that only the accounts on its `vis
   The list also names two cases that follow from opening a room:
 
   - **A room that was opened and hidden again after the backup.** It has the list of the second hiding, without the accounts that the backup does not have in the room. Look at its accounts as above.
-  - **A room that was opened after the backup and then closed.** It is closed and hidden with the old list, so an account that was trusted later cannot revive it, and it is deleted 24 hours after it closed. To keep it, restore a backup from after the opening before that time is over. [Its limits](room-visibility.md#a-room-that-was-opened-and-hidden-again) are in the contract.
+  - **A room that was opened after the backup and then closed.** It is closed and hidden with the old list, so an account that was trusted later cannot revive it, and it is deleted 24 hours after it closed. To keep it, restore a backup from after the opening before that time is over. For a restore, these 24 hours [also run while the Server is off](#rooms-after-a-restore-936). [Its limits](room-visibility.md#a-room-that-was-opened-and-hidden-again) are in the contract.
 - **Check who is trusted after a restore.** Changes of a hidden room's trusted pool are not in the ledger yet; a later release will record them. A restored room has the trusted pool of the snapshot. Somebody whose trust was removed after the backup is trusted again, unless a replayed revoke or a disabled account removed it, and somebody who was trusted after the backup is not. Go through the pool of every hidden room before people work in it again.
-- **Replacing the ledger file is refused.** The database records, by the ledger entry's digest, the creation of every hidden room and every revoke and fence it has applied, and a record is deleted only when its room is purged. A Server whose database holds such a record that the ledger file does not contain will not start, and `reconcile-restore` refuses such a ledger and changes nothing. Both report: `Reconciliation blocked: this database holds hidden-room decisions (visible_to) that the reconciliation ledger does not contain. The ledger file was replaced or cut back. Use this deployment's original ledger file. A Server started without --reconciliation-ledger keeps hidden rooms readable and closed to changes.` Do not start a Server that holds hidden rooms with a new, empty or shortened ledger file; put the original file back.
+- **Replacing the ledger file is refused.** The database records, by the ledger entry's digest, the creation of every hidden room and every revoke and fence it has applied, and a record is deleted only when its room is purged or when you [accept that the entry is lost](#a-ledger-that-is-lost-for-good-816). A Server whose database holds such a record that the ledger file does not contain will not start, and `reconcile-restore` refuses such a ledger and changes nothing. Both report: `Reconciliation blocked: this database holds hidden-room decisions (visible_to) that the reconciliation ledger does not contain. The ledger file was replaced or cut back. Use this deployment's original ledger file, or read "A ledger that is lost for good" in the Server backup guide. A Server started without --reconciliation-ledger keeps hidden rooms readable and closed to changes.` Do not start a Server that holds hidden rooms with a new, empty or shortened ledger file; put the original file back.
 - **Copy the ledger after the snapshot, never before.** If you back up the ledger file too, first take the database snapshot, then copy the ledger. A decision made between the two is then in the ledger copy, where a restore applies it. A ledger copy that is older than the snapshot can lack a decision the snapshot has already applied, and it is then refused as described above. For a restore, use the live ledger file if it survives; a copy is only as good as the moment it was made.
-- **A ledger that is lost for good.** There is no supported way yet to go on with a database that has applied a hidden-room decision when neither the original ledger nor a copy that holds that decision exists. The Server does not start with the ledger option pointing at a new file, and `reconcile-restore` refuses. Started without the option, it runs in the restricted state described above. Do not edit the database or the ledger by hand. [#816](https://github.com/Jianyu010/TeamUp/issues/816) tracks the open questions about a ledger that is no longer complete. Until then, keep copies of the ledger on another machine.
-- **Rollback.** A Server from before hidden rooms cannot read a ledger that contains a `visible_to_trusted`, `visible_to_revoked` or `visible_to_fenced` entry: it will not start with that ledger and cannot run `reconcile-restore` against it. Once the first hidden room is created, the first release with hidden rooms is the oldest that can be rolled back to; once an existing room was made hidden (`visible_to_enabled`), it is 0.5.1, the first release with `--allow-room-hiding`; once a room was hidden a second time, it is the first release after 0.5.1 that can open a hidden room. Before that, a rollback works as for earlier releases.
+- **A ledger that is lost for good.** If neither the original ledger nor a complete copy exists, follow [A ledger that is lost for good](#a-ledger-that-is-lost-for-good-816). Do not edit the database or the ledger by hand. Keep copies of the ledger on another machine.
+- **Rollback.** A Server from before hidden rooms cannot read a ledger that contains a `visible_to_trusted`, `visible_to_revoked` or `visible_to_fenced` entry: it will not start with that ledger and cannot run `reconcile-restore` against it. Once the first hidden room is created, the first release with hidden rooms is the oldest that can be rolled back to. The same holds once a member is removed from any room after you [accepted a loss of ledger entries](#a-ledger-that-is-lost-for-good-816): each such removal writes a `visible_to_fenced` entry, also without `--allow-room-hiding` and if no room was ever hidden. The floor rises further once an existing room was made hidden (`visible_to_enabled`): it is then 0.5.1, the first release with `--allow-room-hiding`; once a room was hidden a second time, it is the first release after 0.5.1 that can open a hidden room. Before that, a rollback works as for earlier releases.
 
