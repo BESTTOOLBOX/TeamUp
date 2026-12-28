@@ -589,7 +589,7 @@ The option exists only in this command and counts for this run only. A complete 
 
 A room whose `accounts` is empty was closed by the command, because nobody is trusted there any more.
 
-The database remembers the accepted loss, and so does the witness, as soon as the command has ended. If the witness cannot be written, the command warns and the loss is still accepted; the next start of the Server writes it. Until then, do not accept the loss on another database. A backup from before the acceptance does not, so restoring it is refused again. The first start of the Server accepts the ledger as it is now. If the ledger was empty, a later `reconcile-restore` says that this was accepted, and its result holds `"empty_ledger_accepted": true`.
+The database remembers the accepted loss, and so does the witness, as soon as the command has ended. If the witness cannot be written, the command warns and the loss is still accepted; the next start of the Server writes it. Until then, do not accept the loss on another database. A backup from before the acceptance does not know of it, so restoring that backup is refused again. The first start of the Server accepts the ledger as it is now. If the ledger was empty, a later `reconcile-restore` says that this was accepted, and its result holds `"empty_ledger_accepted": true`.
 
 #### Rooms after a restore (#936)
 
