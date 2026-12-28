@@ -127,18 +127,18 @@ async def drive(ws, app, home, *, flags=(), replace=lambda: None, picture=None):
         # A second connection of the kind opens the same Server. The first one is then not on screen.
         ask = """body => fetch("/api/settings", {method: "POST", body: JSON.stringify(body),
             headers: {"Content-Type": "application/json"}}).then(answer => answer.json())"""
-        assert "error" not in await page.evaluate(ask, {
-            "op": "save", "name": "Second", "provider": "personal", "fields": {}})
-        await page.locator("#open-settings").click()
-        await page.locator("#profile-list button", has_text="Second").click()
-        await page.locator("#profile-actions").get_by_role("button", name="Connect", exact=True).click()
+        await page.evaluate(ask, {"op": "list"})  # As Settings does before it offers a choice.
+        saved = await page.evaluate(ask, {"op": "save", "name": "Second", "provider": "personal", "fields": {}})
+        assert saved == {"state": "switching"}, saved
         await page.wait_for_url("teamup://console-*/**")
         await signed_in(page, expect, "Client ready")
         [catalog] = home.rglob("connections-*.json")
         [entry] = json.loads(catalog.read_text())["profiles"]
         second = json.loads(Path(entry["config"]).read_text())
         sockets = [Path(one["socket_path"]) for one in (profile, second)]
-        assert all(map(endpoint_in_use, sockets)) and len(server_pids(data_dir)) == 1
+        assert [endpoint_in_use(socket) for socket in sockets] == [True, True]
+        # The second Client may still be ending the Server that it started for nothing.
+        await asyncio.to_thread(wait_for, lambda: len(server_pids(data_dir)) == 1, process, 20, "one Server")
         await prepare_for_update(page, process, data_dir, sockets[1])
         assert not any(map(endpoint_in_use, sockets))
 
