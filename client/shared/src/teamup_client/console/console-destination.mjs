@@ -63,6 +63,7 @@ function text(value) {
 function destinationRows(destination) {
   if (!destination || typeof destination !== "object") return null;
   const {transport, origin, host, port} = destination;
+  if (transport === "personal") return [["Connection", "Personal Server"], ["Server", "On this computer"]];
   if (transport === "ssh" && text(host) && Number.isInteger(port)) {
     return [["Connection", transports.ssh], ["Server", host + ", TeamUp port " + port]];
   }

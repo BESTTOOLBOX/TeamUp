@@ -55,11 +55,14 @@ def refuse(message: str) -> NoReturn:
 
 
 def arguments(argv: list[str]) -> argparse.Namespace:
+    needs = "A personal Server needs macOS, Linux or WSL."
     if sys.platform == "win32":
         refuse(
-            "A personal Server needs macOS, Linux or WSL. Native Windows is not supported yet, "
+            f"{needs} Native Windows is not supported yet, "
             "because its rules for private Server storage are still open."
         )
+    if sys.platform not in ("darwin", "linux"):
+        refuse(f"{needs} On this system it cannot tell which user opens a connection.")
     parser = argparse.ArgumentParser(
         prog="teamup-server personal", allow_abbrev=False,
         description="Run a Server for this user on this computer, on a private Unix socket only",
@@ -81,7 +84,10 @@ def arguments(argv: list[str]) -> argparse.Namespace:
 def database_refusal(error: Exception) -> str:
     if isinstance(error, CollaborationError):
         if error.code == "personal_database_required":
-            return "teamup.db holds the data of a shared Server. A personal Server never takes it over."
+            return (
+                "teamup.db is not the database of a personal Server. It may hold the data of a "
+                "shared Server or of another program, so it was left unchanged."
+            )
         return f"teamup.db cannot be opened ({error.code})."
     if isinstance(error, OSError):
         return f"teamup.db cannot be opened ({error.strerror})."

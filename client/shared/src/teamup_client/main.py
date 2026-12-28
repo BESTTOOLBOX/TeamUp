@@ -18,6 +18,7 @@ from contextlib import (
     nullcontext,
     suppress,
 )
+from dataclasses import replace
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -43,6 +44,7 @@ from ._config import (
     read_config,
     read_locked_profile,
     require_workspace_destination,
+    save_account_token,
     write_dsh_pin,
 )
 from ._connection import Connection, SSHProvider, SSHSettings, TransportError
@@ -65,6 +67,7 @@ from ._local import (
 from ._login import login, sign_in_profile
 from ._notice_output import NoticeOutput
 from ._notices import open_store
+from ._personal import NO_PERSONAL_SERVER, PersonalServer
 from ._protocol import is_string, is_uuid
 from ._room_commands import RoomCommands
 from ._room_store import open_room_store
@@ -155,9 +158,12 @@ def _migrate_dsh_pin(path, config, data, contents):
 async def _activate_client(
     runtime, config, open_desktop, *, signed_in_console=False, transport_ready=None,
     renewal_secret: str | None = None, headless_secret: str | None = None, profile_path=None,
+    personal=None,
 ):
     async with AsyncExitStack() as startup:
-        upstream = await startup.enter_async_context(connect(config, transport_ready=transport_ready))
+        upstream = await startup.enter_async_context(connect(
+            config, transport_ready=transport_ready, **({"personal": personal} if personal else {}),
+        ))
         if headless_secret is not None and config.account_token is not None:
             await startup.enter_async_context(_headless_renewal.renewing(
                 WorkspaceRenewal(upstream, config.account_token, headless_secret, required=True)
@@ -179,7 +185,8 @@ async def _activate_client(
             # even though its Console has no sign-in callback (#675).
             return await open_desktop(
                 profile, reader, remember_scope=config.remember_scope,
-                account_checked=config.account_token is not None,
+                # A personal Server's session cannot end, so no Console asks to sign in again.
+                account_checked=config.account_token is not None and personal is None,
             )
 
         coordinator = build_coordinator(
@@ -243,6 +250,23 @@ async def _activate_client(
         await startup.enter_async_context(coordinator.watching_inboxes())
         runtime.push_async_exit(startup.pop_all())
         return reader
+
+
+class _NoPersonalServer(ConfigError):
+    """The first start found no personal Server, so there is no session yet."""
+
+
+async def _personal_session(path, config, personal, stop):
+    """The profile with the local owner's session, saved if it is a new one."""
+    token = await personal.signed_in(stop=stop)
+    if token is None and stop.is_set():
+        return config
+    if token is None:
+        raise _NoPersonalServer(f"The personal Server did not start ({personal.error or 'timeout'})")
+    if token == config.account_token:
+        return config
+    save_account_token(path, *read_locked_profile(path, config.socket_path), token)
+    return replace(config, account_token=token)
 
 
 def _sign_out_profile(path, config):
@@ -312,6 +336,16 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                         config.socket_path.with_name(config.socket_path.name + ".connection.intent"), transport,
                     ))
                 transport_ready = connection.available if connection is not None else None
+                personal = None
+                if config.personal_server is not None:
+                    personal = await runtime.enter_async_context(PersonalServer(
+                        config.personal_server, config.account_token, adopt=True,
+                        log=config.socket_path.with_name(config.socket_path.name + ".personal-server.log"),
+                    ))
+                    config = await _personal_session(path, config, personal, stop)
+                    if stop.is_set():
+                        return
+                    transport_ready = personal.available
                 activation = await runtime.enter_async_context(AsyncExitStack())
                 offline_cache = (
                     runtime.enter_context(open_console_cache(config.socket_path))
@@ -320,7 +354,7 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                 )
                 if offline_cache is not None:
                     offline_cache.bind_profile(config.account_token)
-                needs_login = console and config.enrollment_key is None
+                needs_login = console and config.enrollment_key is None and personal is None
                 sign_outs = (
                     runtime.enter_context(open_sign_outs(config.socket_path, _sign_out_profile(path, config)))
                     if needs_login and offline_cache is None else None
@@ -391,7 +425,7 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                 reader = None if needs_login else await _activate_client(
                     activation, config, open_desktop, transport_ready=transport_ready,
                     headless_secret=None if console else _headless_renewal.load_secret(path, config),
-                    profile_path=path,
+                    profile_path=path, personal=personal,
                 )
                 if desktop:
                     endpoint = await open_desktop(
@@ -911,6 +945,9 @@ def main(argv=None):
                 call(socket_path, binding_key, "notifications", params)
             )
             print(json.dumps(result, ensure_ascii=False))
+    except _NoPersonalServer as exc:
+        print(str(exc), file=sys.stderr)
+        return NO_PERSONAL_SERVER
     except (ConfigError, LocalError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

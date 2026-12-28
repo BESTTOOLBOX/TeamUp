@@ -73,6 +73,8 @@ def login(path, username, *, renewable=False):
         path = canonical_profile_path(path)
     account = f" for {username}" if username and username.isascii() and username.isprintable() else ""
     with locked_config(path) as profile:
+        if profile[0].personal_server is not None:
+            raise ConfigError("This profile uses the personal Server on this computer and needs no sign-in")
         if renewable:
             _headless_renewal.require_storage(path, profile[0])
         try:
