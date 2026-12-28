@@ -17,7 +17,7 @@ from time import monotonic, sleep
 import pytest
 
 from tests import _personal as personal
-from tests._env import PROCESS_START_TIMEOUT, minimal_env
+from tests._env import PROCESS_START_TIMEOUT, minimal_env, short_socket_dir
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Native Windows is refused")
 
@@ -55,6 +55,15 @@ def data_dir(socket_dir):
 def served(data_dir):
     with personal.personal_server(data_dir) as process, personal.client(data_dir) as http:
         yield data_dir, http, process
+
+
+@pytest.fixture(scope="module")
+def shared():
+    """One Server for the requests that leave nothing behind but a session or a used nonce."""
+    with short_socket_dir() as directory:
+        data_dir = directory / "personal"
+        with personal.personal_server(data_dir) as process, personal.client(data_dir) as http:
+            yield data_dir, http, process
 
 
 def enroll(http, token, name):
@@ -188,8 +197,8 @@ def test_the_server_stops_when_its_starter_goes_away(data_dir):
         personal.end(process)
 
 
-def test_a_wrong_used_or_foreign_proof_opens_no_session(served):
-    data_dir, http, _ = served
+def test_a_wrong_used_or_foreign_proof_opens_no_session(shared):
+    data_dir, http, _ = shared
     key = personal.key(data_dir)
     refused = personal.session_with(http, key, wrong_key=personal.nonce())
     assert (refused.status_code, error_code(refused)) == (401, "unauthorized")
@@ -215,8 +224,8 @@ def test_a_wrong_used_or_foreign_proof_opens_no_session(served):
     assert http.post("/v1/personal/session", json=crossed).status_code == 401
 
 
-def test_a_proof_works_once(served):
-    data_dir, http, _ = served
+def test_a_proof_works_once(shared):
+    data_dir, http, _ = shared
     key = personal.key(data_dir)
     client_nonce, answer = personal.challenge(http)
     body = {
@@ -230,8 +239,8 @@ def test_a_proof_works_once(served):
 @pytest.mark.parametrize("body", [
     {}, {"client_nonce": "short"}, {"client_nonce": 7}, {"client_nonce": "=" * 43},
 ])
-def test_a_malformed_challenge_is_invalid(served, body):
-    response = served[1].post("/v1/personal/challenge", json=body)
+def test_a_malformed_challenge_is_invalid(shared, body):
+    response = shared[1].post("/v1/personal/challenge", json=body)
     assert (response.status_code, error_code(response)) == (422, "invalid_request")
     assert response.headers["cache-control"] == "no-store"
 
@@ -240,16 +249,16 @@ def test_a_malformed_challenge_is_invalid(served, body):
     {"Origin": "http://localhost"}, {"Origin": "null"}, {"Origin": ""},
     {"Host": "localhost:80"}, {"Host": "127.0.0.1"}, {"Host": "evil.example"}, {"Host": ""},
 ])
-def test_browser_headers_are_refused_before_a_credential_is_read(served, headers):
-    data_dir, http, _ = served
+def test_browser_headers_are_refused_before_a_credential_is_read(shared, headers):
+    data_dir, http, _ = shared
     token = personal.session(http, personal.key(data_dir)).json()["access_token"]
     for method, path in (("GET", "/v1/auth/capabilities"), ("GET", "/none"), ("POST", "/v1/personal/challenge")):
         response = http.request(method, path, headers={**bearer(token), **headers})
         assert (response.status_code, error_code(response)) == (403, "forbidden"), path
 
 
-def test_a_second_host_header_is_refused(served):
-    data_dir, _, _ = served
+def test_a_second_host_header_is_refused(shared):
+    data_dir, _, _ = shared
     with socket.socket(socket.AF_UNIX) as raw:
         raw.settimeout(10)
         raw.connect(str(data_dir / "server.sock"))
@@ -299,8 +308,8 @@ def test_a_peer_of_another_or_an_unknown_user_is_closed_unread(data_dir, reporte
         personal.end(process)
 
 
-def test_no_password_signs_in_and_none_can_be_set(served):
-    data_dir, http, _ = served
+def test_no_password_signs_in_and_none_can_be_set(shared):
+    data_dir, http, _ = shared
     login = http.post("/v1/auth/login", json={"username": "owner", "password": "a long password"})
     assert (login.status_code, error_code(login)) == (401, "unauthorized")
     token = personal.session(http, personal.key(data_dir)).json()["access_token"]

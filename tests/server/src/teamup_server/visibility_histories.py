@@ -53,6 +53,8 @@ class History:
     committed: list[int] = field(default_factory=list)
     #: (room, account) of each forced removal that nobody took back since.
     put_out: set[tuple[str, str]] = field(default_factory=set)
+    removed: set[tuple[str, str]] = field(default_factory=set)  # also those let back in since
+    stayed: set[tuple[str, str]] = field(default_factory=set)  # let back in, and inside at the last hiding
     restored: int = 0
     readers: dict[Path, sqlite3.Connection] = field(default_factory=dict)
 
@@ -138,6 +140,8 @@ class History:
         name = self._pick(self._account_of(room) & ({name} if name else set(ACCOUNTS)))
         self.live.remove(room, self.members[name], by=self.members[self.owner])
         self.put_out.add((room, name))
+        self.removed.add((room, name))
+        self.stayed.discard((room, name))
         return name
 
     def remove_from_the_open_room(self, name: str, room: str) -> str:
@@ -227,6 +231,9 @@ class History:
             self.live.sessions[self.owner], self.root, self.live.revision(self.root)
         )
         self.committed.append(self._length())
+        # Every earlier removal counts again. That ends no membership, so who came back stays inside.
+        self.put_out = set(self.removed)
+        self.stayed = {(room, name) for room, name in self.removed if name in self._account_of(room)}
         return ""
 
     def fail_to_hide(self) -> str:
@@ -474,7 +481,8 @@ class History:
                 database, "SELECT 1 FROM rooms WHERE room_id = ? AND visible_to_enabled = 1 AND archived_at IS NULL", room
             ) == []:
                 continue
-            assert name not in self._inside(database, room), f"{name} was removed and is inside"
+            if (room, name) not in self.stayed:
+                assert name not in self._inside(database, room), f"{name} was removed and is inside"
             assert self._rows(
                 database, "SELECT 1 FROM room_visible_to_fences WHERE owner_id = ? AND room_id IN (?, ?)",
                 self.live.owners[name], room, self.root,

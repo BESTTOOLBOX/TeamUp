@@ -37,6 +37,8 @@ from time import time
 from uuid import uuid4
 
 import pytest
+import test_server_accounts as process
+from _command import admin, enter_password
 from argon2 import PasswordHasher
 from teamup_server.collaboration import Collaboration
 from test_contract import (
@@ -56,9 +58,7 @@ from test_server_accounts import (
     NEW_PASSWORD,
     PASSWORD,
     account_command,
-    admin,
     bind,
-    enter_password,
     login,
     login_token,
     server_env,
@@ -290,7 +290,7 @@ def test_console_sessions_revoke_on_password_reset_and_disable(tmp_path):
 
 def test_transcript_grant_cli_roundtrip(tmp_path):
     db_path = tmp_path / "team.sqlite3"
-    enter_password(db_path, "create", "alice", PASSWORD)
+    process.enter_password(db_path, "create", "alice", PASSWORD)
     with live_server(db_path) as (client, _):
         enrollment = login_token(client, "alice", PASSWORD)
         assert bind(client, enrollment, "sender").status_code == 200
@@ -299,7 +299,7 @@ def test_transcript_grant_cli_roundtrip(tmp_path):
         ).json()["room_id"]
 
         for _ in range(2):
-            admin(db_path, "grant-transcript", "alice", room_id)
+            process.admin(db_path, "grant-transcript", "alice", room_id)
         with closing(sqlite3.connect(db_path)) as connection:
             grants = connection.execute(
                 "SELECT owner_id, scope, room_id FROM operator_grants"
@@ -310,7 +310,7 @@ def test_transcript_grant_cli_roundtrip(tmp_path):
         assert grants[0][2] == room_id
 
         for _ in range(2):
-            admin(db_path, "revoke-transcript", "alice", room_id)
+            process.admin(db_path, "revoke-transcript", "alice", room_id)
         with closing(sqlite3.connect(db_path)) as connection:
             assert (
                 connection.execute("SELECT 1 FROM operator_grants").fetchone() is None

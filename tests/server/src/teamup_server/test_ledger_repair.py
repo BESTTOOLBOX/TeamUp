@@ -17,6 +17,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from _command import run_command
 from teamup_core.reconciliation_ledger import (
     ReconciliationLedger,
     finish_unterminated_line,
@@ -35,7 +36,7 @@ from teamup_server.private_paths import (
     require_private,
 )
 
-from tests._env import PROCESS_START_TIMEOUT
+from tests._env import PROCESS_START_TIMEOUT, minimal_env
 from tests.scenarios import _stack
 from tests.scenarios._stack import Api, Server, Workspace, new_secret, wait_for
 
@@ -136,6 +137,15 @@ def stopped(tmp_path, served_database):
 
 
 def repair(database, ledger, *options):
+    """The command in the test process; ``repair_process`` starts it as an operator does."""
+    result = run_command(
+        "repair-ledger", "--db", database, "--ledger", ledger, *options, env=minimal_env(),
+    )
+    assert "Traceback" not in result.stderr
+    return result
+
+
+def repair_process(database, ledger, *options):
     argv, env = _stack.command("server")
     result = subprocess.run(
         [*argv, "repair-ledger", "--db", str(database), "--ledger", str(ledger), *options],
@@ -153,7 +163,7 @@ def sha(data):
 def test_the_line_is_shown_and_nothing_is_changed(stopped):
     tail = stopped.cut_short(40)
     before = stopped.files()
-    result = repair(stopped.database, stopped.ledger)
+    result = repair_process(stopped.database, stopped.ledger)
     assert result.returncode == 0, result.stderr
     assert f"40 bytes from byte {len(stopped.whole)}, SHA-256 {sha(tail)}" in result.stdout
     assert repr(tail) in result.stdout
@@ -166,7 +176,7 @@ def test_the_line_is_saved_and_removed(stopped):
     tail = stopped.cut_short(40)
     taken = stopped.folder / f"ledger.jsonl.removed-{len(stopped.whole)}-{sha(tail)[:12]}"
     taken.write_bytes(b"of an earlier run")
-    result = repair(stopped.database, stopped.ledger, "--remove", sha(tail).upper())
+    result = repair_process(stopped.database, stopped.ledger, "--remove", sha(tail).upper())
     assert result.returncode == 0, result.stderr
     assert stopped.ledger.read_bytes() == stopped.whole
     assert taken.read_bytes() == b"of an earlier run"
@@ -178,7 +188,7 @@ def test_the_line_is_saved_and_removed(stopped):
         assert saved.stat().st_mode & 0o777 == 0o600
     assert stopped.append(4).seq == 3
 
-    again = repair(stopped.database, stopped.ledger, "--remove", sha(tail))
+    again = repair_process(stopped.database, stopped.ledger, "--remove", sha(tail))
     assert again.returncode == 0, again.stderr
     assert "Nothing to do" in again.stdout
     assert len(load_and_verify_ledger(stopped.ledger, expected_deployment_id=stopped.id)) == 3
@@ -304,22 +314,22 @@ def test_a_complete_record_is_finished_and_never_removed(stopped, applied):
     if applied:
         stopped.note_applied(re.search(rb'"digest":"([0-9a-f]{64})"', tail)[1].decode())
     before = stopped.files()
-    shown = repair(stopped.database, stopped.ledger)
+    shown = repair_process(stopped.database, stopped.ledger)
     assert shown.returncode == 0, shown.stderr
     assert "complete, valid record: only its newline is missing" in shown.stdout
     assert f"--finish {sha(tail)}" in shown.stdout
     assert "--remove" not in shown.stdout
     assert "never committed" not in shown.stdout
-    refused = repair(stopped.database, stopped.ledger, "--remove", sha(tail))
+    refused = repair_process(stopped.database, stopped.ledger, "--remove", sha(tail))
     assert refused.returncode == 2
     assert "finish it instead" in refused.stderr
     assert stopped.files() == before
 
-    finished = repair(stopped.database, stopped.ledger, "--finish", sha(tail))
+    finished = repair_process(stopped.database, stopped.ledger, "--finish", sha(tail))
     assert finished.returncode == 0, finished.stderr
     assert stopped.files() == before | {"ledger.jsonl": stopped.whole + tail + b"\n"}
     assert stopped.append(4).seq == 4
-    again = repair(stopped.database, stopped.ledger, "--finish", sha(tail))
+    again = repair_process(stopped.database, stopped.ledger, "--finish", sha(tail))
     assert "Nothing to do" in again.stdout
 
 
@@ -382,7 +392,7 @@ def test_a_ledger_that_is_not_one_is_refused_at_once(stopped, ledger):
         path.mkdir()
     else:
         os.mkfifo(path)
-    result = repair(stopped.database, path)
+    result = repair_process(stopped.database, path)
     assert result.returncode == 2
     assert "--ledger" in result.stderr
 
@@ -486,14 +496,14 @@ def test_a_server_killed_during_an_append_starts_again_after_the_repair(ws, monk
                 "SELECT membership_id FROM room_members WHERE room_id = ? AND member_id = ?",
                 (room, carol.member_id),
             )
-        idle = repair(database, ledger)
+        idle = repair_process(database, ledger)
         removal = pool.submit(
             api.raw, "POST", f"/v1/rooms/{room}/members/{carol.member_id}/remove", alice.token,
             json={"membership_id": membership},
         )
         try:
             wait_for(reached.exists, server.proc, 20, "the append")
-            busy = repair(database, ledger)
+            busy = repair_process(database, ledger)
         finally:
             server.proc.kill()
         with pytest.raises(httpx.TransportError):
@@ -507,13 +517,13 @@ def test_a_server_killed_during_an_append_starts_again_after_the_repair(ws, monk
     names = ("server.db", "server.db-wal")
     before = [(data / name).read_bytes() for name in names]
     assert before[1]
-    shown = repair(database, ledger)
+    shown = repair_process(database, ledger)
     assert [(data / name).read_bytes() for name in names] == before
     with pytest.raises(AssertionError, match="teamup-server repair-ledger"):
         server.start()
     assert shown.returncode == 0, shown.stderr
     digest = re.search(r"--remove ([0-9a-f]{64})", shown.stdout)[1]
-    removed = repair(database, ledger, "--remove", digest)
+    removed = repair_process(database, ledger, "--remove", digest)
     assert removed.returncode == 0, removed.stderr
     assert ledger.read_bytes() == b""
     server.start()
