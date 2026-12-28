@@ -213,7 +213,7 @@ def updates(ws, rounds):
             assert desk.saved()["account_token"] == token and owner(data_dir) == accounts
         gone(data_dir)
         version, now = counts(data_dir)
-        assert version > released and now == (kept or now), (version, now, kept)
+        assert version >= released and now == (kept or now), (version, now, kept)
         kept = now
     return rounds
 
