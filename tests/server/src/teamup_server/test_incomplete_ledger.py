@@ -66,6 +66,10 @@ def witness(world):
     return world.ledger.with_name("ledger.jsonl.head")
 
 
+def witness_says(world):
+    return json.loads(witness(world).read_bytes())["heads"]
+
+
 def heads(database):
     with closing(sqlite3.connect(database)) as connection:
         return [entries for (entries,) in connection.execute(
@@ -249,11 +253,8 @@ def test_a_witness_that_proves_nothing_stops_nothing(world, caplog):
 
 
 def test_decisions_go_on_without_a_witness_and_say_so_once(world, caplog, monkeypatch):
-    def full(*_):
-        raise OSError(28, "No space left on device")
-
     with monkeypatch.context() as patch:
-        patch.setattr(collaboration, "write_witness", full)
+        patch.setattr(collaboration, "write_witness", full_disk)
         world.core.reset_account_password("bobby", NEWER)
         world.core.disable_account("bobby")
     assert caplog.text.count("could not be written: No space left on device") == 1
@@ -294,7 +295,10 @@ def test_a_stop_after_the_append_refuses_nothing(world, monkeypatch, step):
 
 
 def test_a_replay_records_the_head_and_leaves_the_files_alone(world):
-    """Also in a core that keeps the ledger itself: a replay writes no entry (#821)."""
+    """Also in a core that keeps the ledger itself: a replay writes no entry (#821).
+
+    Only an accepted loss is told to the witness.
+    """
     backup = world.backup()
     world.core.reset_account_password("bobby", NEWER)
     world.core.disable_account("bobby")
@@ -306,16 +310,118 @@ def test_a_replay_records_the_head_and_leaves_the_files_alone(world):
     core._live_ledger = ReconciliationLedger(world.ledger, core._deployment_id)
     for accept_loss in (False, True):
         if accept_loss:
+            ((_, lost),) = witness_says(world)
             lose(world)
-            files = world.ledger.read_bytes(), files[1]
+            files = world.ledger.read_bytes(), None
         core.reconcile_restored_database(
             ledger_path=world.ledger, require_ledger=True,
             accept_incomplete_ledger=(lambda _: None) if accept_loss else None,
         )
-        assert (world.ledger.read_bytes(), witness(world).read_bytes()) == files
+        assert world.ledger.read_bytes() == files[0]
+        if accept_loss:
+            assert [entries for entries, _ in witness_says(world)] == [1, 2] and witness_says(world)[1][1] == lost
+        else:
+            assert witness(world).read_bytes() == files[1]
         assert heads(backup)[-1] == len(lines(world))
     core.reset_account_password("alice", NEWER)  # and later decisions go on
     assert len(lines(world)) == 2 and heads(backup)[-1] == 2
+
+
+def full_disk(*_):
+    raise OSError(28, "No space left on device")
+
+
+def test_an_older_backup_proves_nothing_after_a_loss_was_accepted(world, monkeypatch):
+    """The witness was behind, and no Server has started since the acceptance."""
+    for name in ("bobby", "alice"):
+        world.core.reset_account_password(name, NEWER)
+    older = world.backup()
+    with monkeypatch.context() as patch:
+        patch.setattr(collaboration, "write_witness", full_disk)
+        world.core.disable_account("bobby")  # only this database knows of it
+    world.reconcile(world.backup())  # an ordinary run leaves the witness as it is
+    world.core.close()
+    assert [entries for entries, _ in witness_says(world)] == [2]
+    lose(world, 2)
+    core, result, _ = accept(world, world.db)
+    assert not result["incomplete_ledger"]["applied_here"]
+    core.close()
+    core, result, _ = accept(world, older)
+    assert not result["incomplete_ledger"]["applied_here"]
+    assert_all_access_ended(core)
+    refused(core.login, "bobby", NEWER)
+
+
+@pytest.mark.parametrize("proven", [True, False])
+def test_the_witness_is_told_only_when_the_acceptance_is_committed(world, monkeypatch, caplog, proven):
+    """A stop before the commit changes nothing. A failing write is said, and the next start repairs it."""
+    world.core.reset_account_password("bobby", NEWER)
+    older = world.backup()
+    world.core.disable_account("bobby")
+    lose(world)
+    database, before = world.db if proven else older, witness(world).read_bytes()
+
+    def stop(*_, **__):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(Collaboration, "_set_heads", stop)
+        accept(world, database)
+    assert witness(world).read_bytes() == before
+
+    def full(*_):
+        with closing(sqlite3.connect(database)) as connection:  # sees only what is committed
+            assert connection.execute("SELECT 1 FROM reconciliation_ledger_losses").fetchone()
+        full_disk()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(collaboration, "write_witness", full)
+        core, result, _ = accept(world, database)
+    assert result["incomplete_ledger"]["applied_here"] is proven
+    assert caplog.text.count("could not be written: No space left on device") == 1
+    assert witness(world).read_bytes() == before
+    core.close()
+    world.open(database)
+    assert witness_says(world)[0][0] == 1 and len(witness_says(world)) > 1
+
+
+def test_a_trial_on_copies_changes_nothing_beside_the_original(world):
+    world.core.reset_account_password("bobby", NEWER)
+    older = world.backup()
+    world.core.disable_account("bobby")
+    lose(world)
+    before = witness(world).read_bytes()
+    trial = create_private_directory(world.path / "trial") / "ledger.jsonl"
+    for source, copy in ((world.ledger, trial), (witness(world), trial.with_name("ledger.jsonl.head"))):
+        copy.write_bytes(source.read_bytes())
+        copy.chmod(0o600)
+    accept(world, older, trial)[0].close()
+    assert witness(world).read_bytes() == before != trial.with_name("ledger.jsonl.head").read_bytes()
+    assert accept_unchanged(world, world.db)  # what the live database proves is not touched
+
+
+def test_a_run_on_the_original_ledger_counts_also_if_its_database_is_not_used(world):
+    """The live database is refused as before, and accepts the loss only the strict way."""
+    world.core.reset_account_password("bobby", NEWER)
+    older = world.backup()
+    world.core.disable_account("bobby")
+    lose(world)
+    accept(world, older)[0].close()
+    with pytest.raises(ReconciliationLedgerError, match=INCOMPLETE):
+        world.open()
+    core, result, _ = accept(world, world.db)
+    assert not result["incomplete_ledger"]["applied_here"]
+    core.close()
+    world.open()
+
+
+def test_a_second_loss_needs_no_start_in_between(world):
+    world.core.reset_account_password("bobby", NEWER)
+    world.core.disable_account("bobby")
+    for left in (1, 0):
+        lose(world)
+        assert accept_unchanged(world, world.db)
+        assert sorted(entries for entries, _ in witness_says(world)) == [0, 1, 2][left:]
 
 
 def test_repair_does_not_cut_below_a_recorded_head(world):

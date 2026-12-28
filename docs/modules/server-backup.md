@@ -521,7 +521,7 @@ A private closure in the verified ledger takes precedence over a public room in 
 A ledger that was emptied, cut back or replaced by an older copy still verifies line by line. So TeamUp also remembers how much it held. A **head** is the number of the first entries and the SHA-256 of their bytes. It is recorded in two places:
 
 - **In the database,** in the same transaction as each decision, at the start of a Server with a ledger, and by `reconcile-restore`.
-- **In the witness,** the small file `<ledger>.head` beside the ledger. The Server replaces it after each new entry. It holds the deployment ID, numbers and hashes, and no decision. Only the witness can tell that a ledger lost entries that are newer than a backup, because the backup does not know them.
+- **In the witness,** the small file `<ledger>.head` beside the ledger. The Server replaces it after each new entry, and `reconcile-restore` when it [accepts a loss](#a-ledger-that-is-lost-for-good-816). It holds the deployment ID, numbers and hashes, and no decision. Only the witness can tell that a ledger lost entries that are newer than a backup, because the backup does not know them.
 
 A ledger is complete if it begins with every recorded head. More entries after a head are always fine. An incomplete ledger is refused by the start of the Server, by each new decision, and by `reconcile-restore`, `repair-ledger` and `accounts` with `--ledger`:
 
@@ -556,7 +556,7 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 
 The option exists only in this command and counts for this run only. A complete ledger is refused with it. Damage inside the ledger is still refused; use a copy instead. If the last line is cut off, the command saves the part beside the ledger, as `repair-ledger --remove` does, and cuts it.
 
-**What happens depends on the database.** So try it first: copy the database with its sidecars, the ledger and the witness into a new private folder, with their names, and run the command on these copies. `applied_here` in the result says which of the two cases it is.
+**What happens depends on the database.** So try it first: copy the database with its sidecars, the ledger and the witness into a new private folder, with their names, and run the command on these copies. `applied_here` in the result says which of the two cases it is. **Do not try it on the original ledger:** the command tells the witness beside the ledger that it is given, also if you never use the database. After that, every other database that knew the lost entries is of the second case, also the live one. If you did, stop the Server and put back the copies from step 1, all three together.
 
 - **The database has applied every lost entry itself.** This needs the live database, the witness, and a copy or rest of the ledger that is not too old. It is **not** this case if nothing is left of a ledger that had entries before the first start with this release, or if the copy is older than that start. The same holds for a copy from before the last restore of this database, or from before the last start after an earlier release. No access ends and nothing is undone. The command accepts the loss, and gives every open room [new time](#rooms-after-a-restore-936), because the Server may have been down for long. It changes nothing else, and says so. Two things remain for you:
   - Take a new backup at once: a restore from a backup that is older than the lost decisions is refused from now on.
@@ -589,7 +589,7 @@ The option exists only in this command and counts for this run only. A complete 
 
 A room whose `accounts` is empty was closed by the command, because nobody is trusted there any more.
 
-The database remembers the accepted loss, and so does the witness. A backup from before the acceptance does not, so restoring it is refused again. The first start of the Server accepts the ledger as it is now. If the ledger was empty, a later `reconcile-restore` says that this was accepted, and its result holds `"empty_ledger_accepted": true`. Start the Server once before you accept another loss: otherwise the database cannot show that it applied the entries itself, and the second run ends all access.
+The database remembers the accepted loss, and so does the witness, as soon as the command has ended. If the witness cannot be written, the command warns and the loss is still accepted; the next start of the Server writes it. Until then, do not accept the loss on another database. A backup from before the acceptance does not, so restoring it is refused again. The first start of the Server accepts the ledger as it is now. If the ledger was empty, a later `reconcile-restore` says that this was accepted, and its result holds `"empty_ledger_accepted": true`.
 
 #### Rooms after a restore (#936)
 

@@ -13763,6 +13763,8 @@ class Collaboration:
                     self._forget_lost_decisions(connection, entries, lost)
                     self._record_loss(connection, lost, now_text)
                     self._set_heads(connection, recorded.own[:recorded.own.index(check.head) + 1])
+                    known = witness_heads(check.head, _accepted_losses(connection)[0])
+                self._write_witness(ledger, known)
                 return {
                     "incomplete_ledger": {"accepted": lost.described, "applied_here": True},
                     "rooms_to_check": [],
@@ -14169,6 +14171,11 @@ class Collaboration:
                 if lost is not None:
                     self._record_loss(connection, lost, now_text)
                 self._set_heads(connection, [check.head])
+                known = witness_heads(check.head, _accepted_losses(connection)[0])
+        if ledger_path is not None and lost is not None:
+            # Only once it is committed: a stop before that must leave what the witness proves. A
+            # stop or a failure here leaves it behind until the next start of the Server.
+            self._write_witness(ledger, known)
         return {
             **({"empty_ledger_accepted": True}
                if ledger_path is not None and not entries and lost is None and recorded.accepted_empty else {}),
