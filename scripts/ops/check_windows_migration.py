@@ -7,24 +7,55 @@ owner-only storage. It never prints a path and never writes the database.
 import argparse
 import json
 import sqlite3
+import stat
 from pathlib import Path
+
+
+def _not_found(failure: FileNotFoundError) -> bool:
+    """Whether Windows says nothing has this name: only errors 2 and 3 (#844).
+
+    ``private_paths.name_is_absent`` holds the rule; the release that runs this
+    check may not have it. Windows raises ``FileNotFoundError`` for further
+    errors too, so there the number decides.
+    """
+    return getattr(failure, "winerror", 2) in (2, 3)
 
 
 def _size(path: Path) -> int | None:
     """The size of a file, or None only when Windows says it is not found (#844).
 
     A link is there even if its target is not; then the size is an error.
-    ``private_paths.name_is_absent`` holds the rule; the release that runs this
-    check may not have it. Windows raises ``FileNotFoundError`` for further
-    errors too, so there the number decides.
     """
     try:
         path.lstat()
     except FileNotFoundError as failure:
-        if getattr(failure, "winerror", 2) in (2, 3):
+        if _not_found(failure):
             return None
         raise
     return path.stat().st_size
+
+
+def _regular(path: Path) -> bool | None:
+    """Whether a regular file has this name, following links; None if the look failed.
+
+    False answers what ``Path.is_file`` answered False for: nothing has the
+    name, or something that is not a regular file does. Only a definite "not
+    found" means absent, as in ``_size``, and a link is there even if its
+    target is not. Any other failure to look is None, which is no answer about
+    the database (#844). ``Path.is_file`` let such a failure through on Python
+    3.12 and 3.13 unless it ignored the error, and answered False for it
+    otherwise and on 3.14; a name it answered False for was refused as a
+    database that is not there, and now answers ``unavailable``.
+    """
+    try:
+        path.lstat()
+        return stat.S_ISREG(path.stat().st_mode)
+    except FileNotFoundError as failure:
+        if _not_found(failure):
+            return False
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def check(database: Path) -> dict:
@@ -67,11 +98,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True, type=Path)
     args = parser.parse_args()
-    if not args.db.is_file():
+    regular = _regular(args.db)
+    if regular is None:
+        # A database that cannot be looked at is not one that is not there.
+        print(json.dumps({"status": "unavailable"}))
+        return 2
+    if not regular:
         parser.error("--db must point to an existing TeamUp database")
     try:
         result = check(args.db)
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError):
         print(json.dumps({"status": "unavailable"}))
         return 2
     print(json.dumps(result, sort_keys=True))
