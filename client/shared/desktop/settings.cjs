@@ -26,7 +26,7 @@ const loopbackHost = /^(localhost|127(?:\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9]))
 const directFailures = new Set(["connection_failed", "certificate_untrusted", "server_unavailable"]);
 // Why the personal Server on this computer cannot be used (#574, personal-server.md).
 const personalFailures = new Set([
-  "personal_server_unavailable", "personal_server_refused", "personal_server_unproven",
+  "personal_server_starting", "personal_server_unavailable", "personal_server_refused", "personal_server_unproven",
   "personal_data_newer", "personal_data_damaged", "personal_data_foreign", "personal_data_not_private",
   "personal_data_no_space", "personal_data_replaced",
 ]);
@@ -615,11 +615,13 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
   // "Updates"). The catalog notes the Clients that are stopped for it, and the next
   // start of the app starts them again, so that their agents come back.
   let launching = Promise.resolve();
+  let updates = 0;
   const noted = () => Array.isArray(catalog.restart) ? catalog.restart : [];
 
   // Whether every listed Client with a personal Server has ended, apart from the shown
   // one, which the host stops itself. Runs inside the queue, as the host's action does.
   async function stopPersonal() {
+    updates++;
     await launching;
     const configs = [original, ...catalog.profiles]
       .filter(p => !unsupported(p) && typeof p.config === "string" && p.config !== current.config).map(p => p.config);
@@ -638,8 +640,11 @@ async function createSettings({base, directory, namespace = "", storage, invoke,
     const configs = noted().filter(config => config !== current.config &&
       [original, ...catalog.profiles].some(p => p.config === config));
     if (!noted().length) return;
+    const before = updates;
     launching = Promise.allSettled(configs.map(config => views.prepare(config)));
     launching.then(() => queue(() => {
+      // An update that began meanwhile runs first in the queue, and the note is its own now.
+      if (updates !== before) return;
       const {restart, ...rest} = catalog;
       return persist(rest);
     })).catch(() => {});

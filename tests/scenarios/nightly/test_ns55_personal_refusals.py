@@ -119,3 +119,50 @@ def test_the_window_says_why_and_comes_back_after_the_repair(ws, workspace_venv,
             expect(page.locator("#retired-summary")).to_have_text("Retired sessions (0)")
     finally:
         desk.stop_clients()
+
+
+EMPTY = re.compile(r"\(0\)|Client ready|No team rooms|No rooms available|No registered sessions")
+WATCH = """
+window.seen = new Set();
+addEventListener("DOMContentLoaded", () => {
+  const read = () => { for (const line of document.body.innerText.split("\\n")) window.seen.add(line); };
+  new MutationObserver(read).observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true});
+});
+"""
+
+
+@pytest.mark.scenario("NS-55G", "The window says that a slow personal Server is starting")
+def test_the_window_says_that_a_slow_server_is_starting(ws, workspace_venv):
+    import fcntl  # Not on native Windows.
+
+    mine = Personal(ws)
+    mine.client.python = str(workspace_venv / "python")
+    with mine.client.console():
+        talk(mine.client)
+    desk = Desk(ws, workspace_venv, [mine])
+    try:
+        with ExitStack() as opened:
+            # Somebody holds the directory's lock and has no socket yet, as a slow Server does.
+            lock = opened.enter_context(open(mine.client.data_dir / "server.lock", "rb+"))
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            app = opened.enter_context(desk.running())
+            page, expect = opened.enter_context(desk_window(app))
+            page.add_init_script(WATCH)
+            page.reload()
+            status, rooms = page.locator("#connection"), page.locator("#rooms")
+            expect(status).to_have_text("Server starting…", timeout=15_000)
+            expect(page.locator("#connection-problem-text")).to_contain_text("is starting")
+            expect(rooms).to_have_text("Your rooms appear when the Server has started.")
+            expect(page.locator("#sessions-title")).to_have_text("My sessions")
+            if folder := os.environ.get("TEAMUP_NS55_PICTURES"):
+                page.screenshot(path=f"{folder}/starting.png")
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            expect(rooms).to_contain_text("Local", timeout=60_000)
+            expect(page.locator("#rooms-title")).to_have_text("Rooms (1)")
+            expect(page.locator("#connection-problem")).to_be_hidden()
+            # At no moment did the page look empty. Its own list of retired sessions may be.
+            seen = page.evaluate("[...window.seen]")
+            assert "Server starting…" in seen
+            assert not [line for line in seen if EMPTY.search(line) and "Retired" not in line]
+    finally:
+        desk.stop_clients()

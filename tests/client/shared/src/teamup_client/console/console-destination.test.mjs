@@ -943,20 +943,23 @@ test("a personal Server that cannot be used names its reason, the data and what 
   const down = failure => ({profile_name: "Mine", destination: {transport: "personal"}, failure});
   const fx = noticeFixture({first: down()});
   await fx.settle();
-  assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [true, false]);
+  assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [true, ""]);
+  await fx.answer(down("personal_server_starting"));
+  assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [false, "starting"]);
+  assert.match(fx.message.textContent, /is starting\. Your sessions and rooms appear when it is ready\.$/);
   assert.equal(new Set(Object.values(personalProblems)).size, 9);
   for (const [code, sentence] of Object.entries(personalProblems)) {
     assert.match(sentence, /\.teamup\/personal in your home folder\. Do not delete it\./, code);
     await fx.answer(down(code));
-    assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [false, true], code);
+    assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [false, "unavailable"], code);
     assert.equal(fx.message.textContent,
       sentence + (code === "personal_data_replaced" ? "" : " TeamUp tries again by itself."));
   }
   await fx.answer(down());
-  assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [true, false]);
+  assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [true, ""]);
   // The codes of the two kinds of destination do not mix.
   await fx.answer(down("connection_failed"));
-  assert.equal(fx.view.personalProblem, false);
+  assert.equal(fx.view.personalProblem, "");
   await fx.answer({...https, failure: "personal_data_newer"});
-  assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [true, false]);
+  assert.deepEqual([fx.notice.hidden, fx.view.personalProblem], [true, ""]);
 });

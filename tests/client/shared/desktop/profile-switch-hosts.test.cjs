@@ -59,7 +59,7 @@ async function startClient(t, name, sockets) {
   return client;
 }
 
-async function start(t, host, {changing, answers = {}} = {}) {
+async function start(t, host, {changing, restart, answers = {}} = {}) {
   const main = resolve(__dirname, "../../../../client", host.folder, "desktop/main.cjs");
   const directory = await mkdtemp(join(tmpdir(), "teamup-switch-host-"));
   t.after(() => rm(directory, {recursive: true, force: true}));
@@ -75,7 +75,8 @@ async function start(t, host, {changing, answers = {}} = {}) {
   const catalog = join(directory, "connections-" + key + ".json");
   const record = name => ({id: name, name, provider: "http", mode: "native", fields: {url: name}, config: paths[name]});
   await writeFile(catalog, JSON.stringify({profiles: [record("work"), record("lab")], active: "default",
-    ...(changing ? {changing: changing.map(name => paths[name])} : {})}));
+    ...(changing ? {changing: changing.map(name => paths[name])} : {}),
+    ...(restart ? {restart: restart.map(name => paths[name])} : {})}));
   run.catalog = async () => JSON.parse(await readFile(catalog, "utf8"));
   run.selected = async () => (await run.catalog()).active;
 
@@ -589,6 +590,14 @@ test("macOS: an update ends the personal Servers of profiles that are not shown"
   await until(() => run.launches.includes("lab"), "its Client starts again");
   while ((await run.catalog()).restart) await settle();
   assert.equal(run.page, run.origin("home"));
+});
+
+test("macOS: the start of the app brings back the Clients that an update stopped", unix, async t => {
+  const run = await start(t, macos, {restart: ["lab"]});
+  await until(() => run.launches.includes("lab"), "its Client starts");
+  while ((await run.catalog()).restart) await settle();
+  assert.equal(run.page, run.origin("home"));
+  assert.ok(!run.launches.includes("work"));
 });
 
 mac("Open Admin that fails after its profile was left says nothing", async run => {

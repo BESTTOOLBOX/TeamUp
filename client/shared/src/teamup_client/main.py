@@ -328,7 +328,7 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
             personal = None
             async with AsyncExitStack() as runtime, desktop_console(
                 str(path), lambda: served_destination[0], current_destination,
-                lambda: None if personal is None else personal.error,
+                lambda: None if personal is None else personal.problem,
             ) as open_desktop:
                 asked = asyncio.create_task(stop_requested(config.socket_path))
                 asked.add_done_callback(lambda task: task.cancelled() or stop.set())
@@ -451,7 +451,7 @@ async def _serve(path, *, console=False, desktop=False, ssh_provider=None, allow
                 session = ConsoleSession(
                     reader, sign_in if needs_login else None, config.remember_scope, sign_outs=sign_outs,
                     destination=lambda: served_destination[0], current_destination=current_destination,
-                    personal_failure=lambda: None if personal is None else personal.error,
+                    personal_failure=lambda: None if personal is None else personal.problem,
                 )
                 viewer = (
                     serve_console(

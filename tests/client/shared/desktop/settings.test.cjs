@@ -1891,7 +1891,7 @@ test("why a personal Server cannot be used is passed on, and only for a personal
   const ask = (destination, failure) => destinationAnswer("Mine", async () => Response.json({destination, failure}));
   const mine = {transport: "personal"}, team = {transport: "https", origin: "https://team.example.com"};
   assert.equal(Object.keys(personalProblems).length, 9);
-  for (const failure of Object.keys(personalProblems)) {
+  for (const failure of [...Object.keys(personalProblems), "personal_server_starting"]) {
     assert.deepEqual(await ask(mine, failure), {profile_name: "Mine", destination: mine, failure});
     assert.deepEqual(await ask(team, failure), {profile_name: "Mine", destination: team});
   }
@@ -1909,6 +1909,7 @@ async function updating(t, {running = [true, false], stopped = [true], restart} 
     if (input.op === "stop_personal") return {stopped};
     return {providers: []};
   }});
+  run.fx.options.actions.update = async () => ({state: await run.settings.stopPersonal() ? "stopped" : "running"});
   if (restart) {
     await writeFile(catalogFile(run.fx.directory), JSON.stringify({...await run.catalog(), restart}));
     Object.assign(run, await run.fx.open());
@@ -1955,10 +1956,13 @@ test("a second update waits for the Clients that the first one brings back, and 
   run.settings.restartStopped();
   await until(() => run.prepared.length);
   assert.equal(run.prepared.length, 1, "a profile that left the list is not started");
-  const stopping = run.settings.stopPersonal();
+  // As the host does it: inside the queue, where the clean-up of the start waits behind it.
+  const stopping = run.send({op: "update"});
   await new Promise(done => setTimeout(done, 20));
   assert.deepEqual(run.asked, []);
   run.prepared[0].resolve({});
-  assert.equal(await stopping, true);
-  assert.ok(run.asked[1][1].includes(run.path("lab")));
+  assert.deepEqual(await stopping, {state: "stopped"});
+  assert.deepEqual(run.asked.map(([{op}]) => op), ["personal", "stop_personal"]);
+  await run.send({op: "forget"});  // Everything that waited behind the update has run.
+  assert.ok((await run.catalog()).restart?.includes(run.path("lab")), "the next start brings it back");
 });

@@ -547,7 +547,9 @@ def test_a_serving_client_takes_no_other_session_after_its_start(data_dir, monke
 
     async def scenario():
         personal = PersonalServer(data_dir, None, adopt=True)
+        assert personal.problem == "personal_server_starting"
         await personal.prove()
+        assert personal.problem is None
         assert await personal.signed_in(0) == TOKEN
         with pytest.raises(PersonalServerError) as refusal:
             await personal.prove()
@@ -557,6 +559,26 @@ def test_a_serving_client_takes_no_other_session_after_its_start(data_dir, monke
         await asyncio.wait_for(personal._supervise(), 10)
 
     with server.recording_listener(data_dir / "server.sock", answering(key, sessions=sessions)):
+        asyncio.run(scenario())
+
+
+def test_data_replaced_under_a_running_client_is_named_to_the_console(data_dir, monkeypatch):
+    """A request that moves the session's deadline can be the first to notice it."""
+    monkeypatch.setattr(_personal, "server_command", lambda: None)
+    sessions = [
+        {"access_token": TOKEN, "expires_at": int(time.time())},
+        {"access_token": server.nonce(), "expires_at": in_an_hour()},
+    ]
+
+    async def scenario():
+        async with PersonalServer(data_dir, None, adopt=True) as personal:
+            assert await personal.signed_in(10) == TOKEN
+            with pytest.raises(ClientError):
+                await personal.refresh(TOKEN)
+            await asyncio.wait_for(asyncio.shield(personal._runner), 10)  # It gives up,
+            assert personal.problem == "personal_data_replaced"  # and the page can say why.
+
+    with server.recording_listener(data_dir / "server.sock", answering(write_key(data_dir), sessions=sessions)):
         asyncio.run(scenario())
 
 

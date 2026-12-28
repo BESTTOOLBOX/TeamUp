@@ -34,6 +34,7 @@ from .ipc import ClientError
 
 REFUSED = "personal_server_refused"
 UNAVAILABLE = "personal_server_unavailable"
+STARTING = "personal_server_starting"  # For the Console only: nothing has failed yet.
 UNPROVEN = "personal_server_unproven"
 REPLACED = "personal_data_replaced"
 # What the Server's own exit status says about its refusal.
@@ -118,7 +119,7 @@ class PersonalServer:
         self._adopt = adopt
         self._expires_at = 0
         self._proven = None
-        self._replaced = False
+        self._replaced = self._answered = False
         self._proof_lock = asyncio.Lock()
         self._settled = asyncio.Event()
         self._runner = None
@@ -129,6 +130,11 @@ class PersonalServer:
     @property
     def token(self):
         return self._token
+
+    @property
+    def problem(self):
+        """Why the Console cannot show the Workspace now, or None."""
+        return self.error or (None if self._answered else STARTING)
 
     def available(self):
         return self._proven is not None and self._identity() == self._proven
@@ -201,7 +207,7 @@ class PersonalServer:
                 self._replaced = True
                 raise PersonalServerError(REPLACED)
             self._token, self._expires_at, self._proven = token, expires_at, listener
-            self.error = None
+            self.error, self._answered = None, True
 
     async def _exchange(self, listener, key):
         def check(peer):

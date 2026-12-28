@@ -148,8 +148,8 @@ before. A bridge without a view host (native Windows) keeps `switching` followed
 - `console-settings.test.mjs`: the texts, replacing and withdrawing a choice.
 - Nightly NS-54A (macOS) and NS-54B (WSL): to a [personal Server](personal-server.md) and away from it. The move starts
   its Client and Server, which stay while another profile is shown and end together.
-- Nightly NS-55A–F: the window at a personal Server that refuses to start or to prove itself. It names the reason, says
-  that the data is still there, shows no empty lists, and recovers on the same page after the repair.
+- Nightly NS-55A–G: the window at a personal Server that refuses to start or to prove itself. It names the reason, says
+  that the data is still there, shows no empty lists, and recovers on the same page after the repair. G: a slow Server is shown as starting.
 - Nightly NS-49A (macOS) and NS-49B (WSL) and weekly NP-30: the real host modules, launcher, two or more real Clients and Servers, and the real page
   in Chromium, with an agent on each profile. See the [scenario catalog](../../tests/scenarios/README.md).
 - The macOS app by hand on temporary profiles. The Windows (WSL2) host runs in the stand-in tests; the switch in a real

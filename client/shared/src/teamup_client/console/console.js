@@ -1140,7 +1140,7 @@ function renderWorkspace() {
     if (state.page === "workspace") button.title = "Double-click or press Enter to open";
     return button;
   });
-  const empty = personalServerDown ? "Your sessions cannot be shown while the Server is unavailable."
+  const empty = personalServerDown ? personalServerText("sessions")
     : state.sessionView.query.trim() ? "No matching sessions"
     : state.sessionView.all ? "No approved sessions" : "No registered sessions";
   get("sessions").replaceChildren(...(sessionButtons.length ? sessionButtons : [node("p", empty, "empty")]));
@@ -1156,7 +1156,7 @@ function renderWorkspace() {
     roomRows.unshift(status);
   }
   if (!roomRows.length) {
-    roomRows.push(node("p", personalServerDown ? "Your rooms cannot be shown while the Server is unavailable."
+    roomRows.push(node("p", personalServerDown ? personalServerText("rooms")
       : state.workspace.directory_available ? "No team rooms" : "No rooms available", "empty"));
   }
   get("rooms").replaceChildren(...roomRows);
@@ -1860,7 +1860,9 @@ function forgetServerVersion() {
 }
 
 // Without its personal Server the Workspace is out of reach, not empty (#574).
-let personalServerDown = false;
+let personalServerDown = "";  // "starting" or "unavailable"
+const personalServerText = what => personalServerDown === "starting" ? "Your " + what + " appear when the Server has started."
+  : "Your " + what + " cannot be shown while the Server is unavailable.";
 function showPersonalServer() {
   if (destination.personalProblem === personalServerDown) return;
   personalServerDown = destination.personalProblem;
@@ -1871,7 +1873,7 @@ function showPersonalServer() {
 
 function updateBrowserConnection() {
   const live = !personalServerDown && state.workspace.sessions.some((session) => session.state === "ready");
-  setConnection(personalServerDown ? "Server unavailable" : live ? "Live" : browserServerUnavailable ? "Reconnecting…" : "Client ready", live);
+  setConnection(personalServerDown === "starting" ? "Server starting…" : personalServerDown ? "Server unavailable" : live ? "Live" : browserServerUnavailable ? "Reconnecting…" : "Client ready", live);
 }
 
 async function refreshVersions() {

@@ -68,6 +68,9 @@ export const personalProblems = {
     " Restart this computer, or stop the TeamUp Client, and open TeamUp again.",
 };
 
+const starting = "personal_server_starting";
+const startingText = "TeamUp's own Server on this computer is starting. Your sessions and rooms appear when it is ready.";
+
 // The line under the sign-in form after an attempt that did not reach an answer.
 const signInProblems = {
   connection_failed: "TeamUp could not reach the Server, so sign-in did not finish.",
@@ -111,6 +114,7 @@ export function problemText(answer) {
   if (!destination || typeof destination !== "object" || destination.private_socket === true) return "";
   if (typeof answer.failure !== "string") return "";
   if (destination.transport === "personal") {
+    if (answer.failure === starting) return startingText;
     return Object.hasOwn(personalProblems, answer.failure) ? personalProblems[answer.failure] +
       // The Client gives up only when the data was replaced under it.
       (answer.failure === "personal_data_replaced" ? "" : " TeamUp tries again by itself.") : "";
@@ -470,6 +474,9 @@ export function destinationPanel({read, group, button, panel, status, create, ob
     refreshOffers: () => notice?.refreshOffers(),
     get problemShown() { return Boolean(notice?.visible); },
     // The personal Server cannot be used, so empty lists say nothing about its rooms (#574).
-    get personalProblem() { return answer?.destination?.transport === "personal" && Boolean(problemText(answer)); },
+    get personalProblem() {
+      if (answer?.destination?.transport !== "personal" || !problemText(answer)) return "";
+      return answer.failure === starting ? "starting" : "unavailable";
+    },
   };
 }

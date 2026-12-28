@@ -179,6 +179,7 @@ So the Client sends no account token and no member token to a listener that has 
 | It refuses with status 13 | The same | `personal_data_not_private` |
 | It refuses with status 14 | The same | `personal_data_no_space` |
 | A proven Server answers with another token while the Client runs | Closes the transport until the Client restarts | `personal_data_replaced` |
+| Nothing has failed since the Client started, and the Server has not answered yet | Waits | `personal_server_starting`, for the Console only |
 | It exits with status 3 | Uses the running Server, with the same proof | none |
 | It exits with another status, or its command is missing and no Server runs | Tries again | `personal_server_unavailable` |
 | No socket within 20 seconds, one that is not owner-only, or a listener that does not answer within 10 seconds. A Server that is only slow looks the same | Stops the Server it started and tries again | `personal_server_unavailable` |
@@ -212,7 +213,7 @@ The Console must not look like an empty Workspace while the rooms are only out o
 3. where it is: normally `.teamup/personal` in the home folder, on Windows the one inside WSL. The notice never shows the path of the profile,
 4. what the person can do.
 
-Meanwhile the status reads **Server unavailable** instead of **Client ready**. The lists of sessions and rooms show no number, and an empty one says that it cannot be shown now. Everything returns with the next answer after the proof succeeds. The same sentences serve **Test connection** and the desktop's startup message.
+Meanwhile the status reads **Server unavailable** instead of **Client ready**. The lists of sessions and rooms show no number, and an empty one says that it cannot be shown now. While the Server is only starting, for example because it is slow, the notice says just that, the status reads **Server starting…**, and the empty lists say that their content appears when it has started. Everything returns with the next answer after the proof succeeds. The same sentences serve **Test connection** and the desktop's startup message.
 
 ### Admin
 
@@ -240,7 +241,7 @@ Quitting the app stops nothing: the Client, its Server and the agents keep runni
 2. It writes the personal profiles in the list whose Client is running into the catalog, and asks each of these Clients to stop. A Client frees its endpoint only after its Server has ended, so a free endpoint proves both.
 3. Only when all of them have ended within 60 seconds does the app quit. Otherwise it stays open, says so and starts the stopped Clients again.
 
-At its next start the app starts the noted Clients again without showing them, whether or not the package was replaced, and removes the note. So their agents return without a visit to each profile. A Client that cannot start is not tried again until its profile is opened. The Client on screen starts as always.
+At its next start the app starts the noted Clients again without showing them, whether or not the package was replaced, and removes the note. If **Prepare for Update** is chosen while they are starting, it waits for them and keeps the note for the next start. So their agents return without a visit to each profile. A Client that cannot start is not tried again until its profile is opened. The Client on screen starts as always.
 
 Clients of shared profiles that are not on screen keep running, as [before](profile-switching.md#fences). So does a Client that was started by hand for a profile that is not in the list; stop it where it was started. The lock keeps a second Server away from the database in the meantime. The proof does not depend on the build, so a new Client can use an older running Server.
 
