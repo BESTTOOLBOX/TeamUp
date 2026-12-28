@@ -334,6 +334,7 @@ MAPPED = [
     (sqlite3.SQLITE_BUSY, "database_busy"),
     (sqlite3.SQLITE_BUSY_SNAPSHOT, "database_busy"),
     (sqlite3.SQLITE_LOCKED, "database_busy"),
+    (sqlite3.SQLITE_FULL, "database_full"),
 ]
 
 
@@ -358,7 +359,7 @@ def test_the_result_code_names_the_category_whatever_the_message(
 UNMAPPED = [
     (sqlite3.OperationalError, "database disk image is malformed", sqlite3.SQLITE_READONLY),
     (sqlite3.OperationalError, "file is not a database", sqlite3.SQLITE_ERROR),
-    (sqlite3.OperationalError, "disk I/O error", sqlite3.SQLITE_FULL),
+    (sqlite3.OperationalError, "disk I/O error", sqlite3.SQLITE_NOMEM),
     (sqlite3.DatabaseError, "unable to open database file", None),
     (sqlite3.OperationalError, "database is locked", None),
     (OSError, "file is not a database", None),

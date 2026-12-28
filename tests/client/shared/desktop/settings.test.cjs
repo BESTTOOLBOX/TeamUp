@@ -1926,13 +1926,15 @@ test("an update stops the personal Clients that are not shown, after it noted th
     [{op: "stop_personal", configs: [work]}, [work]],
   ]);
   // The next start of the app: they come back without being shown, and the note goes.
-  const {settings} = await run.fx.open();
+  const {settings, send} = await run.fx.open();
   settings.restartStopped();
   await until(() => run.prepared.length);
   assert.deepEqual(run.prepared.map(({config}) => config), [work]);
   assert.deepEqual((await run.catalog()).restart, [work], "until it was tried");
   run.prepared[0].fail("client_startup_failed");
-  while ((await run.catalog()).restart) await new Promise(done => setImmediate(done));
+  await new Promise(done => setImmediate(done));
+  await send({op: "forget"});  // The queue is empty. Windows cannot replace a file while it is read.
+  assert.equal((await run.catalog()).restart, undefined);
   assert.deepEqual(run.shown, []);
   assert.equal((await run.catalog()).active, "default");
 });

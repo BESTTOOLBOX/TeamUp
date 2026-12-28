@@ -562,6 +562,7 @@ def test_a_serving_client_takes_no_other_session_after_its_start(data_dir, monke
         asyncio.run(scenario())
 
 
+@needs_personal_server
 def test_data_replaced_under_a_running_client_is_named_to_the_console(data_dir, monkeypatch):
     """A request that moves the session's deadline can be the first to notice it."""
     monkeypatch.setattr(_personal, "server_command", lambda: None)
