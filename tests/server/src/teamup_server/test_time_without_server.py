@@ -7,6 +7,7 @@ import sqlite3
 import sys
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from uuid import uuid4
 
 import pytest
@@ -555,6 +556,39 @@ def test_a_restored_file_without_the_command_goes_on_too(world):
     present(world)
     maintain(world.core)
     assert {closed(world.core, room) for room in rooms.values()} == {None}
+
+
+def test_a_freeze_in_the_middle_of_any_write_closes_no_room(world):
+    """Whichever reading of the clock comes after it. The next transactions find a late record."""
+    rooms = rooms_of_every_kind(world)
+    archived = private_room(world, "Closed")
+    post(world, world.lead, archived)
+    world.core.archive_room(world.lead, archived)
+    run(world, HOUR)  # The leader is away, so the grace of the private rooms runs.
+    before = left(world)
+    assert (rooms["private"], "grace") in before
+    for frozen_after in count():
+        world.core.close()
+        world.db = world.backup()
+        serve(world)
+        start, readings = world.now, 0
+
+        def clock(frozen_after=frozen_after, start=start):
+            nonlocal readings
+            readings += 1
+            return start + (72 * HOUR if readings > frozen_after else 0 * HOUR)
+
+        world.core._clock = clock
+        maintain(world.core)
+        world.now = start + 72 * HOUR
+        world.core._clock = lambda: world.now
+        if readings <= frozen_after:
+            break
+        maintain(world.core)
+        assert {closed(world.core, room) for room in rooms.values()} == {None}, frozen_after
+        assert kept(world.core, archived), frozen_after
+        assert_only_moved(world, before, interruptions=frozen_after + 1)
+    assert frozen_after > 5
 
 
 def test_a_moved_lease_reaches_the_leader_and_the_clients(world):

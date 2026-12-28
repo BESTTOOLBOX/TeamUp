@@ -3075,6 +3075,8 @@ class Collaboration:
         self._write_lock = Lock()
         # The running write turn: its method's name and its monotonic start.
         self._write_turn: tuple[str, float] | None = None
+        # In a write transaction of a serving Server, the one time that everything in it uses.
+        self._transaction_time: ContextVar[datetime | None] = ContextVar("transaction_time", default=None)
         self._command_transaction: ContextVar[_CommandTransaction | None] = ContextVar(
             "room_command_transaction", default=None
         )
@@ -4960,6 +4962,7 @@ class Collaboration:
             self._take_write_turn() if write else nullcontext(),
             closing(connection),
         ):
+            fixed_time = None
             try:
                 if write:
                     self._verify_storage()
@@ -4971,6 +4974,8 @@ class Collaboration:
                 if grouped:
                     begin_room_change_group(connection, self._new_id)
                 if write and self._records_running:
+                    # A computer that sleeps after the record is read must not judge a room by the later time.
+                    fixed_time = self._transaction_time.set(self._now_datetime())
                     self._keep_running_record(connection)
                 yield connection
                 if grouped:
@@ -4992,6 +4997,9 @@ class Collaboration:
             except BaseException:
                 connection.rollback()
                 raise
+            finally:
+                if fixed_time is not None:
+                    self._transaction_time.reset(fixed_time)
 
     @contextmanager
     def _take_write_turn(self) -> Iterator[None]:
@@ -5046,6 +5054,8 @@ class Collaboration:
         return self._id_factory(f"{purpose}:{index}")
 
     def _now_datetime(self) -> datetime:
+        if fixed := self._transaction_time.get():
+            return fixed
         value = self._clock()
         if value.tzinfo is None:
             value = value.replace(tzinfo=UTC)
