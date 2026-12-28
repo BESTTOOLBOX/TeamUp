@@ -100,9 +100,9 @@ def test_a_personal_profile_refuses_fields_of_a_shared_one(socket_dir, data_dir,
 def test_the_clients_socket_is_never_the_servers(socket_dir, data_dir):
     link = socket_dir / "link"
     link.symlink_to(data_dir)
-    for directory in (data_dir, link):
+    for directory, name in ((data_dir, "server.sock"), (link, "server.sock"), (data_dir, "Server.SOCK")):
         path = write_profile(
-            socket_dir, personal_server=str(data_dir), socket_path=str(directory / "server.sock"),
+            socket_dir, personal_server=str(data_dir), socket_path=str(directory / name),
         )
         with pytest.raises(ConfigError, match="socket of the personal Server"):
             read_config(path)
@@ -851,3 +851,18 @@ def test_the_server_gets_no_enrollment_keys_and_no_update_runner(socket_dir, dat
 
     asyncio.run(scenario())
     assert "ENROLLMENT_KEYS" not in seen.read_text() and "UPDATE_SOCKET" not in seen.read_text()
+
+
+@needs_personal_server
+def test_a_listener_records_a_request_once_although_its_peer_leaves(data_dir):
+    """What the tests of this file count and compare."""
+    with server.recording_listener(data_dir / "server.sock", lambda body: {"long": "x" * (4 << 20)}) as received:
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.connect(str(data_dir / "server.sock"))
+            peer.sendall(b"POST / HTTP/1.1\r\ncontent-length: 2\r\n\r\n{}")
+            peer.recv(1)  # The answer has begun, and is not read to its end.
+        with socket.socket(socket.AF_UNIX) as peer:  # Served only after the first one.
+            peer.connect(str(data_dir / "server.sock"))
+            peer.sendall(b"POST / HTTP/1.1\r\ncontent-length: 2\r\n\r\n{}")
+            peer.recv(1)
+        assert len(received) == 2

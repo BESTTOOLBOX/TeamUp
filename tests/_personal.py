@@ -120,7 +120,7 @@ for output, directory, options, variables in cases:
     pid = os.fork()
     if pid == 0:
         signal.alarm(seconds)  # Ends a case that is served instead of refused.
-        os.dup2(os.open(output, os.O_CREAT | os.O_WRONLY, 0o600), 2)
+        os.dup2(os.open(output, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600), 2)
         os.environ.update(variables)
         sys.argv = ["teamup-server", "personal", "--data-dir", directory, *options]
         main.main()
@@ -203,28 +203,30 @@ def recording_listener(path, answer=None):
                 peer.settimeout(5)
                 data = b""
                 try:
-                    while b"\r\n\r\n" not in data:
-                        part = peer.recv(65536)
-                        if not part:
-                            raise OSError("closed before a whole request")
-                        data += part
-                    head, _, body = data.partition(b"\r\n\r\n")
-                    size = next((int(line.split(b":")[1]) for line in head.lower().split(b"\r\n")
-                                 if line.startswith(b"content-length:")), 0)
-                    while len(body) < size:
-                        part = peer.recv(65536)
-                        if not part:
-                            break
-                        body += part
-                        data += part
-                    received.append(data)
+                    try:
+                        while b"\r\n\r\n" not in data:
+                            part = peer.recv(65536)
+                            if not part:
+                                raise OSError("closed before a whole request")
+                            data += part
+                        head, _, body = data.partition(b"\r\n\r\n")
+                        size = next((int(line.split(b":")[1]) for line in head.lower().split(b"\r\n")
+                                     if line.startswith(b"content-length:")), 0)
+                        while len(body) < size:
+                            part = peer.recv(65536)
+                            if not part:
+                                break
+                            body += part
+                            data += part
+                    finally:
+                        received.append(data)  # Once, and before the answer.
                     reply = json.dumps(answer(json.loads(body)) if answer and body else {}).encode()
                     peer.sendall(
                         b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n"
                         b"content-length: " + str(len(reply)).encode() + b"\r\n\r\n" + reply
                     )
                 except (OSError, ValueError):
-                    received.append(data)
+                    pass
 
     thread = Thread(target=serve, daemon=True)
     thread.start()

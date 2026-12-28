@@ -105,7 +105,9 @@ def server_pids(data_dir):
     """The processes that serve this directory."""
     listing = subprocess.run(["ps", "-axww", "-o", "pid=,command="], env=minimal_env(), capture_output=True, text=True, check=True)
     # The whole path: a directory beside this one can begin with the same name.
-    serves = re.compile(re.escape(f"personal --data-dir {data_dir.resolve()}") + r"(?= --|\s*$)")
+    # It is shown as it was given, which can lead through a link.
+    names = "|".join(re.escape(str(path)) for path in {data_dir, data_dir.resolve()})
+    serves = re.compile(rf"personal --data-dir (?:{names})(?= --|\s*$)")
     return [int(line.split()[0]) for line in listing.stdout.splitlines() if serves.search(line)]
 
 
