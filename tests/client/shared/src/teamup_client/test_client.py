@@ -608,7 +608,7 @@ def test_login_omits_unsafe_prompt_name(monkeypatch, tmp_path, username):
     from teamup_client import _login
 
     path = tmp_path / "client.json"
-    profile = object()
+    profile = (Mock(personal_server=None), {}, b"")
     prompt = Mock(return_value=ACCOUNT_PASSWORD)
     authenticate = AsyncMock()
     monkeypatch.setattr(_login, "locked_config", lambda path: nullcontext(profile))

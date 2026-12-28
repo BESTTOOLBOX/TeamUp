@@ -5,7 +5,7 @@ A personal Server is a TeamUp Server for one OS user on one computer. TeamUp sta
 | Part | Status |
 | --- | --- |
 | Server mode, local owner account, proof routes | Implemented |
-| Client profile kind `personal`, Server lease, sign-in without a password | Specified here, not yet implemented |
+| Client profile kind `personal`, Server lease, sign-in without a password | Implemented |
 | First-run choice, Server inside the desktop packages, updates | Specified here, not yet implemented |
 
 macOS, Linux and WSL are supported. Native Windows is not: every entry point refuses there and names the reason. Its Server storage rules are still open ([#492](server-backup.md#windows-host-492)).
@@ -38,13 +38,13 @@ With `--stop-with-stdin` the Server stops in the ordinary way when its standard 
 
 The Server starts in this order. The first step that fails ends the start.
 
-1. Refuse native Windows, a set enrollment key, and a path that is not absolute.
+1. Refuse native Windows and every system other than macOS and Linux, a set enrollment key, and a path that is not absolute.
 2. Create the data directory, and every missing directory above it, with mode `0700`. Resolve the path. Refuse it unless it is a directory of this OS user that gives no access to the group or others, and unless every directory above it belongs to this user or root and cannot be written by the group or others (a sticky directory such as `/tmp` is accepted). The refusal names the directory above and the command that closes it. Refuse a path whose socket would be too long for the system.
 3. Look at `teamup.db` without writing. If it is a shared Server's database, refuse it before a lock or key file is created beside it.
 4. Take the lock. If another process holds it, exit with status 3 and change nothing. So two starts at once give one Server.
 5. Read the key, or create it. See [The key](#the-key).
 6. Look at the database again, now under the lock, then open it and make sure that it is a personal one. See [Local owner](#local-owner).
-7. Remove a socket that an ended Server left, bind a new one with mode `0600`, and serve.
+7. Remove a socket that an ended Server left, bind a new one with mode `0600`, and serve. Refuse if the system does not allow it.
 
 | Exit status | Meaning |
 | --- | --- |
@@ -65,7 +65,6 @@ The data directory holds everything that belongs to the personal Server:
 | `owner.key` | The key of the local proof | `0600` |
 | `server.sock` | The only listener | `0600` |
 | `server.lock` | The lock that a running Server holds. Its presence says nothing | `0600` |
-| `server.log` | The output of a Server that a Client started | `0600` |
 
 The desktop uses `~/.teamup/personal`. Both directories are created with mode `0700`, so only the home directory itself must be closed to others for writing. A path below `~/.local` would fail step 2 on Linux systems where `umask 002` makes `~/.local` writable by the group. Deleting the directory deletes the personal Server with its rooms and history.
 
@@ -93,7 +92,7 @@ The account has three differences:
 - **It cannot be disabled.** The command line answers `conflict` and says why. Nobody could sign in afterwards. The [Admin Console's account operations](admin-console.md) answer 403 `forbidden`, as for every operator account.
 - **Operator rights on this Server only.** It holds `console_read`, account administration, `maintenance_read` and `logs_read`. Every start of the Server restores a grant that the command line revoked. It has no Server deployment grant, because the desktop package updates this Server. Granting one has no effect here, because this mode has no update runner.
 
-**A personal Server stays personal.** `teamup-server --db` refuses to serve a database that has a local owner and exits with status 2. The personal mode refuses a database that has no local owner and is not empty. Both look read-only before they open the database for writing, so a refused database keeps its schema and content. To work on a shared Server, add a profile for that Server.
+**A personal Server stays personal.** `teamup-server --db` refuses to serve a database that has a local owner and exits with status 2. The personal mode refuses a database that has no local owner and is not empty, and also one that another program made. That is a file with other tables than TeamUp's, or without tables but with a `user_version`, an `application_id` or a `schema_version`, which stays after the last table was dropped. It stays unchanged, byte for byte. Both look read-only before they open the database for writing, so a refused database keeps its schema and content. To work on a shared Server, add a profile for that Server.
 
 Do not run `teamup-server --db` on a file inside a personal data directory. That command does not take `server.lock` and checks for a local owner only when it starts. It has no proof routes, so it can never open a session for the local owner.
 
@@ -141,7 +140,7 @@ A web page cannot open a Unix socket. As a second line, the personal Server answ
 }
 ```
 
-`personal_server` is the absolute path of a data directory, and it is what makes a profile personal. It excludes `server_url`, `server_socket`, `managed_ssh`, `ca_file` and `enrollment_key`; a profile with both is refused. `account_token` holds the current session as for other profiles. A Client that predates the field refuses the profile.
+`personal_server` is the absolute path of a data directory, and it is what makes a profile personal. It excludes `server_url`, `server_socket`, `managed_ssh`, `ca_file`, `enrollment_key` and the three fields of a [connection change](client-console.md#changing-a-workspaces-connection-577), which a personal profile never offers; a profile with both is refused. So is one whose `socket_path` is the Server's own `server.sock`. `account_token` holds the current session as for other profiles. A Client that predates the field refuses the profile.
 
 **Address.** The address of a personal profile, which [keys the saved credentials of agents](mcp-client-v1.md), is `personal` with the resolved data directory. Two directories are two Servers, so no member token of one reaches the other. For HTTP the origin is always `http://localhost`, on the socket. It is no address and is never dialled over TCP. The profile has no `remember_scope`: **Remember me** and offline reading stay off, because the Server is on the same computer.
 
@@ -154,33 +153,34 @@ A Client that serves a personal profile keeps its Server running:
 1. It starts the `teamup-server` command installed beside its own Python, with `--stop-with-stdin`. If the command is missing, it can still use a Server that already runs.
 2. If that process exits with status 3, another process runs the Server, and the Client uses that one.
 3. It waits for the socket, checks its owner and mode, and runs the proof. Then the transport is ready.
-4. It remembers which socket file was proven: device, inode and change time. Before each request, and again on every new connection before the first byte is written, it checks that the path still names that file and that the peer is this OS user. If the file changed or the Server went away, the transport is closed until a new proof succeeds, and the Client starts at step 1 again. The wait between attempts grows from half a second to 30 seconds.
+4. It remembers which socket file was proven: device, inode and change time. Before each request, and again on every new connection before the first byte is written, it checks that the path still names that file and that the peer is this OS user. If the file changed or the Server went away, the transport is closed until a new proof succeeds, and the Client starts at step 1 again. The wait between attempts grows from half a second to 30 seconds. It starts over only after a Server that stayed for at least five seconds.
 
 So the Client sends no account token and no member token to a listener that has not proven itself.
 
 | What happens | What the Client does | Code |
 | --- | --- | --- |
-| The Server exits with status 2 | Stops trying until the Client restarts. The Server's log holds the reason | `personal_server_refused` |
+| The Server exits with status 2, also when another listener failed the proof meanwhile | Tries again every 30 seconds, because a full disk or the mode of the folder can be repaired meanwhile. The Server's log holds the reason | `personal_server_refused` |
 | It exits with status 3 | Uses the running Server, with the same proof | none |
 | It exits with another status, or its command is missing and no Server runs | Tries again | `personal_server_unavailable` |
-| No socket within 20 seconds, or one that is not owner-only | Stops the Server it started and tries again | `personal_server_unavailable` |
-| `owner.key` is missing or not private, or the challenge or its answer is wrong in any way | Sends nothing more and tries again | `personal_server_unproven` |
+| No socket within 20 seconds, one that is not owner-only, or a listener that does not answer within 10 seconds. A Server that is only slow looks the same | Stops the Server it started and tries again | `personal_server_unavailable` |
+| `owner.key` is missing or not private, or the challenge or its answer is wrong in any way or longer than 16 KiB | Sends nothing more and tries again | `personal_server_unproven` |
 | The session request answers anything but 200 with a valid token | Tries again | `personal_server_unproven` |
 
-The code goes to the local log and to the **Test connection** result. It carries no path, key or token. The Server's own log is `server.log` in the data directory, mode `0600`, and starts anew at each start.
+The code goes to the local log and to the **Test connection** result. It carries no path, key or token. The Server's own output goes to a file beside the Client's socket, named like the socket with `.personal-server.log` added, mode `0600`. Each Client has its own. The file starts anew at each start.
 
-When the Client stops, it closes the pipe and waits for its Server to end. The Client keeps running after the desktop window closes, and so does the Server. If two Clients use one data directory and the one that started the Server stops, the other starts it again.
+When the Client stops, it closes the pipe and waits for its Server to end. It kills a Server that has not ended after 45 seconds. Both also hold when the Client stops while it is starting its Server again. The Client keeps running after the desktop window closes, and so does the Server. If two Clients use one data directory and the one that started the Server stops, the other starts it again.
 
 One-shot commands such as `teamup-client members` never start a Server. They run the proof with the profile's saved token and then their request. They never write the profile. Without a Server, or if the proof fails, they answer `unavailable`. If the Server returns another token than the saved one, they answer `unauthorized`.
 
 ### Sign-in
 
-The Client opens the local session before it serves the Console or agents, and saves the token in the profile. The Console opens ready: it never shows a sign-in form for a personal profile, and the Console's `/api/login` has nothing to sign in. While the Client runs, it moves the session's deadline when less than an hour is left. It compares wall-clock time before every account check of the Console, not only on a timer. So after a night asleep the deadline moves first and the check follows, and the Console never asks for a sign-in. **Change password** is not offered.
+The Client opens the local session before it serves the Console or agents, and saves the token in the profile. The Console opens ready: it never shows a sign-in form for a personal profile, and the Console's `/api/login` has nothing to sign in. While the Client runs, it moves the session's deadline when less than an hour is left. It compares wall-clock time before every request that carries the session. So after a night asleep the deadline moves first and the request follows, and the Console never asks for a sign-in. **Change password** is not offered.
 
 A Server that is not there and one that fails the proof look the same to a person: the personal Server is unavailable. TeamUp keeps trying. It never falls back to a password form and never sends a secret.
 
-- With a saved token the Client starts anyway and shows the Server as unavailable until the proof succeeds.
-- Without one, on the very first start, the Client waits up to 20 seconds for its Server and otherwise ends with status 84. The desktop shows a message of its own and tries again.
+- With a saved token the Client waits up to 5 seconds, because the Server may replace that token only at this moment. Then it starts anyway and shows the Server as unavailable until the proof succeeds.
+- Without one, on the very first start, the Client waits up to 20 seconds for its Server and otherwise ends with status 84. The desktop shows a message of its own and tries again. Its launcher waits 28 seconds for a personal profile, so it hears that answer.
+- A stop signal ends either wait at once. The Client then stops its Server and ends without opening a Console.
 
 If the Server answers a proven Client with a new token while it runs, its database was replaced. The transport stays closed until the Client restarts.
 
@@ -190,7 +190,7 @@ The desktop opens the [Admin Console](admin-console.md) in its own window, which
 
 ### Switching to a shared Server
 
-Switching selects another profile, as in [Settings](client-console.md#settings-and-connection-profiles-359). The shared profile has its own socket, bindings and sign-in form. Nothing is copied from the personal one, and `owner.key` is not opened.
+Switching selects another profile, as in [Settings](client-console.md#settings-and-connection-profiles-359). The shared profile has its own socket, bindings and sign-in form. Nothing is copied from the personal one, and `owner.key` is not opened. If both profiles use one `socket_path`, the member credentials of each stay withheld from the other, and [`server-moved`](mcp-client-v1.md#owner-commands) refuses to move them. It still accepts another personal directory, for a data directory that was moved. A profile that somebody edits by hand from personal to shared keeps its `account_token`, and one-shot commands then send it to the shared address. The token is of no use there, because it opens only a personal Server behind its owner-only socket. Remove the field when you edit a profile by hand.
 
 ## Desktop
 
@@ -210,9 +210,7 @@ The parts that are not implemented yet change these documents first, in the pull
 
 | Document | Change |
 | --- | --- |
-| [Client and MCP](mcp-client-v1.md) | The field `personal_server`, the address of such a profile and the commands that refuse it |
-| [Client Console](client-console.md) | The `personal` destination, launcher status 84, the first-run choice and the hidden account controls |
-| [Admin Console](admin-console.md) | No Admin entry in a browser for a personal profile |
+| [Client Console](client-console.md) | Launcher status 84, the first-run choice and the hidden account controls |
 | [macOS Client package](macos-client-package.md) | The Server in the bundle, and its update |
 | [Quickstart](quickstart.md), in both languages | The first run on one computer |
 

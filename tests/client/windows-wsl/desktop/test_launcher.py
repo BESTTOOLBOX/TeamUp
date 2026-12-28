@@ -274,7 +274,7 @@ def test_launcher_returns_to_a_client_whose_repeated_sign_in_lost_its_socket(tmp
     profile.chmod(0o600)
     state = tmp_path / "state"
     state.mkdir(mode=0o700)
-    key = hashlib.sha256(os.fsencode(launcher["configured_socket"](profile))).hexdigest()[:24]
+    key = hashlib.sha256(os.fsencode(launcher["configured_socket"](profile)[0])).hexdigest()[:24]
     directory = state / key
     directory.mkdir(mode=0o700)
     url = "http://127.0.0.1:49152/#" + "a" * 43

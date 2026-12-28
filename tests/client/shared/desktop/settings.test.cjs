@@ -499,6 +499,8 @@ test("the allowlist copies only documented destination fields", () => {
   assert.deepEqual(destinationView({transport: "ssh", host: "team-server", port: 8765,
     identity_file: "/Users/me/.ssh/id_ed25519", ssh_port: 2222, user: "deploy"}),
   {transport: "ssh", host: "team-server", port: 8765});
+  assert.deepEqual(destinationView({transport: "personal", personal_server: "/Users/me/private",
+    origin: "http://localhost"}), {transport: "personal"});
 });
 
 test("the allowlist rejects anything that is not a bare destination", () => {

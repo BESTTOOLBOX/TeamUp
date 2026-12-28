@@ -1875,13 +1875,25 @@ def _read_only(path: Path) -> Iterator[sqlite3.Connection]:
 
 
 def _unused_database(connection: sqlite3.Connection) -> bool:
-    """Whether no account, room or member was ever recorded, apart from TeamUp's own member."""
+    """Whether no account, room or member was ever recorded, apart from TeamUp's own member.
+
+    Another program's database is not unused, even without content: it has other tables,
+    or only marks of its own, or had tables once (``schema_version``). A first start that was cut off leaves no table and no mark.
+    A ``local_owner`` table without its owner is a damaged personal database.
+    """
+    if not all(_has_table(connection, name) for name in ("deployment_identity", "members", "rooms")):
+        return not any(connection.execute(query).fetchone()[0] for query in (
+            "SELECT count(*) FROM sqlite_master", "PRAGMA schema_version",
+            "PRAGMA user_version", "PRAGMA application_id",
+        ))
+    if _has_table(connection, "local_owner"):
+        return False
     for table in ("accounts", "revoked_accounts", "rooms"):
         if _has_table(connection, table) and connection.execute(
             f"SELECT 1 FROM {table} LIMIT 1"
         ).fetchone():
             return False
-    return not _has_table(connection, "members") or connection.execute(
+    return connection.execute(
         "SELECT 1 FROM members WHERE member_id != ? LIMIT 1", (TEAMUP_MEMBER_ID,)
     ).fetchone() is None
 
@@ -13882,6 +13894,8 @@ class Collaboration:
                     self._forget_lost_decisions(connection, entries, lost)
                     self._record_loss(connection, lost, now_text)
                     self._set_heads(connection, recorded.own[:recorded.own.index(check.head) + 1])
+                    known = witness_heads(check.head, _accepted_losses(connection)[0])
+                self._write_witness(ledger, known)
                 return {
                     "incomplete_ledger": {"accepted": lost.described, "applied_here": True},
                     "rooms_to_check": [],
@@ -14292,6 +14306,11 @@ class Collaboration:
                 if lost is not None:
                     self._record_loss(connection, lost, now_text)
                 self._set_heads(connection, [check.head])
+                known = witness_heads(check.head, _accepted_losses(connection)[0])
+        if ledger_path is not None and lost is not None:
+            # Only once it is committed: a stop before that must leave what the witness proves. A
+            # stop or a failure here leaves it behind until the next start of the Server.
+            self._write_witness(ledger, known)
         return {
             **({"empty_ledger_accepted": True}
                if ledger_path is not None and not entries and lost is None and recorded.accepted_empty else {}),

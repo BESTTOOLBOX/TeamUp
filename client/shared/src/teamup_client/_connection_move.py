@@ -63,6 +63,8 @@ def _change(config) -> str | None:
         return "return" if frozen_scope(config) is not None else None
     if config.enrollment_key is not None or config.server_url.startswith("https://"):
         return None
+    if config.personal_server is not None:
+        return None  # It has no HTTPS address, and its account no password to enter there.
     return "move"
 
 
@@ -79,6 +81,8 @@ def describe(path) -> dict:
 
 def _projection(config) -> dict:
     """The provider and form fields that the desktop's catalog shows for this profile."""
+    if config.personal_server is not None:
+        return {"provider": "personal", "fields": {}}
     if config.managed_ssh is not None:
         ssh = config.managed_ssh
         user, _, host = ssh.host.rpartition("@")
