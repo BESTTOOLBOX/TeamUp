@@ -169,21 +169,34 @@ async def send(client, **overrides):
     return await client.execute(Binding(), "send_message", {**PARAMS, **overrides})
 
 
-def stage_send(store, server, scope, retry_key):
-    """A stored send of ``scope`` under the key a real send computes; never dispatched."""
+def send_identity():
+    """The retry key and the intent a real send of ``PARAMS`` computes."""
+    from teamup_client._room_commands import _fingerprint, _intent_parameters
+
+    return (
+        _fingerprint(PARAMS["client_message_id"]),
+        _fingerprint([ROOM, _intent_parameters("send_message", PARAMS)]),
+    )
+
+
+def stage_send(store, server, scope):
+    """A stored send of ``scope``, never dispatched, with the key and intent a real one has."""
+    from teamup_client._room_commands import _intent_parameters
+
+    retry_key, intent = send_identity()
     return store.stage_command(
         scope,
         server.generation,
         server.membership,
         retry_key,
-        "intent",
+        intent,
         {
             "operation_id": str(uuid4()),
             "expected_member_id": scope.member_id,
             "server_generation": server.generation,
             "kind": "send_message",
             "room_id": ROOM,
-            "parameters": {"client_message_id": PARAMS["client_message_id"]},
+            "parameters": _intent_parameters("send_message", PARAMS),
         },
     )
 
@@ -779,22 +792,21 @@ def test_another_agents_command_is_not_found_for_a_rejected_session(tmp_path):
     """room-sync.md#command-and-session-contract (#874)."""
 
     async def scenario():
-        from teamup_client._room_commands import _fingerprint
         from teamup_client._room_store import CommandScope
 
         server = Server()
         other = "00000000-0000-4000-8000-000000000009"
         theirs = CommandScope("profile", "account", other, ROOM)
-        # The very key a send computes, so that only the actor tells the two apart.
-        retry_key = _fingerprint(PARAMS["client_message_id"])
+        # The very key and intent a send computes, so that only the actor tells the two apart.
+        retry_key, intent = send_identity()
         with open_room_store(tmp_path / "client.sock") as store:
-            stored = stage_send(store, server, theirs, retry_key)
-            assert stored is not None
+            stored = stage_send(store, server, theirs)
+            assert stored is not None and stored.intent == intent
             assert store.mark_command_dispatch(stored)
             store.save_command_receipt(
                 stored.operation_id, {"kind": "send_message", "room_id": ROOM, "message_id": 1}
             )
-            assert store.find_command(theirs, "send_message", retry_key, "intent") is not None
+            assert store.find_command(theirs, "send_message", retry_key, intent) is not None
             server.valid_binding = False
             client = server.client(store)
             # The other agent's command is in the store, and this session learns nothing.
@@ -815,16 +827,16 @@ def test_a_staged_command_of_its_own_that_was_never_dispatched_is_not_found(tmp_
     """room-sync.md#command-and-session-contract (#874): only a stored receipt counts."""
 
     async def scenario():
-        from teamup_client._room_commands import _fingerprint
         from teamup_client._room_store import CommandScope
 
         server = Server()
         ours = CommandScope("profile", "account", MEMBER, ROOM)
-        retry_key = _fingerprint(PARAMS["client_message_id"])
+        retry_key, intent = send_identity()
         with open_room_store(tmp_path / "client.sock") as store:
-            staged = stage_send(store, server, ours, retry_key)
+            staged = stage_send(store, server, ours)
             assert staged is not None and staged.attempts == 0 and staged.receipt is None
-            assert store.find_command(ours, "send_message", retry_key, "intent") is not None
+            assert staged.intent == intent
+            assert store.find_command(ours, "send_message", retry_key, intent) is not None
             server.valid_binding = False
             with pytest.raises(ClientError) as unknown:
                 await send(server.client(store))
@@ -841,18 +853,17 @@ def test_a_blocked_command_without_a_receipt_is_not_found(tmp_path):
     """room-sync.md#command-and-session-contract (#874): only a stored receipt counts."""
 
     async def scenario():
-        from teamup_client._room_commands import _fingerprint
         from teamup_client._room_store import CommandScope
 
         server = Server()
         ours = CommandScope("profile", "account", MEMBER, ROOM)
-        retry_key = _fingerprint(PARAMS["client_message_id"])
+        retry_key, intent = send_identity()
         with open_room_store(tmp_path / "client.sock") as store:
-            staged = stage_send(store, server, ours, retry_key)
-            assert staged is not None
+            staged = stage_send(store, server, ours)
+            assert staged is not None and staged.intent == intent
             assert store.mark_command_dispatch(staged)
             store.block_command(staged.operation_id)
-            blocked = store.find_command(ours, "send_message", retry_key, "intent")
+            blocked = store.find_command(ours, "send_message", retry_key, intent)
             assert blocked is not None and blocked.blocked and blocked.receipt is None
             server.valid_binding = False
             with pytest.raises(ClientError) as unknown:
@@ -860,6 +871,71 @@ def test_a_blocked_command_without_a_receipt_is_not_found(tmp_path):
             assert unknown.value.code == "not_found"
         assert not server.attempts
         assert not server.messages
+
+    asyncio.run(scenario())
+
+
+def test_a_reused_key_for_a_different_request_is_not_told_it_committed(tmp_path):
+    """room-sync.md#command-and-session-contract (#874): the key alone says nothing."""
+
+    async def scenario():
+        from teamup_client._room_commands import RoomCommands
+
+        server = Server()
+        held, let_go = asyncio.Event(), asyncio.Event()
+
+        async def request(method, path, token, *, query=None, body=None):
+            if method == "POST" and path == "/room-commands":
+                held.set()
+                await let_go.wait()
+            return await server.request(method, path, token, query=query, body=body)
+
+        with open_room_store(tmp_path / "client.sock") as store:
+            client = RoomCommands(store, request, lambda _binding: server.valid_binding)
+            first = asyncio.create_task(send(client, text="first text"))
+            await held.wait()
+            # The session is rejected while the first send waits for the Server. The
+            # second reuses the key with another text, and queues behind the first.
+            server.valid_binding = False
+            second = asyncio.create_task(send(client, text="SECOND text"))
+            let_go.set()
+            with pytest.raises(ClientError) as known:
+                await first
+            assert known.value.code == "command_result_unavailable"
+            with pytest.raises(ClientError) as unknown:
+                await second
+            # The second was never sent, so it is not told that it committed.
+            assert unknown.value.code == "not_found"
+        assert [row["text"] for row in server.messages] == ["first text"]
+
+    asyncio.run(scenario())
+
+
+def test_a_second_unmarked_payload_under_a_wake_key_is_still_known(tmp_path):
+    """room-sync.md#command-and-session-contract (#874): the key `_submit` stores it under."""
+
+    async def scenario():
+        server = Server()
+        wake = {"client_message_id": "wake-7"}
+        with open_room_store(tmp_path / "client.sock") as store:
+            client = server.client(store)
+            # A wake reply already used this public key, and this ordinary post under the
+            # same key is stored under a second one, derived from its own intent.
+            assert (await send(client, **wake, text="reply"))["text"] == "reply"
+            assert (await send(client, **wake, text="ordinary"))["text"] == "ordinary"
+            server.valid_binding = False
+            # Each payload stored under that public key is known to the request it is.
+            with pytest.raises(ClientError) as reply:
+                await send(client, **wake, text="reply")
+            assert reply.value.code == "command_result_unavailable"
+            with pytest.raises(ClientError) as ordinary:
+                await send(client, **wake, text="ordinary")
+            assert ordinary.value.code == "command_result_unavailable"
+            # A third payload under the same key was never sent.
+            with pytest.raises(ClientError) as unknown:
+                await send(client, **wake, text="third")
+            assert unknown.value.code == "not_found"
+        assert [row["text"] for row in server.messages] == ["reply", "ordinary"]
 
     asyncio.run(scenario())
 
