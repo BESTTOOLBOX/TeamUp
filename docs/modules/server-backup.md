@@ -543,7 +543,7 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 
 **First look for a complete copy,** for example in the [scheduled backups](#backing-up-the-reconciliation-ledger-897). Put it at the place of the original and start the Server. If it is refused, or if there is no copy, go on here. If a Server update has just ended as `rollback_failed`, follow [these steps](server-update-worker.md#when-the-ledger-is-lost-for-good) instead.
 
-1. Stop the Server, and keep a copy of the database, the ledger and the witness.
+1. Stop the Server, and keep a copy of the database with its sidecars (`-wal` and `-shm`, if they are there), the ledger and the witness. After a crash the `-wal` file holds decisions that the main file lacks.
 2. Put the newest copy of the ledger at the place of the original. Leave the witness there. If you have no copy, create an empty file. Either way the file must belong to the Server's user and have mode `0600`: a Server that cannot write it starts, and then refuses every decision.
 3. Run this once, on the database that you want to use. It may be the live database of the stopped Server or a restored one:
 
@@ -556,7 +556,12 @@ Reconciliation blocked: the reconciliation ledger /path/to/reconciliation.jsonl 
 
 The option exists only in this command and counts for this run only. A complete ledger is refused with it. Damage inside the ledger is still refused; use a copy instead. If the last line is cut off, the command saves the part beside the ledger, as `repair-ledger --remove` does, and cuts it.
 
-**What happens depends on the database.** So try it first: copy the database with its sidecars, the ledger and the witness into a new private folder, with their names, and run the command on these copies. `applied_here` in the result says which of the two cases it is. **Do not try it on the original ledger:** the command tells the witness beside the ledger that it is given, also if you never use the database. After that, every other database that knew the lost entries is of the second case, also the live one. If you did, stop the Server and put back the copies from step 1, all three together.
+**What happens depends on the database.** So try it first: copy the database with its sidecars, the ledger and the witness into a new private folder, with their names, and run the command on these copies. `applied_here` in the result says which of the two cases it is. **Do not try it on the original ledger:** the command tells the witness beside the ledger that it is given, also if you never use the database. After that, every other database that knew the lost entries is of the second case, also the live one. If you did, stop the Server and undo it:
+
+- **The command ran on another database:** put back only the ledger and its witness from step 1. The live database was not changed.
+- **It ran on the live database itself:** first move the present database and its sidecars to another folder. Then put back the whole set from step 1: the database with its sidecars, the ledger and the witness.
+
+Then go on with step 2.
 
 - **The database has applied every lost entry itself.** This needs the live database, the witness, and a copy or rest of the ledger that is not too old. It is **not** this case if nothing is left of a ledger that had entries before the first start with this release, or if the copy is older than that start. The same holds for a copy from before the last restore of this database, or from before the last start after an earlier release. No access ends and nothing is undone. The command accepts the loss, and gives every open room [new time](#rooms-after-a-restore-936), because the Server may have been down for long. It changes nothing else, and says so. Two things remain for you:
   - Take a new backup at once: a restore from a backup that is older than the lost decisions is refused from now on.

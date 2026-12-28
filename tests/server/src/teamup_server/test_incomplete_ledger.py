@@ -9,7 +9,7 @@ import json
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 from datetime import timedelta
 from secrets import token_urlsafe
 from uuid import uuid4
@@ -370,8 +370,10 @@ def test_the_witness_is_told_only_when_the_acceptance_is_committed(world, monkey
     assert witness(world).read_bytes() == before
 
     def full(*_):
-        with closing(sqlite3.connect(database)) as connection:  # sees only what is committed
+        with closing(sqlite3.connect(database, timeout=0)) as connection:  # sees only what is committed
             assert connection.execute("SELECT 1 FROM reconciliation_ledger_losses").fetchone()
+            with pytest.raises(sqlite3.OperationalError, match="locked"):  # and nobody can decide now
+                connection.execute("BEGIN IMMEDIATE")
         full_disk()
 
     with monkeypatch.context() as patch:
@@ -383,6 +385,67 @@ def test_the_witness_is_told_only_when_the_acceptance_is_committed(world, monkey
     core.close()
     world.open(database)
     assert witness_says(world)[0][0] == 1 and len(witness_says(world)) > 1
+
+
+@pytest.mark.parametrize("proven", [True, False])
+def test_a_decision_right_after_the_acceptance_stays_in_the_witness(world, monkeypatch, proven):
+    """Another process records it after the commit and before the witness is written."""
+    world.core.reset_account_password("bobby", NEWER)
+    older = world.backup()
+    other = world.core if proven else world.open(older)
+    world.core.disable_account("bobby")
+    lose(world)
+    accepting, transaction, pending = [], Collaboration._transaction, []
+    record = Collaboration._record_loss
+
+    def recorded(*arguments):
+        record(*arguments)
+        pending.append(True)
+
+    @contextmanager
+    def followed(self, **options):
+        with transaction(self, **options) as connection:
+            yield connection
+        if pending:
+            pending.clear()
+            accepting.append(other.disable_account("alice"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Collaboration, "_record_loss", staticmethod(recorded))
+        patch.setattr(Collaboration, "_transaction", followed)
+        _, result, _ = accept(world, world.db if proven else older)
+    assert result["incomplete_ledger"]["applied_here"] is proven and len(accepting) == 1
+    present = [len(lines(world)), hashlib.sha256(world.ledger.read_bytes()).hexdigest()]
+    assert present[0] == 2 and witness_says(world)[0] == present and len(witness_says(world)) > 1
+
+
+def test_an_accepted_loss_is_reported_also_if_the_database_is_busy_then(world, monkeypatch, caplog):
+    """The acceptance is committed, so its result must not be lost with the witness."""
+    world.core.disable_account("bobby")
+    before = witness(world).read_bytes()
+    lose(world)
+    transaction, record, committed = Collaboration._transaction, Collaboration._record_loss, []
+
+    def recorded(*arguments):
+        record(*arguments)
+        committed.append(True)
+
+    @contextmanager
+    def busy(self, **options):
+        if committed:
+            raise sqlite3.OperationalError("database is locked")
+        with transaction(self, **options) as connection:
+            yield connection
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Collaboration, "_record_loss", staticmethod(recorded))
+        patch.setattr(Collaboration, "_transaction", busy)
+        _, result, _ = accept(world, world.db)
+    assert result["incomplete_ledger"]["applied_here"]
+    assert "could not be written: database is locked" in caplog.text
+    assert witness(world).read_bytes() == before
+    world.open()
+    assert witness_says(world)[0][0] == 0
 
 
 def test_a_trial_on_copies_changes_nothing_beside_the_original(world):

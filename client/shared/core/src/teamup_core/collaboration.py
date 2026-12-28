@@ -3608,6 +3608,24 @@ class Collaboration:
             )
         self._witness_failed = failure is not None
 
+    def _tell_witness_of_loss(self, ledger: Path) -> None:
+        """Write an accepted loss to the witness, once it is committed.
+
+        A stop before the commit must leave what the witness proves. A stop or a failure here
+        leaves it behind until the next start of the Server. Under the write lock, and with the
+        head read again: a decision recorded since the commit is in the witness already.
+        """
+        try:
+            with self._transaction(write=True) as connection:
+                self._write_witness(
+                    ledger, witness_heads(_own_heads(connection)[-1], _accepted_losses(connection)[0])
+                )
+        except sqlite3.Error as error:  # The loss is accepted, and the caller has to say so.
+            _LOGGER.warning(
+                "The witness %s could not be written: %s. The next start of the Server writes it.",
+                witness_path(ledger), error,
+            )
+
     @property
     def _reconciliation_ledger(self) -> ReconciliationLedger | None:
         """The ledger that decisions are written to; none during a replay."""
@@ -13775,8 +13793,7 @@ class Collaboration:
                     self._forget_lost_decisions(connection, entries, lost)
                     self._record_loss(connection, lost, now_text)
                     self._set_heads(connection, recorded.own[:recorded.own.index(check.head) + 1])
-                    known = witness_heads(check.head, _accepted_losses(connection)[0])
-                self._write_witness(ledger, known)
+                self._tell_witness_of_loss(ledger)
                 return {
                     "incomplete_ledger": {"accepted": lost.described, "applied_here": True},
                     "rooms_to_check": [],
@@ -14183,11 +14200,8 @@ class Collaboration:
                 if lost is not None:
                     self._record_loss(connection, lost, now_text)
                 self._set_heads(connection, [check.head])
-                known = witness_heads(check.head, _accepted_losses(connection)[0])
         if ledger_path is not None and lost is not None:
-            # Only once it is committed: a stop before that must leave what the witness proves. A
-            # stop or a failure here leaves it behind until the next start of the Server.
-            self._write_witness(ledger, known)
+            self._tell_witness_of_loss(ledger)
         return {
             **({"empty_ledger_accepted": True}
                if ledger_path is not None and not entries and lost is None and recorded.accepted_empty else {}),
