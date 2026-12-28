@@ -592,6 +592,26 @@ test("macOS: an update ends the personal Servers of profiles that are not shown"
   assert.equal(run.page, run.origin("home"));
 });
 
+test("macOS: an update that goes ahead starts no stopped Client again before the app quits", unix, async t => {
+  const run = await start(t, updating);
+  const {home} = run.clients;
+  home.replies[stopping] = {state: "stopping"};
+  assert.equal((await run.ask("/api/workspace")).owner, "home");
+  run.answers.personal = ({configs}) => ({running: configs.map(config => config === run.paths.lab)});
+  run.answers.stop_personal = () => ({stopped: [true]});
+  const release = home.hold(stopping);
+  const update = run.settings({op: "update"});
+  await until(() => home.saw("stop-for-update"), "the stop");
+  await rm(home.socket);
+  release();
+  await update;
+  await new Promise(done => setTimeout(done, 50));
+  assert.deepEqual([run.left, run.dialogs], [["quit"], []]);
+  assert.ok(!run.launches.includes("lab"), "its Server would run while the app is replaced");
+  // The note stays for the next start of the app.
+  assert.deepEqual((await run.catalog()).restart, [run.paths.lab]);
+});
+
 test("macOS: the start of the app brings back the Clients that an update stopped", unix, async t => {
   const run = await start(t, macos, {restart: ["lab"]});
   await until(() => run.launches.includes("lab"), "its Client starts");

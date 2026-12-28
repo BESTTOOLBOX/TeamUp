@@ -136,9 +136,10 @@ def launches(ws, rounds, width):
     accounts = None
     for _ in range(rounds):
         with ExitStack() as stack:
-            processes = [desk.spawn() for desk in desks]
-            for process in processes:
-                stack.callback(process.stop)
+            processes = []
+            for desk in desks:
+                processes.append(desk.spawn())
+                stack.callback(processes[-1].stop)
             for desk, process in zip(desks, processes, strict=True):
                 eventually(process, lambda d=desk: d.ask(0, "register", name="Launcher", description="Launches."), "a Client")
             assert len(server_pids(data_dir)) == 1, "more than one Server serves the directory"
