@@ -8,7 +8,7 @@ import secrets
 import signal
 import subprocess
 import sys
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 
 import httpx
 from mcp import ClientSession, StdioServerParameters
