@@ -192,6 +192,7 @@ def _compose(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        collaboration.leave_out_time_off()  # Before anything judges a room.
         collaboration.start_liveness()
         try:
             collaboration.hold_database_open()
@@ -509,6 +510,8 @@ def main() -> None:
                 record_access_decisions=args.record_access_decisions,
             ) as core:
                 account_cli.check_recording(args, core)
+                if args.command == "disable":
+                    core.leave_out_time_off()  # It judges the private rooms that trusted the account.
                 account_cli.run(args, core)
         except (ValueError, CollaborationError, PrivatePathError) as exc:
             parser.error(str(exc))
