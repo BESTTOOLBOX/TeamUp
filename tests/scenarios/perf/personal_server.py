@@ -35,6 +35,7 @@ from tests.scenarios.perf.benchmarks import metric
 
 # What an agent may repeat with the same request key (docs/modules/room-sync.md).
 RETRY = ("unavailable", "command_not_sent", "command_outcome_unknown", "command_result_unavailable")
+MANY = 120  # More than one page of the history, so that every run reads several.
 KEPT = ("accounts", "members", "rooms", "messages")
 
 
@@ -102,7 +103,7 @@ def crashes(ws, pool, rounds):
                 accounts = owner(desk.data_dir)
             assert works(http)
             with Writer(pool, desk, room, f"round-{turn:02}") as writer:
-                writer.reach(1)
+                writer.reach(1 if turn else MANY)
                 [pid] = server_pids(desk.data_dir)
                 if turn % 3 == 2:
                     writer.stop()

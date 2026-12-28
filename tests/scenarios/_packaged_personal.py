@@ -10,6 +10,7 @@ from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from teamup_client._local import endpoint_in_use
 
 from tests._env import PROCESS_START_TIMEOUT, minimal_env
 from tests._personal_client import binding, server_pids
@@ -123,4 +124,31 @@ async def drive(ws, app, home, *, flags=(), replace=lambda: None, picture=None):
                 await page.screenshot(path=str(picture / "workspace.png"))
 
         await talk(runtime, home, profile, seen)
-        await prepare_for_update(page, process, data_dir, Path(profile["socket_path"]))
+        # A second connection of the kind opens the same Server. The first one is then not on screen.
+        ask = """body => fetch("/api/settings", {method: "POST", body: JSON.stringify(body),
+            headers: {"Content-Type": "application/json"}}).then(answer => answer.json())"""
+        assert "error" not in await page.evaluate(ask, {
+            "op": "save", "name": "Second", "provider": "personal", "fields": {}})
+        await page.locator("#open-settings").click()
+        await page.locator("#profile-list button", has_text="Second").click()
+        await page.locator("#profile-actions").get_by_role("button", name="Connect", exact=True).click()
+        await page.wait_for_url("teamup://console-*/**")
+        await signed_in(page, expect, "Client ready")
+        [catalog] = home.rglob("connections-*.json")
+        [entry] = json.loads(catalog.read_text())["profiles"]
+        second = json.loads(Path(entry["config"]).read_text())
+        sockets = [Path(one["socket_path"]) for one in (profile, second)]
+        assert all(map(endpoint_in_use, sockets)) and len(server_pids(data_dir)) == 1
+        await prepare_for_update(page, process, data_dir, sockets[1])
+        assert not any(map(endpoint_in_use, sockets))
+
+    replace()
+    # Both return, although only the second one is on screen, and an agent of the first can go on.
+    async with window(ws, app, home, flags) as (page, process):
+        await signed_in(page, expect, "Client ready")
+        await asyncio.to_thread(
+            wait_for, lambda: all(map(endpoint_in_use, sockets)), process, 60, "both Clients")
+        async with agent(runtime, home, profile, profile["bindings"][0]) as one:
+            assert [room["name"] for room in (await tool(one, "list_rooms"))["rooms"]] == ["On this Mac"]
+        await prepare_for_update(page, process, data_dir, sockets[1])
+        assert not any(map(endpoint_in_use, sockets))
