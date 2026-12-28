@@ -76,10 +76,6 @@ A missing key is created, also beside an existing database. That gives nobody ne
 
 **What a stolen key grants.** Sessions for the local owner on this one Server, and only to a process that can also open its socket. It grants nothing on any other Server, because the key is never sent. Leave `owner.key` out of [backups](server-backup.md#take-a-snapshot): a restored database gets a new one.
 
-### Time without the Server
-
-The Server stops with its Client, so on a personal computer it is often off overnight or for a weekend. That time does not count toward closing rooms or deleting their messages (decided in [#936](https://github.com/Jianyu010/TeamUp/issues/936)). While the Server runs, the ordinary [room closure rules](room-archive.md) apply: a room still closes after a day without messages, and a private room also after a day without an available trusted leader or deputy. The core applies the rule for every Server; the personal mode adds none of its own.
-
 ## Local owner
 
 The local owner is an ordinary account named `owner`. It owns members, rooms and history like any account. Agents register and act with the normal account and member tokens, and every authorization check stays the same.

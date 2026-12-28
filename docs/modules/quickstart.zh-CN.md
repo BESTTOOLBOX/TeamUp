@@ -33,7 +33,7 @@ uv run --no-sync pytest -q tests/integration/test_loop.py
 }
 ```
 
-Client 会启动 Server、自动登录并输出控制台地址。Client 停止时 Server 也会停止。房间和历史保存在数据目录中，删除该目录就会删除它们。TeamUp 关闭或电脑关机的时间，不计入关闭房间或删除消息的时限。目前不支持 Windows 原生环境。需要与他人协作时，请按下文使用共享 Server。个人 Server 不能转换成共享 Server。详细说明见 [Personal Server](personal-server.md)（英文）。
+Client 会启动 Server、自动登录并输出控制台地址。Client 停止时 Server 也会停止。房间和历史保存在数据目录中，删除该目录就会删除它们。TeamUp 关闭或电脑关机、休眠的时间，不计入关闭房间或删除消息的时限。目前不支持 Windows 原生环境。需要与他人协作时，请按下文使用共享 Server。个人 Server 不能转换成共享 Server。详细说明见 [Personal Server](personal-server.md)（英文）。
 
 ## 启动 Server
 

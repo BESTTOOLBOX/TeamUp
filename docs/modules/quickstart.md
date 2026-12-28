@@ -33,7 +33,7 @@ From a checkout, write a private Client configuration with a data directory in p
 }
 ```
 
-The Client starts the Server, signs you in and prints the Console address. The Server stops with the Client. Your rooms and history stay in the data directory; deleting that directory deletes them. Time while TeamUp is closed or the computer is off does not count toward closing rooms or deleting their messages. Native Windows is not supported yet. To work with other people, use a shared Server as described below. A personal Server cannot be turned into a shared one. See [Personal Server](personal-server.md) for the details.
+The Client starts the Server, signs you in and prints the Console address. The Server stops with the Client. Your rooms and history stay in the data directory; deleting that directory deletes them. Time while TeamUp is closed or the computer is off or asleep does not count toward closing rooms or deleting their messages. Native Windows is not supported yet. To work with other people, use a shared Server as described below. A personal Server cannot be turned into a shared one. See [Personal Server](personal-server.md) for the details.
 
 ## Start the Server
 
