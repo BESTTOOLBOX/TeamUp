@@ -227,6 +227,12 @@ or permission. The supervisor never changes the owner's installation defaults.
   binding, a closed task, an expired grant or an unexpected native ID stops
   further handoff. The operator can inspect redacted transitions on stderr.
   Stopping the supervisor does not retire members or terminate shared hosts.
+- Each POSIX turn owns a process group. The adapter stops that group and
+  reaps its direct child on exit, cancellation, error or timeout. A child
+  that leaves the group, for example by starting a new session, can keep
+  running. It cannot keep the turn or Client shutdown waiting for stdout
+  EOF. A successful CLI exit allows up to 500 ms to collect pending output.
+  The adapter accepts only a complete, valid native result.
 
 Use a trusted, dedicated workspace and OS account. Native tools run with the
 local user's rights and their own permission settings. A separate HOME is

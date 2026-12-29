@@ -60,19 +60,31 @@ import fcntl, os, sys, time
 from pathlib import Path
 
 mode = sys.stdin.read()
-assert os.getpid() == os.getpgrp()
+leader = os.getpid()
+assert leader == os.getpgrp()
 if os.fork() == 0:
+    if mode.startswith("detached"):
+        os.setsid()
     if mode == "closed":
         os.close(1)
     lock = open("alive", "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
-    Path("group").write_text(str(os.getpgrp()))
+    Path("group").write_text(str(leader))
     Path("ready").touch()
-    time.sleep(60)
+    # The fixture releases the detached writer even when an assertion fails.
+    deadline = time.monotonic() + 10
+    while not Path("release").exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    if mode.startswith("detached"):
+        try:
+            os.write(1, b"x")
+        except BrokenPipeError:
+            Path("reader-closed").touch()
     os._exit(0)
 
 while not Path("ready").exists():
     time.sleep(0.01)
+mode = mode.removeprefix("detached-")
 if mode in ("cancel", "timeout"):
     time.sleep(60)
 if mode == "error":
@@ -81,15 +93,22 @@ if mode == "overflow":
     print("x" * 524288, flush=True)
     time.sleep(60)
 print('{"type":"session","sessionId":"original"}')
-print('{"type":"final","text":"answer"}')
+if mode != "incomplete":
+    print('{"type":"final","text":"answer"}')
 """
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX worker process groups")
-@pytest.mark.parametrize("mode", ["closed", "inherited", "error", "overflow", "cancel", "timeout"])
+@pytest.mark.parametrize("mode", [
+    "closed", "inherited", "error", "overflow", "cancel", "timeout",
+    "detached", "detached-cancel", "detached-timeout", "detached-error",
+    "detached-overflow", "detached-incomplete",
+])
 def test_turn_ends_its_process_group(tmp_path, monkeypatch, mode):
     import fcntl
 
+    detached = mode.startswith("detached")
+    outcome = mode.removeprefix("detached-")
     env = minimal_env(home=tmp_path)
     monkeypatch.setattr(workers, "_OUTPUT_LIMIT", 1024)
     monkeypatch.setattr(workers, "_environment", lambda *_: env)
@@ -97,7 +116,7 @@ def test_turn_ends_its_process_group(tmp_path, monkeypatch, mode):
 
     async def exercise():
         timeout = asyncio.timeout
-        if mode == "timeout":
+        if outcome == "timeout":
             deadline = timeout(None)
             monkeypatch.setattr(workers.asyncio, "timeout", lambda _: deadline)
         task = asyncio.create_task(workers.run_turn(
@@ -110,24 +129,37 @@ def test_turn_ends_its_process_group(tmp_path, monkeypatch, mode):
                         await task
                         pytest.fail("CLI exited before starting its child")
                     await asyncio.sleep(0.01)
+            if outcome == "cancel":
+                task.cancel()
+            elif outcome == "timeout":
+                deadline.reschedule(asyncio.get_running_loop().time())
+            if detached:
+                # A timeout that cancels the task can itself block in pipe cleanup.
+                done, _ = await asyncio.wait({task}, timeout=3)
+                assert done, "turn waited for detached stdout writer"
             async with timeout(3):
-                if mode == "cancel":
-                    task.cancel()
+                if outcome == "cancel":
                     with pytest.raises(asyncio.CancelledError):
                         await task
-                elif mode == "timeout":
-                    deadline.reschedule(asyncio.get_running_loop().time())
+                elif outcome == "timeout":
                     with pytest.raises(TimeoutError):
                         await task
-                elif mode == "overflow":
+                elif outcome == "overflow":
                     with pytest.raises(ValueError, match="Worker output too large"):
                         await task
-                elif mode == "error":
+                elif outcome == "error":
                     with pytest.raises(ValueError, match="Worker command failed"):
+                        await task
+                elif outcome == "incomplete":
+                    with pytest.raises(ValueError, match="Missing worker identity or answer"):
                         await task
                 else:
                     assert await task == ("original", "answer")
                 with (tmp_path / "alive").open() as lock:
+                    if detached:
+                        with pytest.raises(BlockingIOError):
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        (tmp_path / "release").touch()
                     while True:
                         try:
                             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -135,11 +167,15 @@ def test_turn_ends_its_process_group(tmp_path, monkeypatch, mode):
                         except BlockingIOError:
                             await asyncio.sleep(0.01)
         except BaseException:
+            (tmp_path / "release").touch()
             if (tmp_path / "ready").exists():
                 group = int((tmp_path / "group").read_text())
                 assert group > 1 and group != os.getpgrp()
                 with suppress(ProcessLookupError):
                     os.killpg(group, signal.SIGKILL)
+            if detached and not task.done():
+                # Let EOF finish any cancellation already in progress.
+                await asyncio.wait({task}, timeout=1)
             if not task.done():
                 task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -147,6 +183,8 @@ def test_turn_ends_its_process_group(tmp_path, monkeypatch, mode):
             raise
 
     asyncio.run(exercise())
+    if detached:
+        assert (tmp_path / "reader-closed").exists()
     leader = int((tmp_path / "group").read_text())
     with pytest.raises(ChildProcessError):
         os.waitpid(leader, os.WNOHANG)

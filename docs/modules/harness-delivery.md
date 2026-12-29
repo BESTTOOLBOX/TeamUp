@@ -26,10 +26,12 @@ Displacement, catch-up and direct message prompts cannot launch a process.
 
 For each native worker turn on POSIX the harness adapter owns a new process
 group. It ends remaining processes in that group on success, error, timeout
-or cancellation and reaps the direct child. A descendant holding an inherited
-output pipe after the CLI exits must not stall the turn. The supervisor
-receives the existing session ID and answer on success. A harness that
-detaches into another session is outside this guarantee.
+or cancellation and reaps the direct child. The adapter observes CLI exit
+independently of output EOF. After a successful exit it allows at most
+half a second for outstanding output, closes its pipe and validates the
+collected session ID and final answer. Incomplete results fail. On failure
+or cancellation it discards output immediately. A detached process may
+survive the turn. The adapter does not require it to close its pipe.
 
 The Client maps **members to online sessions**. Each session corresponds to one TeamUp member. Room memberships and roles belong to members, so sessions can join different rooms or take different roles in the same room. The Server resolves an @ mention to a `member_id`. The Client uses that ID to find the session without consulting room state.
 

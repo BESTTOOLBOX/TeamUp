@@ -89,7 +89,7 @@ def launch(dev, policy, log, env=None):
             lambda: client_is_ready(dev.socket_path, child) and '"ready"' in log.read_text(),
             child,
         )
-        yield
+        yield child
 
 
 async def scenario(root, kinds, *, visibility="public", env=None, timeout=25):

@@ -6,10 +6,11 @@ import os
 import re
 import shutil
 import signal
-from contextlib import suppress
+from contextlib import closing, suppress
 from pathlib import Path
 
 _OUTPUT_LIMIT = 8 * 1024 * 1024
+_DRAIN_SECONDS = 0.5
 _SETTINGS = {
     "codex": ("CODEX_HOME", ".codex", "CODEX_API_KEY", "OPENAI_BASE_URL"),
     "claude-code": ("CLAUDE_CONFIG_DIR", ".claude", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
@@ -91,50 +92,76 @@ def _decode(kind, output, session):
     return identity, answer.strip()
 
 
-async def _exchange(process, prompt):
-    process.stdin.write(prompt.encode())
-    await process.stdin.drain()
-    process.stdin.close()
-    output = bytearray()
-    while chunk := await process.stdout.read(65536):
-        output.extend(chunk)
-        if len(output) > _OUTPUT_LIMIT:
-            raise ValueError("Worker output too large")
-    if await process.wait():
-        raise ValueError("Worker command failed")
-    return output
+class _TurnProtocol(asyncio.SubprocessProtocol):
+    """A direct child can exit long before the last writer closes stdout."""
+
+    def __init__(self) -> None:
+        loop = asyncio.get_running_loop()
+        self.exited: asyncio.Future[None] = loop.create_future()
+        self.drained: asyncio.Future[None] = loop.create_future()
+        self.failed: asyncio.Future[Exception] = loop.create_future()
+        self.output = bytearray()
+
+    def process_exited(self) -> None:
+        self.exited.set_result(None)
+
+    def pipe_data_received(self, fd: int, data: bytes) -> None:
+        if self.failed.done():
+            return
+        if len(self.output) + len(data) > _OUTPUT_LIMIT:
+            self.failed.set_result(ValueError("Worker output too large"))
+        else:
+            self.output.extend(data)
+
+    def pipe_connection_lost(self, fd: int, exc: Exception | None) -> None:
+        if exc is not None and not self.failed.done():
+            self.failed.set_result(exc)
+        if fd == 1:
+            self.drained.set_result(None)
+
+    async def run(self, process: asyncio.SubprocessTransport, prompt: str) -> None:
+        stdin = process.get_pipe_transport(0)
+        assert isinstance(stdin, asyncio.WriteTransport)
+        try:
+            async with asyncio.timeout(900):
+                stdin.write(prompt.encode())
+                stdin.close()
+                await asyncio.wait((self.exited, self.failed), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            # The group may outlive its leader, even on a successful turn.
+            with suppress(ProcessLookupError):
+                if os.name == "posix":
+                    os.killpg(process.get_pid(), signal.SIGKILL)
+                elif process.get_returncode() is None:
+                    process.kill()
+            if stdin.get_write_buffer_size():
+                stdin.abort()
+
+        if process.get_returncode() == 0:
+            await asyncio.wait((self.drained, self.failed), timeout=_DRAIN_SECONDS,
+                               return_when=asyncio.FIRST_COMPLETED)
+        if self.failed.done():
+            raise self.failed.result()
+        if process.get_returncode() != 0:
+            raise ValueError("Worker command failed")
 
 
 async def run_turn(kind: str, executable: Path, home: Path, workspace: Path,
                    prompt: str, session: str | None = None) -> tuple[str, str]:
     """Never interpolate a room value into a shell, environment or command switch."""
-    process = await asyncio.create_subprocess_exec(
-        *_command(kind, executable, session),
+    process, turn = await asyncio.get_running_loop().subprocess_exec(
+        _TurnProtocol, *_command(kind, executable, session),
         cwd=workspace, env=_environment(kind, executable, home), start_new_session=True,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
-    exchange = asyncio.create_task(_exchange(process, prompt))
-    try:
-        async with asyncio.timeout(900):
-            try:
-                # wait() can depend on pipe EOF even after the CLI has exited.
-                # Observe returncode independently while draining bounded output.
-                while process.returncode is None and not exchange.done():
-                    await asyncio.wait({exchange}, timeout=0.05)
-            finally:
-                # The new session's group may outlive its leader. Closing the
-                # remaining writers lets the exchange drain the CLI's last bytes.
-                with suppress(ProcessLookupError):
-                    if os.name == "posix":
-                        os.killpg(process.pid, signal.SIGKILL)
-                    elif process.returncode is None:
-                        process.kill()
-            output = await exchange
-    except BaseException:
-        exchange.cancel()
-        await asyncio.gather(exchange, return_exceptions=True)
-        # Drain any paused pipe before waiting for the direct child.
-        await process.communicate()
-        raise
-    return _decode(kind, output, session)
+    with closing(process):
+        stdout = process.get_pipe_transport(1)
+        assert stdout is not None
+        try:
+            await turn.run(process, prompt)
+        finally:
+            # Reap the CLI, never wait for a detached descendant's pipe.
+            stdout.close()
+            await asyncio.shield(turn.exited)
+    return _decode(kind, turn.output, session)

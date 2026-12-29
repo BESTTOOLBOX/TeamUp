@@ -182,7 +182,7 @@ async def cross_client(root, kinds, *, same_account, visibility, env=None, timeo
                     row = await lead("get_task", room_id=room, task_id=task["task_id"])
                     assert not row["participant_member_ids"]
                 return
-            with launch(target, policy, first, env):
+            with launch(target, policy, first, env) as client:
                 ignored = [
                     old,
                     await dispatch(lead, first_kind, "", "no-destination"),
@@ -197,7 +197,7 @@ async def cross_client(root, kinds, *, same_account, visibility, env=None, timeo
                     assert (await dispatch(lead, kind, destination, kind))["task_id"] == task["task_id"]
                     tasks[kind] = task
                 if interrupt:
-                    await interrupt(root, policy, room, lead, host)
+                    await interrupt(root, policy, room, lead, host, client)
                     return
                 results = await messages("FIRST", first)
                 assert len(results) == len(tasks)
@@ -279,7 +279,7 @@ def test_cross_client_workers(same_account, visibility):
 def test_authority_loss_interrupts_only_the_owned_turn(stop):
     import fcntl
 
-    async def interrupt(root, policy, room, lead, host):
+    async def interrupt(root, policy, room, lead, host, client):
         async with asyncio.timeout(18):
             while not (root / "running").exists():
                 await asyncio.sleep(0.1)
@@ -312,6 +312,44 @@ if "test task marker" in prompt:
         time.sleep(60)
 print('{"type":"session","sessionId":"test-owned"}')
 print('{"type":"final","text":"READY"}')
+""")
+        asyncio.run(cross_client(root, {"dsh": kinds["dsh"]}, same_account=True,
+                                 visibility="public", interrupt=interrupt))
+
+
+def test_client_shutdown_does_not_wait_for_detached_stdout():
+    async def interrupt(root, policy, room, lead, host, client):
+        try:
+            async with asyncio.timeout(18):
+                while not (root / "detached").exists():
+                    await asyncio.sleep(0.05)
+            # Exercise the Client's SIGTERM handler before fixture teardown
+            # can force a hung Client to exit.
+            client.terminate()
+            assert await asyncio.to_thread(client.wait, timeout=4) == 0
+            assert not (root / "writer-exited").exists()
+        finally:
+            (root / "release").touch()
+        async with asyncio.timeout(3):
+            while not (root / "writer-exited").exists():
+                await asyncio.sleep(0.05)
+
+    with short_socket_dir() as root:
+        kinds = harnesses(root)
+        (root / "harness").write_text(f"#!{sys.executable}\n" + r"""
+import os, sys, time
+from pathlib import Path
+root = Path.home().parent
+sys.stdin.read()
+if os.fork() == 0:
+    os.setsid()
+    (root / "detached").touch()
+    deadline = time.monotonic() + 12
+    while not (root / "release").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    (root / "writer-exited").touch()
+    os._exit(0)
+time.sleep(15)
 """)
         asyncio.run(cross_client(root, {"dsh": kinds["dsh"]}, same_account=True,
                                  visibility="public", interrupt=interrupt))
