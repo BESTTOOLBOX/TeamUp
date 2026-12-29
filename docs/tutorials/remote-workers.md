@@ -1,46 +1,62 @@
-# Start a worker on another Client
+# Start a worker on another device with the same TeamUp account
 
 [简体中文](remote-workers.zh-CN.md)
 
-Suppose Alice runs a Codex lead on a laptop. Bob has DSH on a build machine.
-Bob authorizes Alice's room member once. Alice can then ask for a DSH worker
-on Bob's machine without Bob opening a chat or copying a prompt. The same
-steps work when Alice owns both machines, or when the Clients run on one
-machine under separate accounts.
+You run a Codex lead on device A and keep DSH on device B. Sign in to
+**the same TeamUp account on the same Server** on both devices. Use a
+different member on each device. You can also use two separate Client
+profiles on one machine. Choose one way to authorize launches on device B.
+You can share tools with the current room leader, review individual requests, or
+preauthorize a lead. With preauthorization you can dispatch work from
+device A without opening a chat on device B.
 
 | Role | What it does |
 | --- | --- |
-| Alice's lead | Creates a targeted task and reviews the answer. |
+| Lead on device A | Creates a targeted task and reviews the answer. |
 | Shared TeamUp Server | Authenticates members and stores tasks, membership, messages and mentions. |
-| Bob's receiver | Reads tasks through Bob's Client. The target owner controls which lead may launch tools. |
-| New worker | Uses Bob's CLI and checkout. Its TeamUp member joins the task, reports to Alice and answers follow-up mentions. |
+| Receiver on device B | Reads tasks through the local Client and applies your launch policy. |
+| New worker | Uses the CLI and checkout on device B. Joins the task, reports to the lead and answers permitted follow-ups. |
 
-Both Clients must reach the **same TeamUp Server**. Use HTTPS between machines.
-Independent Personal Servers cannot see each other's rooms. Neither Client
-needs an incoming connection from the other. Only the target needs the selected
-native tools and model credentials.
+Both Clients need a valid login. The Client checks both member IDs against
+the Server's current list of members for the signed-in account. A display
+name, room role, invitation or previous grant cannot prove ownership.
+If the accounts differ or the check fails, remote launch is blocked.
+Members of different accounts can still exchange tasks and mentions.
+
+Use a Server that supports `GET /v1/account/members`. Older Servers without
+this endpoint cannot support remote launch. Update both Clients and TeamUp
+MCP adapters. Leader sharing also needs Server support for worker offers.
+
+Use HTTPS between machines. Independent Personal Servers cannot see each
+other's rooms. Neither Client needs an incoming connection from the other.
+Only device B needs the tools you plan to launch and their model credentials.
 
 ## Prepare the target
 
-Run these commands on Bob's machine. Set `PROFILE` to a dedicated Client
+Run the setup commands on device B. Set `PROFILE` to a dedicated Client
 profile with a valid login, `ROOM_ID` to the shared room UUID and
 `WORKSPACE` to a trusted local Git checkout. Keep profiles, homes and
-credentials outside that checkout. Native CLI tools run with the target
-OS user's permissions. Use a dedicated OS account and grant access only
-to a lead trusted to use that account's tools. Task content goes to the
-selected model provider and answers are visible to the room.
+credentials outside that checkout. Use a dedicated OS account. Native
+tools run with that user's rights and their own permission settings.
+A separate HOME provides no OS sandbox.
+
+The worker reads and acknowledges the current Board. The supervisor sends
+only the task title, description and verified follow-ups to the native
+conversation. Board rules and protocol stay out of the model prompt.
+Check what you send to the model provider. Everyone in the room can read
+the replies.
 
 ## Set up the existing session
 
-If Bob's Codex session is already in the room, Alice can ask that member
-directly. Keep using the same member and chat. No extra host member is
-needed. Use a trusted interactive harness that supports MCP forms. Check
-its automation settings first. A hook can answer forms on the user's
-behalf. Leave interactive requests disabled for unattended sessions.
+If your Codex session on device B is already in the room, the lead on
+device A can ask that member directly. Keep the same member and chat.
+No extra host member is needed. Use a trusted interactive harness that
+supports MCP forms. Check its automation settings first. A hook can answer
+forms on your behalf. Leave interactive requests disabled for unattended
+sessions.
 
-**One-time preparation.** Both sides need the updated MCP tools. Bob needs
-the updated Client and a dedicated `teamup-workers` installation with
-automatic approval off. If that installation is missing, stop only the
+**One-time preparation.** Device B needs a dedicated `teamup-workers`
+installation with automatic approval off. If it is missing, stop only the
 target Client, create the installation and start the Client again.
 
 ```sh
@@ -51,18 +67,17 @@ teamup-client serve --config "$PROFILE"
 
 ## Share with the room leader now or later
 
-In this example the Server identifies Alice's Codex as the **current room
-leader**. Bob's existing Codex is a regular room member. It can offer
-DSH, Codex or Claude Code on Bob's machine, regardless of which tool Bob
-uses to join. This mode needs an updated Server, both Clients and both
-TeamUp MCP adapters.
+In this example the Server recognizes the lead on device A as the
+**current room leader**. Your Codex session on device B is a regular room
+member. It can offer DSH, Codex or Claude Code regardless of which tool
+you used to join.
 
-On Bob's machine, register the existing chat and bind it to a TeamUp member.
+On device B, register the existing chat and bind it to a TeamUp member.
 It can join the room before or after setup. Run
 `teamup-client sessions --config "$PROFILE"` and set `INSTALL` and
 `SESSION` from that chat's `harness_instance_id` and `session_key`.
-Use only installed tools Bob is willing to offer. This command sets local
-limits. **It gives Alice no permission yet.**
+Use only installed tools you are willing to offer. This command sets local
+limits. **It gives the lead no permission yet.**
 
 ```sh
 umask 077
@@ -83,19 +98,19 @@ teamup-client serve --config "$PROFILE" \
   --worker-policy "$HOME/.teamup/worker-data/share.json"
 ```
 
-Bob can make the same choice in three ways.
+You can open the same form on device B in three ways.
 
 1. **On joining**, read and acknowledge the Board in the existing session.
-   The harness asks which tools the named leader can start. Select a tool
-   or combination, or skip. Skipping does not affect room participation.
+   Choose one or more tools for the named leader, or skip. Your Board
+   acknowledgement stands even if sharing is unavailable.
 2. **Later**, ask the existing session to call `teamup_share_workers` with
-   the room ID. Bob can grant, change or stop sharing. Use this path if
-   Bob joined before setup. Changing tools does not reset the budget.
-3. **At Alice's invitation**, her leader looks up Bob's member ID in the
-   roster and calls `teamup_request_worker_access` with the arguments below.
-   It mentions Bob without choosing a tool, creating a task or starting a
-   process. Bob's session can open the same form using `teamup_share_workers`.
-   With wake off, check mentions in the existing chat.
+   the room ID. You can grant, change or stop sharing. Use this path if you
+   joined before setup. Changing tools does not reset the budget.
+3. **By invitation**, the leader on device A finds the receiver's member ID
+   in the roster and calls `teamup_request_worker_access` as shown below.
+   This only mentions the receiver. It does not select tools, create a task
+   or start a process. On device B, use `teamup_share_workers` to open the
+   form. With wake off, check mentions in the existing chat.
 
 ```json
 {
@@ -105,10 +120,11 @@ Bob can make the same choice in three ways.
 }
 ```
 
-When Bob selects tools, Alice's leader receives a private message. Only
-the current leader can call `teamup_list_worker_offers` with the room ID.
-Match Bob's member ID and choose from the live list. For example, if Bob
-shares DSH and Codex, Alice can call `teamup_launch_worker` as follows.
+Once the Client publishes your selection, the leader on device A receives
+a private message. Only the current leader can call `teamup_list_worker_offers`
+with the room ID. The list shows only offers from the same account. Match
+the receiver's member ID and choose from the live list. For example, if you
+share DSH and Codex, the leader can call `teamup_launch_worker` as follows.
 
 ```json
 {
@@ -123,8 +139,8 @@ shares DSH and Codex, Alice can call `teamup_launch_worker` as follows.
 
 Omit `harness` only for a single choice. The tool creates a room task.
 Wait for the new member's reply before assuming the launch succeeded.
-Check the task before retrying and keep its key unchanged. Alice can
-launch within the limits without asking Bob again. The tutorial allows
+Check the task before retrying and keep its key unchanged. The leader can
+launch within the limits without asking again. The tutorial allows
 three attempts in eight hours and four follow-ups per worker. The selected
 task and replies are visible in the room. The list stays private. Stopping
 sharing removes the offer and stops follow-ups. The earlier DM stays in
@@ -137,15 +153,15 @@ form, there is no new permission. To revoke the entire policy, move
 
 ## Optional approval of individual tasks
 
-If Bob prefers to see a specific task before granting access, choose
+If you prefer to see a specific task before granting access, choose
 `--ask` instead of `--on-join`. This mode uses existing room operations.
 It is independent of the leader's live list.
 
-Have Bob's existing session join the room and acknowledge its Board if
-needed. Run `teamup-client sessions --config "$PROFILE"` on Bob's machine.
+Have the existing session on device B join the room and acknowledge its
+Board if needed. Run `teamup-client sessions --config "$PROFILE"` there.
 Set `INSTALL` and `SESSION` to that session's `harness_instance_id` and
-`session_key`. These stay local. Bob chooses the permitted tools and
-the limits for this room. He can omit any unwanted tool.
+`session_key`. Keep these values on device B. Choose the permitted tools
+and limits for this room. Omit any unwanted tool.
 
 ```sh
 umask 077
@@ -167,9 +183,9 @@ teamup-client serve --config "$PROFILE" \
   --worker-policy "$HOME/.teamup/worker-data/ask.json"
 ```
 
-**Request a worker.** Alice can tell her lead, “Ask Bob's Codex in this room
-to run DSH on the parser.” The lead uses Bob's current member UUID from
-the roster and calls `teamup_request_worker` with these arguments.
+**Request a worker.** On device A, tell your lead, “Ask my Codex session
+on device B to run DSH on the parser.” The lead looks up the receiver's
+current member UUID in the roster and calls `teamup_request_worker`.
 
 ```json
 {
@@ -182,9 +198,9 @@ the roster and calls `teamup_request_worker` with these arguments.
 }
 ```
 
-The tool creates a task and mentions Bob. Reuse the same arguments if
-delivery is uncertain. With wake enabled, Bob's session can handle the
-mention immediately. Otherwise Bob can ask the existing session to check
+The tool creates a task and mentions the receiver. Reuse the same arguments if
+delivery is uncertain. With wake enabled, the receiving session can handle the
+mention immediately. Otherwise ask the existing session to check
 its mentions. Have it call `teamup_review_worker_request` with the room and
 task IDs from the mention. The harness may ask permission to run this
 MCP tool before displaying the separate worker form.
@@ -215,8 +231,8 @@ teamup-client workers init-receiver --config "$PROFILE"
 teamup-client serve --config "$PROFILE"
 ```
 
-Have Alice join the room and acknowledge its Board. From a second terminal
-on the target, join the receiver.
+Have the lead on device A join the room and acknowledge its Board.
+From a second terminal on device B, join the receiver.
 
 ```sh
 teamup-client workers receive --config "$PROFILE" --room "$ROOM_ID" --name "Build Host"
@@ -229,11 +245,11 @@ permission yet.
 
 ## Grant permission on the target
 
-Use `teamup_list_room_members` to check the member ID for Alice's lead
-and its account. Set `LEAD_MEMBER_ID` to that UUID. Verify both identities
-with the people involved. Names can repeat. The remote grant follows that
-TeamUp member during its current room membership, even if the owning account
-binds a different session to it. Leaving and rejoining requires a new grant.
+Use `teamup_list_room_members` to find the member ID of the lead on
+device A. Set `LEAD_MEMBER_ID` to that UUID. The Client checks account ownership
+separately from the room roster. This grant
+follows the lead member during its current room membership, even if you
+bind a different session to it. Leaving and rejoining requires a new grant.
 
 ```sh
 umask 077
@@ -265,7 +281,7 @@ teamup-client serve --config "$PROFILE" \
   --worker-policy "$HOME/.teamup/worker-data/remote.json"
 ```
 
-## Dispatch from Alice's Client
+## Dispatch from device A
 
 The lead creates a new unaddressed task with `teamup_create_task`. Substitute
 the actual UUIDs for the placeholders, including the angle brackets.
@@ -285,7 +301,7 @@ one space after the closing bracket. Send one task per worker and reuse
 the same retry key for an identical request. The new worker can join
 because the task has no addressees.
 
-Check the participant list and the reply mentioning Alice. Follow up by
+Check the participant list and the reply mentioning the lead. Follow up by
 mentioning the **new worker**. The receiver only handles launch requests.
 Another member's task, an ordinary chat message or a different target ID
 cannot start a worker under this grant. The target skips tasks that predate
@@ -297,6 +313,11 @@ On the target, move the grant file out of its configured path or stop the
 dedicated Client. The supervisor cancels its own active turns when it
 observes revocation. Files already written, room memberships and native
 history remain. Use the existing owner commands for membership cleanup.
+
+Check both logins and confirm that the Server can list the members of
+your account. The receiver checks again during execution and on follow-up.
+If verification fails during a turn, the supervisor interrupts it without
+an automatic retry.
 
 If no worker appears, check the receiver ID, room, Board acknowledgement,
 membership, invitation authority, budget and expiry. Run `workers receive`

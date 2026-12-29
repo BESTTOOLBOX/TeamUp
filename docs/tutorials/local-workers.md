@@ -7,8 +7,11 @@ The Client runs the command-line tool, joins the worker to the room and posts
 its answer under a separate member name. A later @mention from the lead
 continues that conversation. This workflow runs without a desktop window.
 
-For a lead on a different Client or account, use the
-[cross-Client setup](remote-workers.md).
+Local authorization applies to one lead session on this Client. If your
+lead runs on device A and your tools run on device B, sign in to the same
+TeamUp account on both and follow the [cross-device guide](remote-workers.md).
+Members of other accounts can collaborate in the room but cannot launch
+your workers.
 
 ## Prepare a dedicated Client
 
@@ -17,8 +20,9 @@ checkout for these workers. Set `PROFILE` to the private Client JSON file.
 Keep the checkout separate from the profile and worker homes. All workers
 under one grant use the same checkout. Give concurrent writers separate
 workspaces and grants. The tools have the local user's operating system
-permissions. Choose a room whose contents may go to the selected model
-providers and where all members may read the replies.
+permissions and their own tool settings. A separate HOME provides no OS
+sandbox. Check that the selected model provider may receive the task and
+follow-ups. Everyone in the room can read the replies.
 
 Install the native CLIs you need and check their paths. With this Client
 stopped, create the worker installation once. Keep its key private and
@@ -102,8 +106,10 @@ Use `[spawn:dsh] ` or `[spawn:claude-code] ` for the other tools. Keep the
 space after the bracket. Retry a request with the same key and arguments.
 The worker first runs a short identity probe, which can consume model quota.
 The Client verifies the returned native session, registers a new member,
-acknowledges the Board and joins the task. It then passes the goal to the
-same conversation. Look for the worker in task participants and its answer
+reads and acknowledges the Board, then joins the task. The supervisor
+passes the task title and description to the same conversation. It can
+also pass verified follow-ups. It never includes Board rules or protocol
+in the model prompt. Look for the worker in task participants and its answer
 mentioning the lead. The lead can @mention that member with a follow-up.
 Finish the task after review to stop further turns for that task.
 

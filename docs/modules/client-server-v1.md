@@ -24,8 +24,13 @@ The target Client owns execution permission. The Server never executes a CLI.
 | `POST /v1/rooms/{room_id}/worker-offers` | `offer_id`, `receiver_membership_id`, `leader_member_id`, `leader_membership_id`, `leadership_epoch`, `harnesses`, `remaining`, `max_followups`, `lease_seconds` | `{offer_id, active}` |
 | `GET /v1/rooms/{room_id}/worker-offers` | No body. Current room leader only. | `{offers: [WorkerOffer]}` |
 
-Both require active membership and current Board acknowledgement. The
-Server derives the publisher from its member token. The offer ID is a
+Both require active membership and current Board acknowledgement.
+Within the same transaction Collaboration checks the authenticated
+publisher and current leader against the same active account ID. Publishing
+across accounts is forbidden before any offer or DM is written. Listing
+omits other accounts' offers, including those stored before this restriction.
+These routes expose no account IDs. The Server derives the publisher
+from its member token. The offer ID is a
 fresh UUID, the two membership IDs are the roster generations, the
 leader ID is a member UUID and the epoch is the positive leadership
 epoch. A unique list of one to three harnesses can contain `dsh`,

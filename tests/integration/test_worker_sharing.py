@@ -1,4 +1,4 @@
-"""Two accounts, an existing receiver session and a room leader, using real transports."""
+"""An existing receiver session and a room leader, using real transports."""
 
 import asyncio
 import os
@@ -26,10 +26,10 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX worker supervi
 
 
 @asynccontextmanager
-async def sessions(root):
+async def sessions(root, *, same_account=True):
     port = available_port()
     db = private_data_dir(root) / "server.db"
-    source, target = setup(root, port, db, False)
+    source, target = setup(root, port, db, same_account)
     workspace = root / "workspace"
     workspace.mkdir()
     policy = root / "grant.json"
@@ -73,6 +73,32 @@ async def sessions(root):
                             yield act
 
                 yield lead, chat, offers, room, receiver["member_id"], board
+
+
+def test_foreign_leader_cannot_offer_or_invite_even_after_board_ack():
+    async def run(root):
+        forms = []
+
+        async def ask(context, params):
+            forms.append(params)
+            return ElicitResult(action="cancel")
+
+        async with (
+            sessions(root, same_account=False) as (lead, chat, offers, room, target, board),
+            chat(ask, root / "foreign.log") as act,
+        ):
+            await act("join_room", client_request_id="join")
+            await act("get_board")
+            await act("ack_board", version=board["version"])
+            await act("share_workers", error=True)
+            await tool(lead, "request_worker_access", error="unauthorized", room_id=room,
+                       receiver_member_id=target, client_request_id="no-invite")
+            assert not forms and not await offers()
+            assert not (await act("read_messages"))["messages"]
+            assert not (root / "codex/turns").exists()
+
+    with short_socket_dir() as root:
+        asyncio.run(run(root))
 
 
 async def sharing_flow(root, when):

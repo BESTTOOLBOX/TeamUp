@@ -15,6 +15,7 @@ from teamup_server.collaboration import Collaboration
 from test_loop import (
     Developer,
     available_port,
+    client_is_ready,
     private_data_dir,
     process,
     seed_accounts,
@@ -118,7 +119,7 @@ async def cross_client(root, kinds, *, same_account, visibility, env=None, timeo
             with target.daemon():
                 local = await host("register", name="Review Host", description="Owns this room.")
                 room = (await host("create_room", name="Build", visibility=visibility,
-                                   rules="Review public workspace data only."))["room_id"]
+                                   rules="board-only-rules", protocol="board-only-protocol"))["room_id"]
                 await board(host, room)
                 if visibility == "private":
                     await host("invite_to_room", room_id=room, member_id=sender["member_id"],
@@ -142,7 +143,21 @@ async def cross_client(root, kinds, *, same_account, visibility, env=None, timeo
                 for other in (target_id, str(uuid4())):
                     owner(target, kinds, *args, "--remote-lead", other, refused=True)
                     assert not policy.exists()
-                grant = owner(target, kinds, *args, "--remote-lead", sender["member_id"])
+                if not same_account:
+                    failure = owner(target, kinds, *args, "--remote-lead", sender["member_id"], refused=True)
+                    assert "same TeamUp account" in failure
+                    assert not policy.exists()
+                    if visibility == "private":
+                        return
+                    # Model a previously authorized file with valid room generations.
+                    # The receiver must check the account again when loading it.
+                    grant = owner(target, kinds, *args, "--remote-lead", local["member_id"])
+                    roster = (await host("list_room_members", room_id=room))["members"]
+                    lead_row, = [r for r in roster if r["member_id"] == sender["member_id"]]
+                    grant["remote_lead"].update(member_id=sender["member_id"], membership_id=lead_row["membership_id"])
+                    policy.write_text(json.dumps(grant))
+                else:
+                    grant = owner(target, kinds, *args, "--remote-lead", sender["member_id"])
                 assert grant["receiver"]["member_id"] == target_id
                 assert grant["remote_lead"]["member_id"] == sender["member_id"]
                 assert grant["max_followups"] == 1
@@ -154,6 +169,19 @@ async def cross_client(root, kinds, *, same_account, visibility, env=None, timeo
                 old = await dispatch(lead, first_kind, destination, "old")
 
             first = root / "first.log"
+            if not same_account:
+                with process("teamup_client.main", "client/shared/src",
+                             ["serve", "--config", target.config_path, "--worker-policy", policy],
+                             first, home=target.config_path.parent) as child:
+                    wait_for_start(lambda: client_is_ready(target.socket_path, child), child)
+                    task = await dispatch(lead, first_kind, destination, "legacy")
+                    async with asyncio.timeout(12):
+                        while first.read_text().count('"reason": "unauthorized"') < 1:
+                            await asyncio.sleep(0.1)
+                    assert '"ready"' not in first.read_text()
+                    row = await lead("get_task", room_id=room, task_id=task["task_id"])
+                    assert not row["participant_member_ids"]
+                return
             with launch(target, policy, first, env):
                 ignored = [
                     old,
@@ -180,7 +208,7 @@ async def cross_client(root, kinds, *, same_account, visibility, env=None, timeo
                 for kind, task in tasks.items():
                     live = await lead("get_task", room_id=room, task_id=task["task_id"])
                     worker, = live["participant_member_ids"]
-                    assert owners[worker] == ("alice" if same_account else "bob")
+                    assert owners[worker] == "alice"
                     receipt, = [m for m in results if m["sender_member_id"] == worker]
                     assert receipt["client_message_id"] == "worker-" + task["task_id"]
                     mapping[kind] = worker
@@ -230,7 +258,7 @@ async def cross_client(root, kinds, *, same_account, visibility, env=None, timeo
 
 
 @pytest.mark.parametrize("same_account,visibility", [
-    (True, "public"), (False, "public"), (False, "private"),
+    (True, "public"), (True, "private"), (False, "public"), (False, "private"),
 ])
 def test_cross_client_workers(same_account, visibility):
     with short_socket_dir() as root:
@@ -238,8 +266,12 @@ def test_cross_client_workers(same_account, visibility):
         tls = make_certificate(root) if visibility == "private" else None
         asyncio.run(cross_client(root, kinds, same_account=same_account, visibility=visibility, tls=tls))
         for kind in kinds:
+            if not same_account:
+                assert not (root / kind / "turns").exists()
+                continue
             turns = (root / kind / "turns").read_text().splitlines()
             assert len(turns) == 4
+            assert all("board-only-" not in line and "board_rules" not in line for line in turns)
             assert "follow-up marker" in turns[-1] and "Unauthorized" not in turns[-1]
 
 
@@ -281,7 +313,7 @@ if "test task marker" in prompt:
 print('{"type":"session","sessionId":"test-owned"}')
 print('{"type":"final","text":"READY"}')
 """)
-        asyncio.run(cross_client(root, {"dsh": kinds["dsh"]}, same_account=False,
+        asyncio.run(cross_client(root, {"dsh": kinds["dsh"]}, same_account=True,
                                  visibility="public", interrupt=interrupt))
 
 
@@ -290,7 +322,14 @@ async def two_targets(root):
     source = Developer(root, "lead", port)
     targets = [Developer(root, name, port) for name in ("east", "west")]
     db = private_data_dir(root) / "server.db"
-    seed_accounts(db, source, *targets)
+    seed_accounts(db, source)
+    for target in targets:
+        config = json.loads(target.config_path.read_text())
+        config.pop("enrollment_key", None)
+        config["account_token"] = Collaboration(db, {}).login("lead", "a sufficiently long password")["access_token"]
+        config["bindings"][0]["harness_instance_id"] = target.config_path.parent.name
+        assert_isolated_drivers(config)
+        target.config_path.write_text(json.dumps(config))
 
     async def lead(method, **params):
         return await call(source.socket_path, source.binding_key, method, params)
@@ -338,7 +377,7 @@ async def two_targets(root):
         for directory, job in jobs.items():
             live = await lead("get_task", room_id=room, task_id=job["task_id"])
             worker, = live["participant_member_ids"]
-            assert owners[worker] == directory.name
+            assert owners[worker] == "lead"
             assert receipts["worker-" + job["task_id"]]["sender_member_id"] == worker
             turns = (directory / "dsh" / "turns").read_text().splitlines()
             assert len(turns) == 3 and f"test task marker for {directory.name}" in turns[-1]

@@ -12,7 +12,7 @@ from uuid import uuid4
 from ._config import ConfigError, owner_key, read_config
 from ._local import LocalError, private_file
 from ._protocol import decode_json, is_integer, is_string, is_uuid
-from .ipc import ClientError, call
+from .ipc import ClientError, call, require_worker_account
 
 KINDS = {"codex", "claude-code", "dsh"}
 RECEIVER = "teamup-worker-receiver"
@@ -236,6 +236,9 @@ async def authorize_workers(args, discovered):
     bound = status.get("bound_member")
     if status["state"] != "bound" or not bound:
         raise ConfigError("Register and bind the local controller before authorizing workers")
+    if not args.lead:
+        peers = [args.remote_lead.lower()] if args.remote_lead else []
+        require_worker_account(status, *peers)
     if not args.on_join:
         await call(config.socket_path, key, "list_tasks", {"room_id": args.room, "limit": 1}, ref)
     controller = {**status["session"], "member_id": bound["member_id"],

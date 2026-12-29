@@ -148,6 +148,26 @@ async def call(
         raise ClientError("unavailable", "TeamUp Client is unavailable") from None
 
 
+def require_worker_account(status, *peers):
+    """Check a fresh binding_status against the Server's account-scoped member IDs."""
+    member = status.get("bound_member")
+    rows = status.get("account_members")
+    if (
+        status.get("state") != "bound" or not isinstance(member, dict)
+        or status.get("account_members_status") != "ready" or not isinstance(rows, list)
+    ):
+        raise ClientError("unauthorized", "Sign in to verify the TeamUp account before remote launch")
+    # GET /account/members is scoped by the authenticated owner ID. A room
+    # roster, even with a matching username, cannot establish this relationship.
+    owned = set()
+    for row in rows:
+        if not isinstance(row, dict) or not is_uuid(row.get("member_id")) or row["member_id"] in owned:
+            raise ClientError("unauthorized", "Invalid account member list")
+        owned.add(row["member_id"])
+    if not all(is_uuid(mid) and mid in owned for mid in (member.get("member_id"), *peers)):
+        raise ClientError("unauthorized", "Remote workers require members of the same TeamUp account")
+
+
 def _prompt_proof(socket_path):
     path = Path(socket_path)
     try:

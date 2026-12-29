@@ -11833,7 +11833,8 @@ class Collaboration:
             raise CollaborationError("invalid_request") from None
         announce = False
         with self._transaction(write=True) as connection:
-            sender = _member(connection, token)["member_id"]
+            publisher = _member(connection, token)
+            sender = publisher["member_id"]
             room = _room_member(connection, room_id, sender, active=True)
             _require_current_board(room)
             role = _room_leader(connection, room_id)
@@ -11850,6 +11851,13 @@ class Collaboration:
                     (room_id, sender, offer_id),
                 )
                 return {"offer_id": offer_id, "active": False}
+            # A withdrawal above must remain possible for a pre-upgrade offer.
+            # Legacy enrollment labels alone do not establish a signed-in account.
+            if connection.execute("""
+                SELECT 1 FROM members AS m JOIN accounts AS a ON a.owner_id=m.owner_id
+                WHERE m.member_id=? AND m.owner_id=? AND a.disabled=0
+            """, (leader_member_id, publisher["owner_id"])).fetchone() is None:
+                raise CollaborationError("forbidden")
             binding = connection.execute(
                 "SELECT binding_epoch FROM member_bindings WHERE member_id=? AND bound=1", (sender,),
             ).fetchone()
@@ -11899,7 +11907,8 @@ class Collaboration:
 
     def list_worker_offers(self, token: str, room_id: str) -> dict:
         with self._transaction() as connection:
-            actor = _member(connection, token)["member_id"]
+            leader = _member(connection, token)
+            actor = leader["member_id"]
             room = _room_member(connection, room_id, actor, active=True)
             _require_current_board(room)
             role = _room_leader(connection, room_id)
@@ -11909,11 +11918,14 @@ class Collaboration:
                 SELECT o.* FROM room_worker_offers AS o
                 JOIN room_members AS m ON m.room_id=o.room_id AND m.member_id=o.receiver_id
                 JOIN member_bindings AS b ON b.member_id=o.receiver_id
+                JOIN members AS host ON host.member_id=o.receiver_id
+                JOIN accounts AS a ON a.owner_id=host.owner_id AND a.disabled=0
                 WHERE o.room_id=? AND o.leader_id=? AND o.leader_membership=? AND o.epoch=?
+                  AND host.owner_id=?
                   AND m.membership_id=o.receiver_membership AND m.acked_board_version=?
                   AND b.bound=1 AND b.binding_epoch=o.receiver_epoch AND o.expires_us>?
                 ORDER BY o.receiver_id
-            """, (room_id, actor, room["membership_id"], role["leadership_epoch"], room["version"],
+            """, (room_id, actor, room["membership_id"], role["leadership_epoch"], leader["owner_id"], room["version"],
                   _utc_micros(self._now_datetime())))
             offers = []
             for row in rows:

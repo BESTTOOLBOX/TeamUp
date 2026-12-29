@@ -7,7 +7,13 @@ from itertools import combinations
 from uuid import UUID
 
 from mcp.shared.exceptions import McpError
-from teamup_client.ipc import ClientError, call, review_worker_request, share_workers
+from teamup_client.ipc import (
+    ClientError,
+    call,
+    require_worker_account,
+    review_worker_request,
+    share_workers,
+)
 
 _CHOICES = {
     "Decline / 拒绝": "deny",
@@ -23,6 +29,11 @@ def _uuid(value):
         return False
 
 
+async def _check_peer(socket, binding, session, peer):
+    status = await call(socket, binding, "binding_status", {}, session)
+    require_worker_account(status, peer)
+
+
 async def request(socket, binding, session, args):
     if set(args) != {"room_id", "receiver_member_id", "harness", "client_task_id", "title", "description"}:
         raise ClientError("invalid_request", "Supply the exact worker request fields")
@@ -34,6 +45,7 @@ async def request(socket, binding, session, args):
     ):
         raise ClientError("invalid_request", "Choose a room, receiver, tool, title and goal")
     receiver = receiver.lower()
+    await _check_peer(socket, binding, session, receiver)
     title = f"[ask:{kind}@{receiver}] {args['title']}"
     task = await call(socket, binding, "create_task", {
         "room_id": room, "client_task_id": args["client_task_id"],
@@ -154,6 +166,7 @@ async def invite(socket, binding, session, args):
         raise ClientError("invalid_request", "Invalid invitation fields")
     # A leader-only read verifies the caller before sending a regular mention.
     await call(socket, binding, "list_worker_offers", {"room_id": room}, session)
+    await _check_peer(socket, binding, session, target.lower())
     return await call(socket, binding, "send_message", {
         "room_id": room, "mention_member_id": target, "client_message_id": f"ask-access-{key}",
         "text": (f"TeamUp · May I start workers for this room? Please use teamup_share_workers "
@@ -172,6 +185,7 @@ async def launch(socket, binding, session, args):
     row = next((o for o in offers["offers"] if o["offer_id"] == args["offer_id"]), None)
     if not row:
         raise ClientError("conflict", "Worker offer expired or unavailable. Check existing tasks first.")
+    await _check_peer(socket, binding, session, row.get("receiver_member_id"))
     kinds = row["harnesses"]
     kind = args.get("harness", kinds[0] if len(kinds) == 1 else None)
     if kind not in kinds:

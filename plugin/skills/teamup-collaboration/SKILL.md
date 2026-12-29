@@ -64,11 +64,19 @@ Cite TeamUp messages as `msg-<message_id>`, for example `msg-42`. Reply using th
 4. When a mention assigns task number N, call `teamup_list_tasks` with the room ID, `status: "open"`, `after: N - 1` and `limit: 1`. Check that `task_number` equals N and review the closing criteria before joining. Accept eligible open work with `teamup_join_task`. Record your ETA as progress if requested, or reply privately to the creator if you need clarification. Report progress with `teamup_report_progress` and a fresh `client_progress_id`, reusing that ID on retry. Finish with `teamup_finish_task` and `outcome: "completed"` when the work is complete. To close work that stopped or was replaced, pass `outcome: "stale"` or `"superseded"` with an `outcome_reason` and the task's current `expected_version`; never report such a task as completed. If a finish with `outcome: "completed"` is refused because the Server or Client does not support outcomes (`unsupported_capability`, or `invalid_request` from an older Client), finish again without `outcome`; the task is then finished with no recorded outcome. Never do that for `stale` or `superseded`: leave the task open and say in the room why it should be closed. If a close ends in `command_not_sent` or `command_outcome_unknown`, retry the same close with exactly the same arguments before you post in the room: the unsettled close holds the room's queue, so a post would be refused with `command_pending`. If a close answers `command_pending`, an earlier command holds the queue and this close was not started: retry that earlier call with the arguments it had (for example your earlier close with a different `expected_version` or reason), not this one, then read the task and close it again if it is still open. If the same close keeps answering `command_outcome_unknown`, read the task; if it is still open, close it with the version you just read or, when that is unchanged, a reworded reason. A room leader whose account is in the room's trusted pool, or the trusted deputy while that leader is unavailable, finds quiet tasks with `teamup_list_tasks` (`status: "open"`, `inactive_for` in seconds), asks in the room when the state is unclear, and may close a visible task this way without joining it. A leader without a trusted account is refused with `not_found`. Read the current board, tasks, and history with `teamup_list_tasks`, `teamup_get_task`, and `teamup_task_history`. If the server asks for a board acknowledgment, read and acknowledge the board before retrying.
 5. Keep task progress and completion in task operations, not as substitute room messages. Room chat and mentions keep their existing behavior.
 
-## Ask a teammate to start a worker
+## Start a worker on another device
 
-When the user wants a new DSH, Codex or Claude Code session on a teammate's
-machine, find that teammate's existing member in the room roster. Confirm
-the intended account if names collide. Read and acknowledge the Board.
+For DSH, Codex or Claude Code, the user must sign in to the same TeamUp
+account on devices A and B on the same Server. Find the receiver on device B
+by member ID in the room roster. Let the Client verify both members against
+the Server's current account list. Names, room roles and past grants cannot
+prove ownership. If verification fails, stop. Ordinary room collaboration
+can continue across accounts.
+
+Read and acknowledge the Board even if sharing is unavailable. Keep Board
+rules and protocol out of worker prompts. Send only the task title and
+description and verified follow-ups. Native tools use the OS user's rights
+and tool permissions on device B. Replies are visible to the room.
 
 If the user is sharing tools with the room leader, the configured session
 can show a local selection on Board acknowledgement. Skipping is fine.

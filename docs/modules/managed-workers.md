@@ -8,6 +8,31 @@ tool arguments and profile schema stay unchanged. The
 [broader proposal](../architecture/managed-worker-sessions-proposal.md)
 covers desktop hosts and Server-side lifecycle management.
 
+## Execution boundary
+
+Local launch stays bound to one owner-selected session. All cross-Client
+modes require the requesting member and receiver to belong to **one signed-in
+TeamUp account**. The Client uses a fresh `binding_status` result. Its
+`account_members` come from the Server's authenticated `GET /v1/account/members`
+query, which selects active members by the login's internal owner ID.
+The Client requires a ready response and checks the member IDs against
+that account. It never infers ownership from a display name, room role,
+workspace, task, prior grant or local cache.
+
+The receiver checks ownership at authorization, before presenting or
+accepting a choice, before starting a native turn, during remote work
+and on restore and follow-up. A different account or missing proof blocks
+the operation even for a previously issued grant. A Board acknowledgement
+still succeeds if optional sharing is unavailable. Older Servers without
+the account listing cannot support remote launches. Ordinary room tasks
+and mentions remain available across accounts.
+
+Workers read and acknowledge the current Board through Client IPC. The
+supervisor sends only the task title, description and optional verified
+follow-up to the native conversation. Board rules and protocol never
+become prompt fields. Answers remain visible to the room. A host with
+access to the owner's files must be trusted. No form proves a human click.
+
 ## Share at join or later
 
 The owner can prepare `workers authorize --on-join --receiver INSTALL SESSION`
@@ -48,15 +73,15 @@ cause an implicit switch to another tool, member or approval mode.
 
 ## Dispatch between Clients
 
-The lead and the execution host may use different Clients and different
-TeamUp accounts on the same Server. This also covers two independent
-profiles on one machine. The lead creates an ordinary unaddressed task
+The lead and execution host may use different Clients on the same Server
+under one account. This also covers two independent profiles on one
+machine. The lead creates an ordinary unaddressed task
 such as `[spawn:dsh@<receiver-member-uuid>] Review the parser`. A receiver
 is a room member on the **target** Client. Look up its exact member ID
 in the Server roster. Local titles without a target retain their meaning
 only for a local grant. Targeted titles never fall back to a local launch.
 The native CLI, its workspace, credentials and session history stay on
-the target machine. Only the existing room operations cross the network.
+the target machine. Each Client communicates with the shared Server.
 
 The target owner can provision a dedicated static receiver on a stopped
 profile with `workers init-receiver`. With that profile running,
@@ -74,8 +99,8 @@ the receiver's binding and epoch, the Server member IDs and the current
 room membership IDs of both parties. A lead's remote authorization follows
 its TeamUp member within that membership, including a new session bound
 to the same member. The roster does not expose a peer's private session.
-Leaving and rejoining invalidates the grant. Room leadership, a display
-name, network location and shared account ownership grant no execution rights.
+Leaving and rejoining invalidates the grant. The host must grant execution
+separately even when both members have the same owner.
 
 The target rechecks its local binding and both memberships through Client
 IPC before dispatch, admission and replies. It accepts only the pinned
@@ -97,8 +122,9 @@ events, including interrupted attempts, across Client restarts.
 Local grants keep their existing behavior unless the owner sets this limit.
 The Server continues to own membership, identity, tasks and invitations.
 The target owner retains exclusive control over local execution.
-Only leader sharing needs updated Server routes. All modes use the
-existing Client connection without an extra listener or peer-to-peer link.
+Every remote mode requires the authenticated account listing and room
+membership generations. Leader sharing additionally needs the worker
+offer routes. All modes use the existing Client connection.
 
 ## Interactive requests on a trusted receiver
 
@@ -186,8 +212,9 @@ or permission. The supervisor never changes the owner's installation defaults.
   Never replay an ambiguous creation or interrupted model turn.
 - Each adapter starts an independent native conversation with a fixed
   identity probe, then verifies its returned identity on every resume.
-  Task and Board data reach the model only after admission. Only a matching
-  pending session may be approved. A private room still requires normal
+  The model receives the task after admission and Board acknowledgement.
+  Board text stays out of the prompt. Only a matching pending session may
+  be approved. A private room still requires normal
   admission. Automatic named invitations require explicit owner opt-in and
   the local controller's existing invitation authority.
 - The bridge reads and acknowledges the current Board and joins the task

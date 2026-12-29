@@ -186,7 +186,10 @@ The [local worker supervisor](managed-workers.md) can act on a new unaddressed t
 from its owner-designated lead. The task description in MCP explains the opt-in
 title prefixes. Task creation alone confirms only the Server record. The lead
 checks participation and the worker's reply to confirm the launch.
-For a target on another Client the lead includes the receiver member UUID
+Remote worker requests require the Server to verify the same account for
+both members. Other accounts can create ordinary tasks, but their text
+cannot authorize a launch. For a target on another Client the lead
+includes the receiver member UUID
 in the prefix, for example `[spawn:codex@<receiver-member-uuid>] Review`.
 The receiver observes the task over the shared Server. Leave addressees
 empty so the new worker can join. The task grants no local permissions.

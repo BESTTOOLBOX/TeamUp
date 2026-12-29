@@ -15,7 +15,7 @@ from teamup_client._worker_approval import Approvals
 from teamup_client._worker_policy import Policy, remote_memberships
 from teamup_client._worker_sharing import Sharing
 from teamup_client._workers import _binding
-from teamup_client.ipc import ClientError
+from teamup_client.ipc import ClientError, require_worker_account
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX worker policies")
 
@@ -77,6 +77,24 @@ def test_malformed_grants_are_rejected(grant, field, value):
     path.write_text(json.dumps({**spec, field: value}))
     with pytest.raises(ConfigError):
         Policy(config, path)
+
+
+def test_worker_account_requires_a_fresh_unambiguous_server_listing():
+    receiver, lead = str(uuid4()), str(uuid4())
+    host = {"member_id": receiver, "owner_username": "same-label"}
+    peer = {"member_id": lead, "owner_username": "same-label"}
+    status = {"state": "bound", "bound_member": host, "account_members_status": "ready",
+              "account_members": [host, peer]}
+    require_worker_account(status, lead)
+    for invalid in ({"state": "displaced"}, {"account_members_status": "sign_in_required"},
+                    {"bound_member": None}, {"account_members_status": None}):
+        with pytest.raises(ClientError) as denied:
+            require_worker_account({**status, **invalid}, lead)
+        assert denied.value.code == "unauthorized"
+    for listing in (None, {}, [], [host], [peer], [host, peer, peer],
+                    [host, {"owner_username": "same-label"}], [host, peer, None]):
+        with pytest.raises(ClientError):
+            require_worker_account({**status, "account_members": listing}, lead)
 
 
 def test_identity_needs_member_session_harness_and_current_epoch():

@@ -49,10 +49,10 @@ async def interactive(target, callback, harness=None):
 
 
 @asynccontextmanager
-async def room_clients(root, *, harness=None):
+async def room_clients(root, *, harness=None, same_account=True):
     port = available_port()
     db = private_data_dir(root) / "server.db"
-    source, target = setup(root, port, db, False)
+    source, target = setup(root, port, db, same_account)
     workspace = root / "test_workspace"
     workspace.mkdir(exist_ok=True)
     policy = root / "grant.json"
@@ -189,6 +189,34 @@ async def approve_flow(root):
 def test_native_form_decline_once_and_scoped_consent():
     with short_socket_dir() as root:
         asyncio.run(approve_flow(root))
+
+
+def test_different_account_cannot_request_or_prompt_via_a_plain_task():
+    async def run(root):
+        forms = []
+
+        async def ask(context, params):
+            forms.append(params)
+            return ElicitResult(action="cancel")
+
+        async with room_clients(root, same_account=False) as (lead, target, room, _, policy, host):
+            with launch(target, policy, root / "target.log"):
+                receiver = (await host("binding_status"))["bound_member"]["member_id"]
+                await tool(lead, "request_worker", error="unauthorized", room_id=room,
+                           receiver_member_id=receiver, client_task_id="no-request", harness="dsh",
+                           title="Check", description="test task marker")
+                assert not (await host("list_tasks", room_id=room))["tasks"]
+                assert not (await host("read_messages", room_id=room))["messages"]
+                foreign = await tool(lead, "create_task", room_id=room, client_task_id="handwritten",
+                                     title=f"[ask:dsh@{receiver}] Check", description="test task marker")
+                async with interactive(target, ask) as agent:
+                    await review(agent, room, foreign, error=True)
+                assert not forms and not (root / "dsh/turns").exists()
+                row = await host("get_task", room_id=room, task_id=foreign["task_id"])
+                assert row["participant_member_ids"] == []
+
+    with short_socket_dir() as root:
+        asyncio.run(run(root))
 
 
 def test_request_wakes_existing_room_chat_before_showing_form():

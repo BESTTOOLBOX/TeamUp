@@ -13,7 +13,7 @@ from test_room_leadership import Team
 @pytest.fixture
 def members(tmp_path):
     team = Team(tmp_path / "offers.db")
-    receiver = team.join("host", trusted=False)
+    receiver = team.join("host", "alice", trusted=False)
     other = team.join("alternate", "alice")
     for member in (team.leader, receiver, other):
         team.ack(member)
@@ -27,6 +27,20 @@ def members(tmp_path):
         "remaining": 2, "max_followups": 1, "lease_seconds": 30,
     }
     return team, receiver, other, offer
+
+
+def test_cross_account_publication_writes_no_offer_or_private_message(members):
+    team, _, _, offer = members
+    foreign = team.join("foreign-host", "bob", trusted=False)
+    team.ack(foreign)
+    roster = team.db.room_members(team.leader, team.room, include_membership=True)
+    generation = next(r["membership_id"] for r in roster if r["member_id"] == team.id(foreign))
+    with pytest.raises(CollaborationError) as denied:
+        team.db.publish_worker_offer(foreign, team.room, **{**offer, "receiver_membership_id": generation})
+    assert denied.value.code == "forbidden"
+    assert team.db.list_worker_offers(team.leader, team.room) == {"offers": []}
+    dm = team.db.open_dm(team.leader, team.id(foreign))["dm_id"]
+    assert not team.db.dm_history(team.leader, dm, 0, 100)["messages"]
 
 
 def test_concurrent_renewal_expiry_and_replacement(members):

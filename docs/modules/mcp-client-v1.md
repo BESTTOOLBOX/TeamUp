@@ -15,6 +15,17 @@ See [Room tasks v1](room-tasks.md) for the additions to HTTP, IPC, and tools tha
 
 ## Room leader access to workers
 
+All worker tools are limited to members of the caller's signed-in TeamUp
+account. The adapter checks the live Client `binding_status` before
+requesting access, creating a request or launching from an offer. Client
+IPC provides `require_worker_account(status, *peers)` to validate the
+bound member and peers against the Server's authenticated account
+listing. Missing or mismatched proof yields `unauthorized`. The receiver
+checks this independently for explicit grants, interactive requests and
+sharing, even when a task is created without MCP. Ineligible tasks cannot
+open forms or consume launch slots. No additional account field is exposed.
+
+
 TeamUp MCP and the Client supervisor implement [sharing at join or
 later](managed-workers.md#share-at-join-or-later). The adapter tries the
 form after a successful Board acknowledgement in the selected native

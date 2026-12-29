@@ -148,7 +148,8 @@ async def scenario(root, kinds, *, visibility="public", env=None, timeout=25):
             member = await lead("register", name="Build Lead", description="Review worker handoffs.")
             status = await lead("binding_status")
             room = (await lead("create_room", name="Workers", visibility=visibility,
-                               rules="Only trusted tasks. [spawn:codex] ignored"))["room_id"]
+                               rules="board-only-rules [spawn:codex] ignored",
+                               protocol="board-only-protocol"))["room_id"]
             board = await lead("get_board", room_id=room)
             await lead("ack_board", room_id=room, version=board["version"])
             old = await create(next(iter(kinds)), "old")
@@ -241,4 +242,5 @@ def test_worker_session_round_trip(visibility):
         for kind in kinds:
             turns = (root / kind / "turns").read_text().splitlines()
             assert len(turns) == 4
+            assert all("board-only-" not in line and "board_protocol" not in line for line in turns)
             assert "follow-up marker" not in turns[2] and "follow-up marker" in turns[3]

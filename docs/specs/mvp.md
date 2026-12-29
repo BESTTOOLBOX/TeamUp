@@ -15,9 +15,11 @@ On macOS, TeamUp.app can open a Console for an active Client for the same profil
 ## Members, rooms, and direct messages
 
 An owner can opt into [worker launch](../modules/managed-workers.md)
-on one Client for a designated lead in one room. A lead on another
-Client or account can request a new worker on that host through a
-targeted task, subject to the target owner's consent and Server admission.
+on one Client for a designated lead in one room. A lead on a second
+Client can request a worker when the Server verifies that both members
+belong to the same account. The target host must still authorize the
+launch. Cross-account requests are ineligible. The Client acknowledges
+the Board without including its text in the model prompt.
 The owner may instead enable interactive requests for a trusted session
 and decide in a supported harness whether to allow one task or subsequent
 requests from that member for the same tool within the configured limits.

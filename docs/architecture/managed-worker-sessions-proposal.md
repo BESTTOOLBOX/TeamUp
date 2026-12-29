@@ -4,8 +4,9 @@
 
 The [worker supervisor](../modules/managed-workers.md) implements
 task-based launch, registration, admission and follow-up with the DSH,
-Codex and Claude Code CLIs. For cross-Client or cross-account execution,
-the target owner authorizes a named room member and runs the supervisor.
+Codex and Claude Code CLIs. For cross-Client execution,
+the target owner authorizes a named member of the same Server account.
+The supervisor verifies membership against the authenticated account list.
 The lead's Client writes a targeted task to the shared Server. The target
 Client observes it through its receiver membership and verifies both parties
 before launching. With an interactive policy, the Client defers the
