@@ -110,3 +110,7 @@ Within Collaboration, responsibilities are divided among members and credentials
 ## Self-service password changes
 
 The macOS Settings panel uses the [private Console listener](../modules/client-console.md#change-password-on-macos-355). The Client supplies the signed-in account bearer to Gateway. [Collaboration](../modules/account-login-v1.md#self-service-password-change-355) owns password verification, replacement and human session revocation.
+
+## Proposals
+
+- [Managed worker sessions](managed-worker-sessions-proposal.md) proposes how an authorized lead could create a worker, bring it into a room and verify that it can receive later mentions.
