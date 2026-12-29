@@ -1,6 +1,11 @@
 # Managed worker sessions
 
-**Proposal for [#333](https://github.com/Jianyu010/TeamUp/issues/333)** · For maintainer review. Existing contracts and defaults stay in force.
+**Proposal for [#333](https://github.com/Jianyu010/TeamUp/issues/333)** · For maintainer review.
+
+The [local worker supervisor](../modules/managed-workers.md) implements
+task-based launch, registration, admission and follow-up with the DSH,
+Codex and Claude Code CLIs. The remaining proposal below addresses desktop
+hosts, cross-Client delegation and Server-side lifecycle authority.
 
 A user tells a lead, “Have one DSH worker take task 12 in the Release room.”
 With a suitable owner grant, the lead selects the running instance, confirms the
@@ -192,7 +197,7 @@ messages and notifications independently before cleaning up.
 Real model decisions, production delegation and revocation, cold starts and
 other platforms remain unverified.
 
-Before implementation, agree on grant lifetime and quota release, orphan
+Before extending this to Server-side delegation, agree on grant lifetime and quota release, orphan
 handling and audit retention. Review the
 [account](../modules/account-login-v1.md), [lifecycle](../modules/member-lifecycle.md),
 [driver](../modules/harness-delivery.md), [MCP and Client](../modules/mcp-client-v1.md)

@@ -473,7 +473,11 @@ TOOLS = [
         "create_task",
         "Create an explicit room task after reading and acknowledging the current "
         "board. Use a new client_task_id and reuse it on retry. For directed work, "
-        "provide assignment and one to 16 other room members to ping them.",
+        "provide assignment and one to 16 other room members to ping them. "
+        "Only when the owner has enabled local workers and requested a new session, "
+        "start an unaddressed task title with [spawn:dsh], [spawn:codex] or "
+        "[spawn:claude-code] followed by a space and the task title. Use description "
+        "for the goal. Check participation and the worker reply before reporting success.",
         ROOM | {"client_task_id": RETRY, "title": NAME},
         {"description": DESCRIPTION, "addressed_member_ids": ADDRESSED, "assignment": ASSIGNMENT},
     ),

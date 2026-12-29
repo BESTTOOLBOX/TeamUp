@@ -18,6 +18,12 @@ A's session ─send_message─▶ Server ─SSE signal + inbox─▶ B's Client
 
 ## Session registry
 
+The optional [local worker supervisor](managed-workers.md) owns only the
+conversations it created. Their delivery leases live in memory. A permitted
+room mention carries a structured event number to the supervisor so it can
+verify the source through Client IPC before resuming a native conversation.
+Displacement, catch-up and direct message prompts cannot launch a process.
+
 The Client maps **members to online sessions**. Each session corresponds to one TeamUp member. Room memberships and roles belong to members, so sessions can join different rooms or take different roles in the same room. The Server resolves an @ mention to a `member_id`. The Client uses that ID to find the session without consulting room state.
 
 The registry uses the same record format for every harness. The `kind` and its Driver handle harness-specific behavior.
