@@ -3,10 +3,48 @@
 This is the opt-in Client implementation for [#333](https://github.com/Jianyu010/TeamUp/issues/333).
 The owner runs a Client with a private policy. A designated member can then
 request one worker by creating an ordinary open task in the selected room.
-Two new MCP tools add interactive approval. Existing tool arguments,
-Server APIs and profile schema stay unchanged. The
+Optional MCP tools add interactive approval and discovery. Existing
+tool arguments and profile schema stay unchanged. The
 [broader proposal](../architecture/managed-worker-sessions-proposal.md)
 covers desktop hosts and Server-side lifecycle management.
+
+## Share at join or later
+
+The owner can prepare `workers authorize --on-join --receiver INSTALL SESSION`
+before an existing registered chat joins a particular room. This policy
+sets local ceilings and grants nothing to any peer. On the first successful
+`teamup_ack_board` after joining, a trusted native MCP session can display
+a form for the authenticated room leader. It lists only configured tools.
+Skip leaves all tools private. An explicit `teamup_share_workers` opens
+the same form later for sharing, replacing the set or withdrawing it.
+The leader can send a directed invitation to open that form. A message,
+invitation or successful join never supplies the choice. Missing form
+support, cancellation and a failed prompt leave the existing choice alone.
+Board acknowledgement succeeds independently of the optional form.
+The first publication of a selection must succeed before the Client
+enables it. An unsuccessful replacement leaves no new authority and
+disables the superseded selection locally. Retry through the explicit
+form. A skipped choice suppresses automatic prompts for the same room
+memberships and leadership epoch. An explicit stop also cuts off future
+follow-ups, even after all launch attempts have been used.
+
+Each local decision binds the exact receiver session and binding epoch,
+room, receiver and leader membership IDs, leader ID, leadership epoch,
+allowed tools and policy limits. A role handoff or new membership needs
+fresh consent. The current leader alone gets a private DM on publication
+and can discover active [worker offers](client-server-v1.md#worker-offers-to-the-current-room-leader).
+The DM is informational. The Client renews short leases while enabled and
+withdraws on revocation when connected. A stopped or disconnected Client
+ages out within one minute. SQLite on the target owns the selection and
+shared launch budget across restarts and changes of selection.
+
+The leader chooses a tool from the live offer and creates a new task
+addressed by the prefix `[auto:KIND@OFFER_UUID] `. The local Client checks
+the exact offer and current leader before reservation and rechecks while
+running. No per-task consent dialog or mention of the receiver is needed.
+Each change of selection invalidates previous IDs. No other launch mode
+recognizes this prefix. A stale, exhausted or unavailable offer must never
+cause an implicit switch to another tool, member or approval mode.
 
 ## Dispatch between Clients
 
@@ -27,7 +65,8 @@ and reads and acknowledges the Board. It reports the receiver ID even
 when it needs an invitation. This preparation confers no launch permission.
 
 The target owner chooses exactly one mode with `workers authorize`.
-Interactive mode uses `--ask` as described below.
+Leader sharing uses `--on-join` as described above. Individual requests
+use `--ask` as described below.
 Local mode uses `--lead INSTALL SESSION`. Preauthorized remote mode uses
 `--remote-lead MEMBER_ID` and the dedicated receiver, or an explicitly
 selected existing local `--receiver INSTALL SESSION`. The private grant pins
@@ -58,7 +97,8 @@ events, including interrupted attempts, across Client restarts.
 Local grants keep their existing behavior unless the owner sets this limit.
 The Server continues to own membership, identity, tasks and invitations.
 The target owner retains exclusive control over local execution.
-No new listener, Server deployment or peer-to-peer connection is needed.
+Only leader sharing needs updated Server routes. All modes use the
+existing Client connection without an extra listener or peer-to-peer link.
 
 ## Interactive requests on a trusted receiver
 

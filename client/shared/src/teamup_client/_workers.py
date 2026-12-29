@@ -3,17 +3,19 @@
 import asyncio
 import json
 import os
+import secrets
 import sqlite3
 import sys
 import time
-from contextlib import ExitStack, asynccontextmanager, closing
+from contextlib import ExitStack, asynccontextmanager, closing, suppress
 from dataclasses import dataclass
 
 from ._config import owner_key
 from ._local import LocalError, private_file
-from ._protocol import is_integer
+from ._protocol import is_integer, is_secret
 from ._worker_approval import Approvals, Consent
 from ._worker_policy import Policy, membership, remote_memberships
+from ._worker_sharing import Sharing
 from .ipc import ClientError, call
 
 _FAILURES = (ClientError, LocalError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, RecursionError)
@@ -75,6 +77,7 @@ class Supervisor:
         self.locks = {}
         self.enabled = False
         self.approvals = None
+        self.sharing = None
 
     def _lead(self, worker):
         return worker.consent.requester if worker.consent else self.lead
@@ -103,8 +106,10 @@ class Supervisor:
                 );
             """)
             self.wake_allowed = wake_allowed
-            if self.policy.ask:
+            if self.policy.ask or self.policy.on_join:
                 self.approvals = Approvals(self.policy, db)
+                if self.policy.on_join:
+                    self.sharing = Sharing(self.approvals, self._publish)
                 stack.enter_context(self.approvals.published(self.socket))
             self.enabled = True
             self._schedule(self._monitor_policy())
@@ -119,7 +124,9 @@ class Supervisor:
 
     def _reserve(self, task, kind, consent=None):
         self.policy.check()
-        _require(self.enabled and bool(self.policy.ask) == (consent is not None))
+        _require(self.enabled and bool(self.approvals) == (consent is not None))
+        if self.sharing:
+            _require(consent and consent == self.sharing.consent())
         worker = Worker(task["task_id"], task["task_number"], kind, consent=consent)
         # Publish consent and the budget reservation together, before starting a CLI.
         self.db.execute("BEGIN IMMEDIATE")
@@ -137,6 +144,8 @@ class Supervisor:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")
         if result.rowcount:
+            if self.sharing:
+                self.sharing.renew = 0.0
             self._schedule(self._launch(worker))
             return True
         _log("duplicate_or_quota", worker.number)
@@ -177,6 +186,9 @@ class Supervisor:
                 self.enabled = False
                 for task in self.tasks - {asyncio.current_task()}:
                     task.cancel()
+                if self.sharing:
+                    with suppress(*_FAILURES):
+                        await self.sharing.withdraw()
                 _log("revoked", error=exc)
                 return
             await asyncio.sleep(1)
@@ -194,9 +206,11 @@ class Supervisor:
                     page = await self._controller("list_tasks", room_id=self.room, after=cursor, limit=100)
                     for task in page["tasks"]:
                         _require(task["task_number"] > cursor)
-                        if ready and (kind := self._candidate(task)):
-                            roster = await self._check_authority()
+                        if ready and self.sharing:
+                            await self._offered_task(task)
+                        elif ready and (kind := self._candidate(task)):
                             if self.approvals:
+                                roster = await self._check_authority()
                                 try:
                                     consent = self.approvals.observe(task, kind, roster)
                                 except ValueError:
@@ -205,6 +219,7 @@ class Supervisor:
                                 if consent:
                                     self._reserve(task, kind, consent)
                             else:
+                                await self._check_authority()
                                 self._reserve(task, kind)
                         cursor = task["task_number"]
                     if not page.get("next_after"):
@@ -213,15 +228,40 @@ class Supervisor:
                     _log("ready")
                 ready = True
                 last_error = None
+                if self.sharing:
+                    self.sharing.scanned.set()
+                    if self.sharing.consent() and self.sharing.renew <= time.monotonic():
+                        scope, _ = await self._check_authority()
+                        await self.sharing.refresh(scope)
             except _FAILURES as exc:
                 if last_error != type(exc):
                     _log("waiting", error=exc)
                 last_error = type(exc)
             await asyncio.sleep(2)
 
+    async def _offered_task(self, task):
+        # A task can arrive between the Server sending the DM and confirming
+        # publication to the receiver. Serialize reservation with that decision.
+        async with self.sharing.lock:
+            kind = self._candidate(task)
+            if not kind:
+                return
+            consent = self.sharing.consent()
+            try:
+                await self._check_authority(consent)
+                self._reserve(task, kind, consent)
+            except (ValueError, ClientError) as exc:
+                if isinstance(exc, ClientError) and exc.code == "unavailable":
+                    raise
+                _log("stale_offer", task["task_number"], exc)
+
     def _candidate(self, task, requester=None):
         creator = task["creator_member_id"]
-        if self.policy.ask:
+        if self.sharing:
+            consent = self.sharing.consent()
+            if not consent or creator != consent.requester:
+                return None
+        elif self.policy.ask:
             if creator == self.policy.controller["member_id"] or (requester and creator != requester):
                 return None
         elif creator != self.lead:
@@ -233,9 +273,27 @@ class Supervisor:
             and not task.get("origin")
         ):
             for kind in self.policy.harnesses:
-                if task["title"].startswith(self.policy.prefix(kind)):
+                if self.sharing and kind not in self.sharing.record["harnesses"]:
+                    continue
+                if task["title"].startswith(self._prefix(kind)):
                     return kind
         return None
+
+    def _prefix(self, kind):
+        return self.sharing.prefix(kind) if self.sharing else self.policy.prefix(kind)
+
+    async def _publish(self, record, remaining, lease):
+        # Withdrawal also works immediately after removal of the grant file.
+        if remaining:
+            self.policy.check()
+            _require(self.enabled)
+        p = self.policy
+        reply = await call(self.socket, p.controller_key, "publish_worker_offer", {
+            "proof": self.sharing.publisher, "room_id": self.room, **record["scope"],
+            "offer_id": record["offer_id"], "harnesses": record["harnesses"],
+            "remaining": remaining, "max_followups": p.max_followups, "lease_seconds": lease,
+        }, p.controller_ref)
+        _require(reply["offer_id"] == record["offer_id"] and reply["active"] is bool(remaining and lease))
 
     async def _controller(self, method, **params):
         self.policy.check()
@@ -254,10 +312,16 @@ class Supervisor:
         local = self.policy.controller
         _binding(await self._controller("binding_status"), local["harness_instance_id"],
                  local["session_key"], local["harness"], local["member_id"], local["binding_epoch"])
-        if self.policy.remote or self.policy.ask:
+        if self.policy.remote or self.policy.ask or self.sharing:
             rooms = await self._controller("list_rooms")
-            _require(any(room["room_id"] == self.room for room in rooms["rooms"]))
+            room = next((r for r in rooms["rooms"] if r["room_id"] == self.room), None)
+            _require(room)
             roster = await self._controller("list_room_members", room_id=self.room)
+            if self.sharing:
+                scope = self.sharing.scope(room, roster)
+                if consent is not None:
+                    self.sharing.validate(scope, consent)
+                return scope, roster
             if self.policy.ask:
                 _require(membership(roster, local["member_id"])["membership_id"] == self.policy.ask)
                 if consent:
@@ -268,10 +332,23 @@ class Supervisor:
 
     async def review(self, identity, session, method, params):
         try:
+            if method == "publish_worker_offer":
+                local = self.policy.controller
+                _require(self.sharing and identity == (local["harness_instance_id"], local["session_key"])
+                         and is_secret(params.get("proof"))
+                         and secrets.compare_digest(params["proof"], self.sharing.publisher))
+                return {}
             _require(self.enabled and self.approvals)
             self.policy.check()
             approvals = self.approvals
             approvals.authenticate(identity, session, method, params)
+            if self.sharing:
+                async with self.sharing.lock:
+                    scope, roster = await self._check_authority()
+                    self.policy.check()
+                    if method == "worker_share_prompt":
+                        return self.sharing.begin(scope, roster, params["automatic"])
+                    return await self.sharing.choose(scope, params["challenge"], params["harnesses"])
             task_id = params["task_id"]
             if method == "worker_prompt":
                 item = await approvals.begin(task_id)
@@ -468,7 +545,7 @@ class Supervisor:
         await self._check_worker(worker)
         task = await self._child(worker, "get_task", room_id=self.room, task_id=worker.task)
         _require(task["task_id"] == worker.task and task["room_id"] == self.room
-                 and task["title"].startswith(self.policy.prefix(worker.kind))
+                 and task["title"].startswith(self._prefix(worker.kind))
                  and task["status"] == "open" and task["creator_member_id"] == self._lead(worker)
                  and worker.member in task["participant_member_ids"] and self._permitted(worker))
         return task

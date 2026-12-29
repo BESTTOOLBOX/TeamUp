@@ -76,7 +76,7 @@ class Approvals:
             SELECT requester, membership, scope FROM worker_consents
             WHERE task=? AND grant_id=? AND kind=?
         """, (task, self.policy.digest, kind)).fetchone()
-        if not row or row[2] not in ("once", "allow", "repeat"):
+        if not row or not (is_uuid(row[2]) if self.policy.on_join else row[2] in ("once", "allow", "repeat")):
             raise ValueError("Missing worker consent")
         return Consent(*row)
 
@@ -107,12 +107,17 @@ class Approvals:
 
     def authenticate(self, identity, session, method, params):
         local = self.policy.controller
-        fields = {"room_id", "task_id", "proof"}
-        if method == "worker_answer":
-            fields.update(("challenge", "decision"))
+        fields = {"room_id", "proof"}
+        if self.policy.on_join:
+            valid = method in ("worker_share_prompt", "worker_share_answer")
+            fields.update({"automatic"} if method == "worker_share_prompt" else {"challenge", "harnesses"})
+        else:
+            valid = method in ("worker_prompt", "worker_answer") and is_uuid(params.get("task_id"))
+            fields.add("task_id")
+            if method == "worker_answer":
+                fields.update(("challenge", "decision"))
         _require(
-            set(params) == fields and method in ("worker_prompt", "worker_answer")
-            and params["room_id"] == self.policy.room and is_uuid(params["task_id"])
+            set(params) == fields and valid and params["room_id"] == self.policy.room
             and identity == (local["harness_instance_id"], local["session_key"])
             and session == {"kind": local["harness"], "id": local["session_key"]}
             and is_secret(params["proof"]) and secrets.compare_digest(params["proof"], self.proof)

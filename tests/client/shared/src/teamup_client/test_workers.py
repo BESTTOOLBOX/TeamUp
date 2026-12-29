@@ -13,6 +13,7 @@ import pytest
 from teamup_client._config import Binding, ConfigError, Install
 from teamup_client._worker_approval import Approvals
 from teamup_client._worker_policy import Policy, remote_memberships
+from teamup_client._worker_sharing import Sharing
 from teamup_client._workers import _binding
 from teamup_client.ipc import ClientError
 
@@ -145,6 +146,79 @@ def test_interactive_policy_cannot_be_a_silent_grant(grant):
         path.write_text(json.dumps({**spec, **changes}))
         with pytest.raises(ConfigError):
             Policy(config, path)
+
+
+def test_leader_sharing_requires_a_live_decision_and_publication(grant):
+    config, path, spec = grant
+    spec.update(receiver=spec.pop("lead"), on_join=str(uuid4()))
+    path.write_text(json.dumps(spec))
+    policy = Policy(config, path)
+    leader = str(uuid4())
+    room = {"leadership": {"leader": {"member_id": leader}, "leadership_epoch": 1},
+            "current_board_version": 1}
+    receiver = {"member_id": policy.controller["member_id"], "membership_id": uuid4().hex,
+                "acked_board_version": 1}
+    peer = {"member_id": leader, "membership_id": uuid4().hex, "leadership_role": "leader",
+            "owner_username": "alice"}
+    roster = {"members": [receiver, peer]}
+    sent = []
+
+    async def publish(record, remaining, lease):
+        sent.append((record, remaining, lease))
+
+    async def offline(*args):
+        raise ClientError("unavailable", "Offline")
+
+    async def run(db):
+        db.execute("CREATE TABLE launches(grant_id TEXT)")
+        approvals = Approvals(policy, db)
+        sharing = Sharing(approvals, publish)
+        sharing.scanned.set()
+        scope = sharing.scope(room, roster)
+        start = sharing.begin(scope, roster, True)
+        with pytest.raises(ClientError):
+            sharing.begin(scope, roster, False)
+        with pytest.raises(ClientError):
+            await sharing.choose({**scope, "leadership_epoch": 2}, start["challenge"], ["codex"])
+        with pytest.raises(ClientError):
+            await sharing.choose(scope, start["challenge"], ["codex"])
+        for answer in (["dsh"], ["codex", "codex"]):
+            challenge = sharing.begin(scope, roster, False)["challenge"]
+            with pytest.raises(ClientError):
+                await sharing.choose(scope, challenge, answer)
+        assert not sent and not sharing.consent()
+
+        async def select(agent, value):
+            token = agent.begin(scope, roster, False)["challenge"]
+            return await agent.choose(scope, token, value)
+
+        sharing.publish = offline
+        with pytest.raises(ClientError):
+            await select(sharing, ["codex"])
+        assert not Sharing(approvals, publish).consent()
+        sharing.publish = publish
+        await select(sharing, ["codex"])
+        old = sharing.consent()
+        assert old and len(sent) == 1 and sent[0][1:] == (1, 60)
+        restarted = Sharing(approvals, publish)
+        assert restarted.consent() == old and restarted.begin(scope, roster, True) == {"state": "unchanged"}
+        await select(restarted, None)
+        assert restarted.consent() == old
+        for change in ({"leadership_epoch": 2}, {"leader_membership_id": uuid4().hex},
+                       {"receiver_membership_id": uuid4().hex}):
+            with pytest.raises(ClientError):
+                restarted.validate({**scope, **change}, old)
+        db.execute("INSERT INTO launches VALUES (?)", (policy.digest,))
+        assert not restarted.begin(scope, roster, False)["harnesses"]
+        with pytest.raises(ClientError):
+            await restarted.choose(scope, restarted.prompt[0], ["codex"])
+        await select(restarted, [])
+        assert sent[-1][1:] == (0, 0) and not Sharing(approvals, publish).consent()
+        with pytest.raises(ClientError):
+            restarted.validate(scope, old)
+
+    with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
+        asyncio.run(run(db))
 
 
 def test_prompt_expiry_replay_and_proof_rotation(grant):

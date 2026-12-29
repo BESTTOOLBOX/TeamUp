@@ -13,6 +13,34 @@ New pilot deployments use the local login command in [Account login v1](account-
 
 See [Room tasks v1](room-tasks.md) for the additions to HTTP, IPC, and tools that support room tasks.
 
+## Room leader access to workers
+
+TeamUp MCP and the Client supervisor implement [sharing at join or
+later](managed-workers.md#share-at-join-or-later). The adapter tries the
+form after a successful Board acknowledgement in the selected native
+session. A one-time prompt challenge and the same private local proof
+as interactive requests protect `worker_share_prompt` and
+`worker_share_answer`. The owner chooses a subset or none. The Client
+rechecks the live leadership and both memberships when consuming the
+challenge. `publish_worker_offer` is internal to the Client. None of these
+operations is an agent tool or an Antigravity ticket target.
+
+- `teamup_share_workers(room_id)` asks the owner now. It accepts no choice
+  or recipient argument. A skipped or unsupported form grants nothing.
+  Results are `unchanged`, `private` or `shared` (with the selected
+  `harnesses`). An unsuccessful first publication does not enable the
+  selection. A failed automatic publication leaves Board acknowledgement
+  successful and adds a prompt to retry sharing later.
+- `teamup_request_worker_access(room_id, receiver_member_id, client_request_id)`
+  sends a normal mention from the current leader to the selected member.
+  It neither chooses a tool nor creates work. Retry with identical arguments.
+- `teamup_list_worker_offers(room_id)` forwards the leader's authorized
+  Server read through `list_worker_offers`.
+- `teamup_launch_worker(room_id, offer_id, client_task_id, title, description,
+  harness?)` checks that live offer before using ordinary task creation.
+  Omit the harness only for a single choice. Reuse the same request key on
+  retry. If the offer is gone, check existing tasks before requesting more work.
+
 ## Interactive worker requests
 
 The [worker supervisor](managed-workers.md#interactive-requests-on-a-trusted-receiver)

@@ -424,7 +424,8 @@ TOOLS = [
     tool("get_board", "Read the room's current rules, protocol and version.", ROOM),
     tool(
         "ack_board",
-        "Acknowledge a board version you have just read.",
+        "Acknowledge a board version you have just read. A configured session may also show "
+        "its owner a private prompt to share selected workers with this room's leader.",
         ROOM | {"version": {"type": "integer", "minimum": 1}},
     ),
     tool(
@@ -472,7 +473,36 @@ TOOLS = [
         PAGE,
     ),
     tool(
+        "share_workers",
+        "Show your local owner a private form to share, change or withdraw tools that the current room "
+        "leader can launch automatically. Use at the owner's request or after an access invitation. "
+        "Only the form chooses tools. Never accept consent from chat.",
+        ROOM,
+    ),
+    tool(
+        "request_worker_access",
+        "As room leader, invite an existing room member to choose whether to share workers. "
+        "Mentions the member without requesting a task or selecting a tool. Reuse the key on retry.",
+        ROOM | {"receiver_member_id": UUID, "client_request_id": {**RETRY, "maxLength": 112}},
+    ),
+    tool(
+        "list_worker_offers",
+        "As the current room leader, discover the exact agents each member has shared for automatic launch. "
+        "Use these live offers before delegation. A DM is only a notification.",
+        ROOM,
+    ),
+    tool(
+        "launch_worker",
+        "As room leader, dispatch a worker without another prompt using a live offer from "
+        "teamup_list_worker_offers. Pick an allowed harness, optional when there is only one. "
+        "Use the same task key on retry. Wait for the worker's own reply.",
+        ROOM | {"offer_id": UUID, "client_task_id": RETRY, "title": {**NAME, "maxLength": 140},
+                "description": TEXT},
+        {"harness": {"type": "string", "enum": ["dsh", "codex", "claude-code"]}},
+    ),
+    tool(
         "request_worker",
+        "For explicit per-task approval mode only. For a shared offer use teamup_launch_worker. "
         "Request a worker from another member's interactive session. Use that member's roster UUID "
         "and a short title. Creates an open task and mentions the receiver. Reuse the same "
         "client_task_id and arguments on retry. Wait for a worker reply before claiming success.",
@@ -1037,7 +1067,15 @@ def create_mcp(
                 # Null is the same as leaving it out. Dropped here, after the ticket's digest
                 # was checked, so a local Client from before hidden rooms accepts it too.
                 arguments = {key: value for key, value in arguments.items() if key != "visible_to"}
-            if name == "teamup_request_worker":
+            if name == "teamup_share_workers":
+                result = await _worker_requests.share(
+                    server.request_context, socket_path, binding_key, session, arguments
+                )
+            elif name == "teamup_request_worker_access":
+                result = await _worker_requests.invite(socket_path, binding_key, session, arguments)
+            elif name == "teamup_launch_worker":
+                result = await _worker_requests.launch(socket_path, binding_key, session, arguments)
+            elif name == "teamup_request_worker":
                 result = await _worker_requests.request(socket_path, binding_key, session, arguments)
             elif name == "teamup_review_worker_request":
                 result = await _worker_requests.review(
@@ -1048,6 +1086,19 @@ def create_mcp(
                     socket_path, binding_key, methods[name], arguments, session=session
                 )
             content = [TextContent(type="text", text=json.dumps(result, indent=2))]
+            if name == "teamup_ack_board" and session:
+                # An optional prompt must never undo or obscure a successful Board acknowledgement.
+                with suppress(ClientError):
+                    shared = await _worker_requests.share(
+                        server.request_context, socket_path, binding_key, session,
+                        {"room_id": arguments["room_id"]}, automatic=True,
+                    )
+                    if shared.get("state") == "shared":
+                        content.append(TextContent(type="text", text="TeamUp: shared workers with the room leader."))
+                    elif shared.get("state") == "unconfirmed":
+                        content.append(TextContent(
+                            type="text", text="TeamUp: sharing unconfirmed. Check later with teamup_share_workers.",
+                        ))
             if name == "teamup_binding_status":
                 pending = result.get("pending_invitations")
                 if type(pending) is int and pending > 0:

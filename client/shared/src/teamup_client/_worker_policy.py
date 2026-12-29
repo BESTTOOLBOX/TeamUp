@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from uuid import uuid4
 
 from ._config import ConfigError, owner_key, read_config
 from ._local import LocalError, private_file
@@ -81,6 +82,7 @@ class Policy:
         if not isinstance(spec, dict) or set(spec) - {"max_followups"} not in (
             common | {"lead"}, common | {"receiver", "remote_lead"},
             common | {"receiver", "ask_membership_id"},
+            common | {"receiver", "on_join"},
         ):
             raise ValueError
         self.room = spec["room_id"]
@@ -90,7 +92,8 @@ class Policy:
         self.invite = spec["invite"]
         self.remote = spec.get("remote_lead")
         self.ask = spec.get("ask_membership_id")
-        self.max_followups = spec.get("max_followups", 8 if self.remote or self.ask else None)
+        self.on_join = spec.get("on_join")
+        self.max_followups = spec.get("max_followups", 8 if "receiver" in spec else None)
         if "max_followups" in spec and not is_integer(self.max_followups, 0, 1000):
             raise ValueError
         self.controller = controller = spec.get("receiver", spec.get("lead"))
@@ -109,7 +112,10 @@ class Policy:
             and self.install != controller["harness_instance_id"] and owner_key(config)
         ):
             raise ValueError
-        if "ask_membership_id" in spec:
+        if "on_join" in spec:
+            if not is_uuid(self.on_join) or controller["harness"] not in KINDS:
+                raise ValueError
+        elif "ask_membership_id" in spec:
             if not _generation(self.ask) or controller["harness"] not in KINDS:
                 raise ValueError
         elif "receiver" in spec and not (
@@ -210,10 +216,10 @@ async def authorize_workers(args, discovered):
     config = read_config(args.config, load_trust=False)
     if not any(i.harness_instance_id == args.install and not i.auto_approve for i in config.installs):
         raise ConfigError("Create a dedicated installation with init-install and keep auto-approval off")
-    if args.ask and not args.receiver:
-        raise ConfigError("--ask requires --receiver INSTALL SESSION for a trusted interactive session")
-    if args.receiver and not (args.remote_lead or args.ask):
-        raise ConfigError("--receiver requires --remote-lead or --ask")
+    if (args.ask or args.on_join) and not args.receiver:
+        raise ConfigError("Select a trusted interactive session with --receiver INSTALL SESSION")
+    if args.receiver and not (args.remote_lead or args.ask or args.on_join):
+        raise ConfigError("--receiver requires --remote-lead, --ask or --on-join")
     if args.remote_lead is not None and not is_uuid(args.remote_lead):
         raise ConfigError("--remote-lead must name a TeamUp member UUID")
     selected = args.lead or args.receiver
@@ -230,11 +236,16 @@ async def authorize_workers(args, discovered):
     bound = status.get("bound_member")
     if status["state"] != "bound" or not bound:
         raise ConfigError("Register and bind the local controller before authorizing workers")
-    await call(config.socket_path, key, "list_tasks", {"room_id": args.room, "limit": 1}, ref)
+    if not args.on_join:
+        await call(config.socket_path, key, "list_tasks", {"room_id": args.room, "limit": 1}, ref)
     controller = {**status["session"], "member_id": bound["member_id"],
                   "binding_epoch": bound["binding_epoch"]}
     authority = {"lead": controller}
-    if args.ask:
+    if args.on_join:
+        if row["harness"] not in KINDS:
+            raise ConfigError("Choose an interactive Codex, Claude Code or DSH session")
+        authority = {"receiver": controller, "on_join": str(uuid4()), "max_followups": 8}
+    elif args.ask:
         if row["harness"] not in KINDS:
             raise ConfigError("Choose a trusted interactive Codex, Claude Code or DSH receiver")
         roster = await call(config.socket_path, key, "list_room_members", {"room_id": args.room}, ref)

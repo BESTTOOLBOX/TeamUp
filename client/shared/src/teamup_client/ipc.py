@@ -148,19 +148,44 @@ async def call(
         raise ClientError("unavailable", "TeamUp Client is unavailable") from None
 
 
+def _prompt_proof(socket_path):
+    path = Path(socket_path)
+    try:
+        with os.fdopen(private_file(path.with_name(path.name + ".worker-prompts")), "rb") as stream:
+            proof = stream.read(44).decode("ascii")
+        if is_secret(proof):
+            return proof
+    except (OSError, LocalError, ValueError):
+        pass
+    raise ClientError("unavailable", "Enable interactive requests on the receiving Client first")
+
+
+async def share_workers(socket_path, binding_key, session, room_id, ask, *, automatic):
+    """Only the native adapter can return a selection from the current local prompt."""
+    if not session or not is_uuid(room_id):
+        raise ClientError("invalid_request", "Use the configured interactive session")
+    params = {"room_id": room_id, "proof": _prompt_proof(socket_path)}
+    prompt = await call(socket_path, binding_key, "worker_share_prompt",
+                        {**params, "automatic": automatic}, session)
+    if prompt.get("state") == "unchanged":
+        return {"state": "unchanged"}
+    challenge = prompt.pop("challenge")
+    selected = await ask(prompt)
+    try:
+        return await call(socket_path, binding_key, "worker_share_answer",
+                          {**params, "challenge": challenge, "harnesses": selected}, session)
+    except ClientError:
+        if automatic and selected:
+            return {"state": "unconfirmed"}
+        raise
+
+
 async def review_worker_request(socket_path, binding_key, session, room_id, task_id, ask):
     """Trusted local adapter only. Never return the prompt or proof to a tool."""
     if not session or not is_uuid(room_id) or not is_uuid(task_id):
         raise ClientError("invalid_request", "Use the configured native receiver for this room and task")
     path = Path(socket_path)
-    try:
-        with os.fdopen(private_file(path.with_name(path.name + ".worker-prompts")), "rb") as stream:
-            proof = stream.read(44).decode("ascii")
-        if not is_secret(proof):
-            raise ValueError
-    except (OSError, LocalError, ValueError):
-        raise ClientError("unavailable", "Enable interactive requests on the receiving Client first") from None
-    params = {"room_id": room_id, "task_id": task_id, "proof": proof}
+    params = {"room_id": room_id, "task_id": task_id, "proof": _prompt_proof(path)}
     prompt = await call(path, binding_key, "worker_prompt", params, session)
     if prompt.get("state") == "already_reserved":
         return {"state": "already_reserved"}

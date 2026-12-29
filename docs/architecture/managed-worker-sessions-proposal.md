@@ -11,8 +11,10 @@ Client observes it through its receiver membership and verifies both parties
 before launching. With an interactive policy, the Client defers the
 decision to a native MCP form in the owner's chosen receiver session.
 It validates the response against a pending request and retains control
-of local execution. The remaining proposal below covers desktop hosts and
-Server-side lifecycle authority.
+of local execution. For sharing at join or later, Collaboration advertises
+the selected tools privately to the current leader on short leases. The
+local supervisor remains the sole execution authority. The proposal
+below covers desktop hosts and Server-side lifecycle authority.
 
 A user tells a lead, “Have one DSH worker take task 12 in the Release room.”
 With a suitable owner grant, the lead selects the running instance, confirms the

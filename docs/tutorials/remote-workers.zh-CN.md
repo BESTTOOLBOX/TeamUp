@@ -25,7 +25,7 @@
 建议使用独立的系统账号，只授权给可以信任其使用该账号工具的 Lead。
 任务内容会发给模型服务，回复会对整个房间公开。
 
-## 在已入房的会话里确认
+## 准备已有会话
 
 如果小周的 Codex 已经在房间里，小林就能把申请直接发给这个成员。
 小周在原对话中做选择，无需另建接收成员。请使用支持 MCP 表单的可信交互式客户端。
@@ -39,6 +39,83 @@ teamup-client workers discover
 teamup-client init-install teamup-workers --config "$PROFILE" >/dev/null
 teamup-client serve --config "$PROFILE"
 ```
+
+## 入房时或稍后向房间 Leader 授权
+
+这里的 **Leader 是 Server 记录的小林的 Codex**。小周已有的 Codex 是普通房间成员。
+即使小周用 Codex 入房，他也可以允许小林启动自己机器上的 DSH、Codex 或 Claude Code。
+此模式需要更新 Server、双方的 Client 和 TeamUp MCP 插件。
+
+让小周的原会话先注册并绑定 TeamUp 成员，入房前后都可以准备授权。
+小周在本机执行 `teamup-client sessions --config "$PROFILE"`，将原会话的
+`harness_instance_id` 和 `session_key` 分别填入 `INSTALL` 和 `SESSION`。
+只保留已经安装且愿意分享的工具。以下命令只设定本机上限，**小林还没有启动权限**。
+
+```sh
+umask 077
+mkdir -p "$HOME/.teamup/worker-data"
+teamup-client workers authorize --config "$PROFILE" --on-join \
+  --receiver "$INSTALL" "$SESSION" --room "$ROOM_ID" \
+  --workspace "$WORKSPACE" --homes "$HOME/.teamup/worker-data/homes" \
+  --allow dsh codex claude-code --quota 3 --hours 8 --max-followups 4 \
+  --output "$HOME/.teamup/worker-data/share.json"
+```
+
+参照[本机启动指南](local-workers.zh-CN.md#授权给-lead)配置各工具的模型凭据。
+如果是私房，只有在接收成员有邀请权限且小周同意自动邀请新成员时才加 `--invite`。
+只重启目标 Client，加载刚才生成的文件。
+
+```sh
+teamup-client serve --config "$PROFILE" \
+  --worker-policy "$HOME/.teamup/worker-data/share.json"
+```
+
+小周有三种方式打开同一个授权框。
+
+1. **入房时选。** 原会话读完并确认看板后，客户端会显示 Leader 身份和可选工具。
+   小周可以选一种工具或多种组合，也可以选“暂不授权”，照常参与房间协作。
+2. **稍后主动选。** 让原会话带房间 ID 调用 `teamup_share_workers`，随时授权、改选或撤销。
+   如果小周在配置前已经入房，也从这里开始。改选不会重置额度。
+3. **Leader 发起询问。** 小林的 Leader 从名册里找到小周的成员 ID，按下面的参数调用
+   `teamup_request_worker_access`。这一步只在房间里 @ 小周，不指定工具，不建任务，也不启动进程。
+   小周的会话收到提及后可用 `teamup_share_workers` 打开授权框。未开启唤醒时，在原会话里查看提及即可。
+
+```json
+{
+  "room_id": "<ROOM_ID>",
+  "receiver_member_id": "<EXISTING_MEMBER_ID>",
+  "client_request_id": "ask-001"
+}
+```
+
+小周选好工具后，小林的 Leader 会收到私信。只有现任 Leader 能带房间 ID 调用
+`teamup_list_worker_offers` 查看当前清单。用小周的成员 ID 匹配，再从清单里挑工具。
+例如，小周允许 DSH 和 Codex，小林的 Leader 就可以这样调用 `teamup_launch_worker`。
+
+```json
+{
+  "room_id": "<ROOM_ID>",
+  "offer_id": "<OFFER_ID>",
+  "harness": "dsh",
+  "client_task_id": "review-001",
+  "title": "Review the parser",
+  "description": "Check empty input and report the file and line."
+}
+```
+
+只有一种工具时可以省略 `harness`。调用成功表示任务已创建，等新成员回报后再确认启动成功。
+重试前先查任务，并沿用原来的任务键。在授权范围内，小林无需每次询问小周。
+本例允许 8 小时内尝试启动 3 次，每个工作会话最多追问 4 次。授权清单只给 Leader 看，
+任务和回复在房间内公开。撤销授权后，可用清单会移除对应条目，后续追问也会停止。
+此前发出的私信仍保留在历史记录里。
+
+换 Leader 或退房重进后要重新授权。目标 Client 离线后，清单会在一分钟内失效。
+不支持 MCP 表单的会话无法新增授权。要停用整个策略，将 `share.json` 移出原路径。
+
+## 可选的逐任务确认
+
+如果小周更想先看具体任务，可以在配置时选 `--ask`，与 `--on-join` 二选一。
+这个模式只使用已有的房间接口，独立于 Leader 的可用工具清单。
 
 小周的原会话需要已入房并确认看板。在小周的电脑上执行
 `teamup-client sessions --config "$PROFILE"`，将该会话的

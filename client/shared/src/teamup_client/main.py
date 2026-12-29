@@ -756,6 +756,7 @@ def main(argv=None):
     source.add_argument("--lead", nargs=2, metavar=("INSTALL", "SESSION"))
     source.add_argument("--remote-lead", metavar="MEMBER_ID", help="Authorize a specific remote room member")
     source.add_argument("--ask", action="store_true", help="Ask a trusted interactive receiver by MCP form")
+    source.add_argument("--on-join", action="store_true", help="Offer selected tools to the leader at Board acknowledgement")
     grant.add_argument("--receiver", nargs=2, metavar=("INSTALL", "SESSION"),
                        help="Use this local binding instead of the dedicated receiver")
     grant.add_argument("--room", required=True)

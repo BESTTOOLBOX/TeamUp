@@ -35,6 +35,11 @@ Because every member can see every unaddressed task, the exact number of distinc
 
 ## Requests for interactive worker approval
 
+The [worker launch tool](mcp-client-v1.md#room-leader-access-to-workers)
+uses an unaddressed task with `[auto:KIND@OFFER_UUID] ` only for a live
+offer to the room leader. The Client checks its local grant separately.
+The following explicit per-task mode remains available.
+
 The [request tool](mcp-client-v1.md#interactive-worker-requests) creates an
 unaddressed task with the prefix `[ask:KIND@RECEIVER_UUID] `. The adapter
 then mentions that member separately, so the new worker can still join

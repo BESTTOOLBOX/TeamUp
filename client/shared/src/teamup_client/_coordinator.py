@@ -337,7 +337,13 @@ class Coordinator:
             return self._tickets.mint(installation, **params)
         if is_owner:
             return await self._owner(method, params)
-        if method in ("worker_prompt", "worker_answer"):
+        if method == "publish_worker_offer":
+            identity, _ = self.bindings.identity(key, session_ref)
+            if self._review_worker is None:
+                raise ClientError("unauthorized", "Worker sharing is disabled")
+            await self._review_worker(identity, session_ref, method, params)
+            params = {key: value for key, value in params.items() if key != "proof"}
+        if method in ("worker_prompt", "worker_answer", "worker_share_prompt", "worker_share_answer"):
             identity, _ = self.bindings.identity(key, session_ref)
             if self._review_worker is None or session_ref is None:
                 raise ClientError("unauthorized", "Interactive worker approval is unavailable")
