@@ -114,11 +114,27 @@ async def run_turn(kind: str, executable: Path, home: Path, workspace: Path,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
+    exchange = asyncio.create_task(_exchange(process, prompt))
     try:
         async with asyncio.timeout(900):
-            return _decode(kind, await _exchange(process, prompt), session)
-    finally:
-        if process.returncode is None:
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-            await process.communicate()
+            try:
+                # wait() can depend on pipe EOF even after the CLI has exited.
+                # Observe returncode independently while draining bounded output.
+                while process.returncode is None and not exchange.done():
+                    await asyncio.wait({exchange}, timeout=0.05)
+            finally:
+                # The new session's group may outlive its leader. Closing the
+                # remaining writers lets the exchange drain the CLI's last bytes.
+                with suppress(ProcessLookupError):
+                    if os.name == "posix":
+                        os.killpg(process.pid, signal.SIGKILL)
+                    elif process.returncode is None:
+                        process.kill()
+            output = await exchange
+    except BaseException:
+        exchange.cancel()
+        await asyncio.gather(exchange, return_exceptions=True)
+        # Drain any paused pipe before waiting for the direct child.
+        await process.communicate()
+        raise
+    return _decode(kind, output, session)

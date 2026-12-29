@@ -24,6 +24,13 @@ room mention carries a structured event number to the supervisor so it can
 verify the source through Client IPC before resuming a native conversation.
 Displacement, catch-up and direct message prompts cannot launch a process.
 
+For each native worker turn on POSIX the harness adapter owns a new process
+group. It ends remaining processes in that group on success, error, timeout
+or cancellation and reaps the direct child. A descendant holding an inherited
+output pipe after the CLI exits must not stall the turn. The supervisor
+receives the existing session ID and answer on success. A harness that
+detaches into another session is outside this guarantee.
+
 The Client maps **members to online sessions**. Each session corresponds to one TeamUp member. Room memberships and roles belong to members, so sessions can join different rooms or take different roles in the same room. The Server resolves an @ mention to a `member_id`. The Client uses that ID to find the session without consulting room state.
 
 The registry uses the same record format for every harness. The `kind` and its Driver handle harness-specific behavior.

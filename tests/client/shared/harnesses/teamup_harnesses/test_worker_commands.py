@@ -1,11 +1,18 @@
 """Native worker turn boundaries."""
 
+import asyncio
 import json
 import os
+import signal
+import sys
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
+from teamup_harnesses import workers
 from teamup_harnesses.workers import _command, _decode, _environment
+
+from tests._env import PROCESS_START_TIMEOUT, minimal_env
 
 
 def stream(*events):
@@ -44,3 +51,102 @@ def test_native_environment_is_scoped(tmp_path, monkeypatch, kind, permitted):
     env = _environment(kind, tmp_path / "tool", tmp_path)
     assert env["HOME"] == os.fspath(tmp_path)
     assert keys.intersection(env) == {permitted}
+
+
+# Only the grandchild holds the lock. Its release also detects termination
+# on hosts where an orphan can remain a zombie until the system reaps it.
+_CLI = """
+import fcntl, os, sys, time
+from pathlib import Path
+
+mode = sys.stdin.read()
+assert os.getpid() == os.getpgrp()
+if os.fork() == 0:
+    if mode == "closed":
+        os.close(1)
+    lock = open("alive", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    Path("group").write_text(str(os.getpgrp()))
+    Path("ready").touch()
+    time.sleep(60)
+    os._exit(0)
+
+while not Path("ready").exists():
+    time.sleep(0.01)
+if mode in ("cancel", "timeout"):
+    time.sleep(60)
+if mode == "error":
+    sys.exit(1)
+if mode == "overflow":
+    print("x" * 524288, flush=True)
+    time.sleep(60)
+print('{"type":"session","sessionId":"original"}')
+print('{"type":"final","text":"answer"}')
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX worker process groups")
+@pytest.mark.parametrize("mode", ["closed", "inherited", "error", "overflow", "cancel", "timeout"])
+def test_turn_ends_its_process_group(tmp_path, monkeypatch, mode):
+    import fcntl
+
+    env = minimal_env(home=tmp_path)
+    monkeypatch.setattr(workers, "_OUTPUT_LIMIT", 1024)
+    monkeypatch.setattr(workers, "_environment", lambda *_: env)
+    monkeypatch.setattr(workers, "_command", lambda *_: [sys.executable, "-c", _CLI])
+
+    async def exercise():
+        timeout = asyncio.timeout
+        if mode == "timeout":
+            deadline = timeout(None)
+            monkeypatch.setattr(workers.asyncio, "timeout", lambda _: deadline)
+        task = asyncio.create_task(workers.run_turn(
+            "dsh", Path(sys.executable), tmp_path, tmp_path, mode, "original",
+        ))
+        try:
+            async with timeout(PROCESS_START_TIMEOUT):
+                while not (tmp_path / "ready").exists():
+                    if task.done():
+                        await task
+                        pytest.fail("CLI exited before starting its child")
+                    await asyncio.sleep(0.01)
+            async with timeout(3):
+                if mode == "cancel":
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                elif mode == "timeout":
+                    deadline.reschedule(asyncio.get_running_loop().time())
+                    with pytest.raises(TimeoutError):
+                        await task
+                elif mode == "overflow":
+                    with pytest.raises(ValueError, match="Worker output too large"):
+                        await task
+                elif mode == "error":
+                    with pytest.raises(ValueError, match="Worker command failed"):
+                        await task
+                else:
+                    assert await task == ("original", "answer")
+                with (tmp_path / "alive").open() as lock:
+                    while True:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            await asyncio.sleep(0.01)
+        except BaseException:
+            if (tmp_path / "ready").exists():
+                group = int((tmp_path / "group").read_text())
+                assert group > 1 and group != os.getpgrp()
+                with suppress(ProcessLookupError):
+                    os.killpg(group, signal.SIGKILL)
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+            raise
+
+    asyncio.run(exercise())
+    leader = int((tmp_path / "group").read_text())
+    with pytest.raises(ChildProcessError):
+        os.waitpid(leader, os.WNOHANG)
