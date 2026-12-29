@@ -10,6 +10,12 @@ covers desktop hosts and Server-side lifecycle management.
 
 ## Execution boundary
 
+The Client that runs the worker requires a POSIX host such as macOS or
+Linux. Native Windows cannot host a managed worker. Both
+`workers authorize` and loading a policy with `serve --worker-policy`
+fail before the Client can launch a tool. This restriction applies to
+the execution host, including the receiver in a cross-device launch.
+
 Local launch stays bound to one owner-selected session. All cross-Client
 modes require the requesting member and receiver to belong to **one signed-in
 TeamUp account**. The Client uses a fresh `binding_status` result. Its

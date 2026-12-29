@@ -12,7 +12,10 @@ Lead 可以从 TeamUp 启动新的 DSH、Codex 或 Claude Code 会话。Client �
 
 ## 准备独立的 Client
 
-选择可信的 macOS 或 Linux 账号，准备独立的 Client 配置和 Git 工作目录。
+请在 macOS 或 Linux 上启动工作会话。原生 Windows 无法签发或加载启动授权。
+如果 Lead 在 Windows 上，可以参照[跨设备启动指南](remote-workers.zh-CN.md)，将工作会话放在另一台设备上运行。
+
+选择可信的系统账号，准备独立的 Client 配置和 Git 工作目录。
 将 `PROFILE` 设为私有 Client JSON 文件的路径。工作目录要和配置文件、工作会话的主目录分开。
 同一份授权下的会话共用一个工作目录。需要并发写文件时，请使用独立工作目录和独立授权。
 工具以本机用户的权限运行，也受工具自身的权限设置约束。独立的 HOME 不能提供系统级沙箱隔离。

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from teamup_client import _worker_policy
 from teamup_client._config import Binding, ConfigError, Install
 from teamup_client._worker_approval import Approvals
 from teamup_client._worker_policy import Policy, remote_memberships
@@ -17,7 +18,7 @@ from teamup_client._worker_sharing import Sharing
 from teamup_client._workers import _binding
 from teamup_client.ipc import ClientError, require_worker_account
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX worker policies")
+posix_policy = pytest.mark.skipif(os.name != "posix", reason="requires a loadable POSIX worker policy")
 
 
 @pytest.fixture
@@ -46,6 +47,24 @@ def grant(tmp_path):
     return config, path, spec
 
 
+def test_non_posix_refuses_worker_policies(grant, monkeypatch):
+    config, path, spec = grant
+    original = path.read_bytes()
+    output = path.with_name("new-grant.json")
+    args = SimpleNamespace(room=spec["room_id"], hours=1, quota=1, max_followups=1, output=output)
+    if os.name == "posix":
+        # Use a known valid policy as a control. Change only this module's
+        # platform view, leaving pathlib, asyncio and the rest of the process alone.
+        Policy(config, path).check()
+        monkeypatch.setattr(_worker_policy, "os", SimpleNamespace(name="nt"))
+    with pytest.raises(ConfigError, match="POSIX host"):
+        Policy(config, path)
+    with pytest.raises(ConfigError, match="POSIX host"):
+        asyncio.run(_worker_policy.authorize_workers(args, {}))
+    assert path.read_bytes() == original and not output.exists()
+
+
+@posix_policy
 def test_policy_is_private_and_revocable(grant):
     config, path, spec = grant
     policy = Policy(config, path)
@@ -66,6 +85,7 @@ def test_policy_is_private_and_revocable(grant):
         Policy(config, path)
 
 
+@posix_policy
 @pytest.mark.parametrize("field,value", [
     ("expires_at", 1), ("quota", True), ("quota", 0), ("invite", "false"),
     ("room_id", ""), ("install", "desktop"), ("extra", {}), ("harnesses", {}),
@@ -74,6 +94,7 @@ def test_policy_is_private_and_revocable(grant):
 ])
 def test_malformed_grants_are_rejected(grant, field, value):
     config, path, spec = grant
+    Policy(config, path).check()
     path.write_text(json.dumps({**spec, field: value}))
     with pytest.raises(ConfigError):
         Policy(config, path)
@@ -116,6 +137,21 @@ def test_identity_needs_member_session_harness_and_current_epoch():
         _binding(status, *expected)
 
 
+def test_remote_memberships_need_two_distinct_current_members():
+    sender, target = str(uuid4()), str(uuid4())
+    first, second = uuid4().hex, uuid4().hex
+    rows = [{"member_id": sender, "membership_id": first}, {"member_id": target, "membership_id": second}]
+    assert remote_memberships({"members": rows}, sender, target) == {
+        "member_id": sender, "membership_id": first, "receiver_membership_id": second,
+    }
+    with pytest.raises(ValueError):
+        remote_memberships({"members": rows}, sender, sender)
+    for invalid in (rows[:1], rows[1:], rows + rows, [rows[0], {"member_id": target}]):
+        with pytest.raises(ValueError):
+            remote_memberships({"members": invalid}, sender, target)
+
+
+@posix_policy
 def test_remote_grant_pins_exact_receiver_and_both_memberships(grant):
     config, path, spec = grant
     local = Policy(config, path)
@@ -137,9 +173,6 @@ def test_remote_grant_pins_exact_receiver_and_both_memberships(grant):
         path.write_text(json.dumps({**spec, "remote_lead": {**pinned, key: None}}))
         with pytest.raises(ConfigError):
             Policy(config, path)
-    for invalid in (rows[:1], rows[1:], rows + rows, [rows[0], {"member_id": target}]):
-        with pytest.raises(ValueError):
-            remote_memberships({"members": invalid}, sender, target)
     for index in (0, 1):
         changed = rows.copy()
         changed[index] = {**changed[index], "membership_id": uuid4().hex}
@@ -151,6 +184,7 @@ def test_remote_grant_pins_exact_receiver_and_both_memberships(grant):
             Policy(config, path)
 
 
+@posix_policy
 def test_interactive_policy_cannot_be_a_silent_grant(grant):
     config, path, spec = grant
     receiver = spec.pop("lead")
@@ -170,7 +204,19 @@ def test_leader_sharing_requires_a_live_decision_and_publication(grant):
     config, path, spec = grant
     spec.update(receiver=spec.pop("lead"), on_join=str(uuid4()))
     path.write_text(json.dumps(spec))
-    policy = Policy(config, path)
+    if os.name == "posix":
+        policy = Policy(config, path)
+    else:
+        # Exercise the same in-memory approval and publication logic without
+        # loading a host policy or starting the POSIX supervisor.
+        def check():
+            assert json.loads(path.read_bytes()) == spec
+
+        policy = SimpleNamespace(
+            digest=str(uuid4()), room=spec["room_id"], controller=spec["receiver"],
+            workspace=spec["workspace"], harnesses=spec["harnesses"], quota=spec["quota"],
+            max_followups=8, invite=spec["invite"], expires=spec["expires_at"], check=check,
+        )
     leader = str(uuid4())
     room = {"leadership": {"leader": {"member_id": leader}, "leadership_epoch": 1},
             "current_board_version": 1}
@@ -239,6 +285,7 @@ def test_leader_sharing_requires_a_live_decision_and_publication(grant):
         asyncio.run(run(db))
 
 
+@posix_policy
 def test_prompt_expiry_replay_and_proof_rotation(grant):
     config, path, _ = grant
     policy = Policy(config, path)

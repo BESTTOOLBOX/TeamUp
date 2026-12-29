@@ -15,7 +15,11 @@ your workers.
 
 ## Prepare a dedicated Client
 
-Use a trusted macOS or Linux account, a dedicated Client profile and a Git
+Run the worker on macOS or Linux. Native Windows cannot issue or load a
+worker policy. To use a Windows lead with a separate execution host,
+follow the [cross-device guide](remote-workers.md).
+
+Use a trusted OS account, a dedicated Client profile and a Git
 checkout for these workers. Set `PROFILE` to the private Client JSON file.
 Keep the checkout separate from the profile and worker homes. All workers
 under one grant use the same checkout. Give concurrent writers separate

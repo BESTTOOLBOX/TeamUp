@@ -10,6 +10,10 @@ You can share tools with the current room leader, review individual requests, or
 preauthorize a lead. With preauthorization you can dispatch work from
 device A without opening a chat on device B.
 
+Use macOS or Linux on device B. Native Windows cannot issue or load a
+worker policy, so it cannot run the worker. This restriction applies to
+device B even when both devices use the same TeamUp account.
+
 | Role | What it does |
 | --- | --- |
 | Lead on device A | Creates a targeted task and reviews the answer. |
