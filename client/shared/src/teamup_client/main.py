@@ -37,6 +37,7 @@ from ._bindings import BindingManager, server_moved
 from ._config import (
     ConfigError,
     append_install,
+    append_receiver,
     canonical_profile_path,
     create_managed_profile,
     locked_config,
@@ -76,7 +77,7 @@ from ._room_sync import RoomSync
 from ._session_hook import authorize_antigravity, register_session
 from ._session_lifecycle import SessionLifecycle
 from ._upstream import WorkspaceRenewal, connect, console_account_owner
-from ._worker_policy import KINDS, authorize_workers
+from ._worker_policy import KINDS, RECEIVER, authorize_workers, receive
 from ._workers import Supervisor
 from .ipc import ClientError, call
 from .providers.native import NativeInbox, NativeSender, NativeWatcher
@@ -741,17 +742,28 @@ def main(argv=None):
     workers = commands.add_parser("workers", help="Discover and authorize local worker CLIs")
     actions = workers.add_subparsers(dest="action", required=True)
     actions.add_parser("discover", help="Locate worker executables on PATH")
-    grant = actions.add_parser("authorize", help="Create a private policy for one bound lead")
+    setup_receiver = actions.add_parser("init-receiver", help="Add a receiver to a stopped target profile")
+    setup_receiver.add_argument("--config", required=True, type=Path)
+    join = actions.add_parser("receive", help="Register the receiver and join a shared room")
+    join.add_argument("--config", required=True, type=Path)
+    join.add_argument("--room", required=True)
+    join.add_argument("--name", default="Worker Host")
+    grant = actions.add_parser("authorize", help="Allow one local or remote lead to request workers")
     grant.add_argument("--config", type=Path, required=True)
     grant.add_argument("--install", default="teamup-workers")
-    grant.add_argument("--lead", nargs=2, metavar=("INSTALL", "SESSION"), required=True)
+    source = grant.add_mutually_exclusive_group(required=True)
+    source.add_argument("--lead", nargs=2, metavar=("INSTALL", "SESSION"))
+    source.add_argument("--remote-lead", metavar="MEMBER_ID", help="Authorize a specific remote room member")
+    grant.add_argument("--receiver", nargs=2, metavar=("INSTALL", "SESSION"),
+                       help="Use this local binding instead of the dedicated receiver")
     grant.add_argument("--room", required=True)
     grant.add_argument("--workspace", type=Path, required=True)
     grant.add_argument("--homes", type=Path, required=True, help="Dedicated worker home parent")
     grant.add_argument("--allow", nargs="+", choices=sorted(KINDS), required=True)
     grant.add_argument("--hours", type=int, default=8)
     grant.add_argument("--quota", type=int, default=1)
-    grant.add_argument("--invite", action="store_true", help="Allow the lead to invite this worker")
+    grant.add_argument("--max-followups", type=int, help="Maximum follow-up turns per worker (remote default 8)")
+    grant.add_argument("--invite", action="store_true", help="Allow the local controller to invite this worker")
     grant.add_argument("--output", type=Path, required=True)
     serve.add_argument(
         "--console", action="store_true", help="Start the local console with interactive sign-in"
@@ -949,8 +961,14 @@ def main(argv=None):
         elif args.command == "rooms":
             print(json.dumps(asyncio.run(_manage_hidden_room(args)), ensure_ascii=False, indent=2))
         elif args.command == "workers":
-            paths = discover()
-            result = paths if args.action == "discover" else asyncio.run(authorize_workers(args, paths))
+            if args.action == "discover":
+                result = discover()
+            elif args.action == "init-receiver":
+                result = append_receiver(args.config, RECEIVER)
+            elif args.action == "receive":
+                result = asyncio.run(receive(args))
+            else:
+                result = asyncio.run(authorize_workers(args, discover()))
             print(json.dumps(result, indent=2))
         elif args.command == "serve":
             with suppress(KeyboardInterrupt):

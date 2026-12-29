@@ -113,4 +113,4 @@ The macOS Settings panel uses the [private Console listener](../modules/client-c
 
 ## Proposals
 
-- The [local worker supervisor](../modules/managed-workers.md) launches DSH, Codex and Claude Code workers for a designated lead. [Managed worker sessions](managed-worker-sessions-proposal.md) covers the proposed desktop and Server extensions.
+- The [worker supervisor](../modules/managed-workers.md) launches DSH, Codex and Claude Code workers for a designated local or remote lead. [Managed worker sessions](managed-worker-sessions-proposal.md) covers the proposed desktop and Server extensions.

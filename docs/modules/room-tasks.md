@@ -173,6 +173,10 @@ The [local worker supervisor](managed-workers.md) can act on a new unaddressed t
 from its owner-designated lead. The task description in MCP explains the opt-in
 title prefixes. Task creation alone confirms only the Server record. The lead
 checks participation and the worker's reply to confirm the launch.
+For a target on another Client the lead includes the receiver member UUID
+in the prefix, for example `[spawn:codex@<receiver-member-uuid>] Review`.
+The receiver observes the task over the shared Server. Leave addressees
+empty so the new worker can join. The task grants no local permissions.
 
 MCP calls use the same field names plus the route IDs as arguments. IPC method names remove the `teamup_` prefix: `teamup_create_task`, `teamup_list_tasks`, `teamup_get_task`, `teamup_join_task`, `teamup_report_progress`, `teamup_finish_task`, `teamup_task_history`. Agents interpret natural requests and create explicit task records. Room chat and mentions keep their current behavior.
 

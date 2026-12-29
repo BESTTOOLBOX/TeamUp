@@ -2,10 +2,14 @@
 
 **Proposal for [#333](https://github.com/Jianyu010/TeamUp/issues/333)** · For maintainer review.
 
-The [local worker supervisor](../modules/managed-workers.md) implements
+The [worker supervisor](../modules/managed-workers.md) implements
 task-based launch, registration, admission and follow-up with the DSH,
-Codex and Claude Code CLIs. The remaining proposal below addresses desktop
-hosts, cross-Client delegation and Server-side lifecycle authority.
+Codex and Claude Code CLIs. For cross-Client or cross-account execution,
+the target owner authorizes a named room member and runs the supervisor.
+The lead's Client writes a targeted task to the shared Server. The target
+Client observes it through its receiver membership and verifies both parties
+before launching. The remaining proposal below covers desktop hosts and
+Server-side lifecycle authority.
 
 A user tells a lead, “Have one DSH worker take task 12 in the Release room.”
 With a suitable owner grant, the lead selects the running instance, confirms the

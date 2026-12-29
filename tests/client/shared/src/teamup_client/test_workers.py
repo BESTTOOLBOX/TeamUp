@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 from teamup_client._config import Binding, ConfigError, Install
-from teamup_client._worker_policy import Policy
+from teamup_client._worker_policy import Policy, remote_memberships
 from teamup_client._workers import _binding
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX worker policies")
@@ -63,6 +63,7 @@ def test_policy_is_private_and_revocable(grant):
 @pytest.mark.parametrize("field,value", [
     ("expires_at", 1), ("quota", True), ("quota", 0), ("invite", "false"),
     ("room_id", ""), ("install", "desktop"), ("extra", {}), ("harnesses", {}),
+    ("max_followups", -1), ("max_followups", True), ("max_followups", None),
     ("workspace", "."), ("harnesses", {"shell": {}}),
 ])
 def test_malformed_grants_are_rejected(grant, field, value):
@@ -89,3 +90,38 @@ def test_identity_needs_member_session_harness_and_current_epoch():
     status["bound_member"]["binding_epoch"] = None
     with pytest.raises(ValueError):
         _binding(status, *expected)
+
+
+def test_remote_grant_pins_exact_receiver_and_both_memberships(grant):
+    config, path, spec = grant
+    local = Policy(config, path)
+    receiver = spec.pop("lead")
+    sender = str(uuid4())
+    target = receiver["member_id"]
+    rows = [
+        {"member_id": sender, "membership_id": uuid4().hex},
+        {"member_id": target, "membership_id": uuid4().hex},
+    ]
+    pinned = remote_memberships({"members": rows}, sender, target)
+    spec.update(receiver=receiver, remote_lead=pinned)
+    path.write_text(json.dumps(spec))
+    policy = Policy(config, path)
+    assert local.prefix("codex") == "[spawn:codex] " and local.max_followups is None
+    assert policy.prefix("codex") == f"[spawn:codex@{target}] "
+    assert policy.lead_id == sender and policy.max_followups == 8
+    for key in ("membership_id", "receiver_membership_id"):
+        path.write_text(json.dumps({**spec, "remote_lead": {**pinned, key: None}}))
+        with pytest.raises(ConfigError):
+            Policy(config, path)
+    for invalid in (rows[:1], rows[1:], rows + rows, [rows[0], {"member_id": target}]):
+        with pytest.raises(ValueError):
+            remote_memberships({"members": invalid}, sender, target)
+    for index in (0, 1):
+        changed = rows.copy()
+        changed[index] = {**changed[index], "membership_id": uuid4().hex}
+        assert remote_memberships({"members": changed}, sender, target) != policy.remote
+    for invalid in ({**spec, "lead": receiver}, {**spec, "remote_lead": None},
+                    {**spec, "remote_lead": {**pinned, "member_id": target}}):
+        path.write_text(json.dumps(invalid))
+        with pytest.raises(ConfigError):
+            Policy(config, path)

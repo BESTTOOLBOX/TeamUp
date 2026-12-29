@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from ._config import owner_key
 from ._local import LocalError, private_file
 from ._protocol import is_integer
-from ._worker_policy import Policy
+from ._worker_policy import Policy, remote_memberships
 from .ipc import ClientError, call
 
 _FAILURES = (ClientError, LocalError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, RecursionError)
@@ -62,7 +62,7 @@ class Supervisor:
         self.policy = Policy(config, path)
         self.install_id = self.policy.install
         self.room = self.policy.room
-        self.lead = self.policy.lead["member_id"]
+        self.lead = self.policy.lead_id
         self.socket = config.socket_path
         self.owner = owner_key(config)
         self.run_turn = run_turn
@@ -97,6 +97,7 @@ class Supervisor:
             """)
             self.wake_allowed = wake_allowed
             self.enabled = True
+            self._schedule(self._monitor_policy())
             self._schedule(self._watch())
             try:
                 yield
@@ -144,10 +145,8 @@ class Supervisor:
             ):
                 self._schedule(self._reply(worker, event))
 
-    async def _watch(self):
-        cursor = 0
-        ready = False
-        last_error = None
+    async def _monitor_policy(self):
+        """Expiry and removal must still take effect during slow Server calls."""
         while True:
             try:
                 self.policy.check()
@@ -157,16 +156,23 @@ class Supervisor:
                     task.cancel()
                 _log("revoked", error=exc)
                 return
+            await asyncio.sleep(1)
+
+    async def _watch(self):
+        cursor = 0
+        ready = False
+        last_error = None
+        while self.enabled:
             try:
                 if not ready:
-                    await self._check_lead()
+                    await self._check_authority()
                     await self._restore()
                 while True:
-                    page = await self._lead("list_tasks", room_id=self.room, after=cursor, limit=100)
+                    page = await self._controller("list_tasks", room_id=self.room, after=cursor, limit=100)
                     for task in page["tasks"]:
                         _require(task["task_number"] > cursor)
                         if ready and (kind := self._candidate(task)):
-                            await self._check_lead()
+                            await self._check_authority()
                             self._reserve(task, kind)
                         cursor = task["task_number"]
                     if not page.get("next_after"):
@@ -189,13 +195,13 @@ class Supervisor:
             and not task.get("origin")
         ):
             for kind in self.policy.harnesses:
-                if task["title"].startswith(f"[spawn:{kind}] "):
+                if task["title"].startswith(self.policy.prefix(kind)):
                     return kind
         return None
 
-    async def _lead(self, method, **params):
+    async def _controller(self, method, **params):
         self.policy.check()
-        return await call(self.socket, self.policy.lead_key, method, params, self.policy.lead_ref)
+        return await call(self.socket, self.policy.controller_key, method, params, self.policy.controller_ref)
 
     async def _child(self, worker, method, **params):
         self.policy.check()
@@ -206,28 +212,47 @@ class Supervisor:
         self.policy.check()
         return await call(self.socket, self.owner, method, params)
 
-    async def _check_lead(self):
-        lead = self.policy.lead
-        _binding(await self._lead("binding_status"), lead["harness_instance_id"],
-                 lead["session_key"], lead["harness"], self.lead, lead["binding_epoch"])
+    async def _check_authority(self):
+        local = self.policy.controller
+        _binding(await self._controller("binding_status"), local["harness_instance_id"],
+                 local["session_key"], local["harness"], local["member_id"], local["binding_epoch"])
+        if self.policy.remote:
+            rooms = await self._controller("list_rooms")
+            _require(any(room["room_id"] == self.room for room in rooms["rooms"]))
+            roster = await self._controller("list_room_members", room_id=self.room)
+            _require(remote_memberships(roster, self.lead, local["member_id"]) == self.policy.remote)
 
     async def _check_worker(self, worker):
-        await self._check_lead()
+        await self._check_authority()
         worker.epoch = _binding(await self._child(worker, "binding_status"), self.install_id,
                                 worker.session, worker.kind, worker.member, worker.epoch)
 
     async def _new_task(self, worker):
-        await self._check_lead()
-        task = await self._lead("get_task", room_id=self.room, task_id=worker.task)
+        await self._check_authority()
+        task = await self._controller("get_task", room_id=self.room, task_id=worker.task)
         _require(task["task_id"] == worker.task and self._candidate(task) == worker.kind)
 
     async def _native(self, worker, prompt):
         self.policy.check()
         adapter = self.policy.harnesses[worker.kind]
-        identity, answer = await self.run_turn(
+        turn = asyncio.create_task(self.run_turn(
             worker.kind, adapter.executable, adapter.home, self.policy.workspace,
             prompt, worker.session,
-        )
+        ))
+        try:
+            if self.policy.remote:
+                while not turn.done():
+                    done, _ = await asyncio.wait({turn}, timeout=3)
+                    if not done:
+                        if worker.member is None:
+                            await self._new_task(worker)
+                        else:
+                            await self._current(worker)
+            identity, answer = await turn
+        finally:
+            if not turn.done():
+                turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
         _require(worker.session is None or worker.session == identity)
         worker.session = identity
         return answer
@@ -254,7 +279,7 @@ class Supervisor:
                  and pending[0]["state"] == "pending" and not pending[0]["static"])
         await self._new_task(worker)
         await self._owner("decide_session", **identity, state="approved")
-        await self._check_lead()
+        await self._check_authority()
         member = await self._child(
             worker, "register", name=f"{worker.kind} worker {worker.number}",
             description=f"Local worker for task #{worker.number}.",
@@ -266,6 +291,7 @@ class Supervisor:
         await self._owner("set_wake", **identity, rooms=[self.room], senders=[self.lead])
 
     async def _admit(self, worker):
+        await self._new_task(worker)
         await self._check_worker(worker)
         join = {"room_id": self.room, "client_request_id": f"join-{worker.task}"}
         try:
@@ -275,7 +301,7 @@ class Supervisor:
                 raise
             await self._new_task(worker)
             await self._check_worker(worker)
-            await self._lead("invite_to_room", room_id=self.room, member_id=worker.member,
+            await self._controller("invite_to_room", room_id=self.room, member_id=worker.member,
                              client_request_id=f"invite-{worker.task}")
             await self._check_worker(worker)
             await self._child(worker, "join_room", **join)
@@ -324,12 +350,19 @@ class Supervisor:
         worker = self.active.get(session)
         if kind != "mention" or not worker or not self._permitted(worker):
             return False
-        result = self.db.execute(
-            "INSERT OR IGNORE INTO replies VALUES (?, ?, 'queued')", (worker.task, event)
-        )
+        limit = self.policy.max_followups
+        result = self.db.execute("""
+            INSERT INTO replies(task, event, state)
+            SELECT ?, ?, 'queued'
+            WHERE ? IS NULL OR (SELECT count(*) FROM replies WHERE task=?) < ?
+            ON CONFLICT(task, event) DO NOTHING
+        """, (worker.task, event, limit, worker.task, limit))
         if not result.rowcount:
             row = self.db.execute("SELECT state FROM replies WHERE task=? AND event=?",
                                   (worker.task, event)).fetchone()
+            if row is None:
+                _log("followup_quota", worker.number)
+                return False
             return row[0] in ("queued", "sent")
         self._schedule(self._reply(worker, event))
         return True
@@ -362,7 +395,9 @@ class Supervisor:
     async def _current(self, worker):
         await self._check_worker(worker)
         task = await self._child(worker, "get_task", room_id=self.room, task_id=worker.task)
-        _require(task["status"] == "open" and task["creator_member_id"] == self.lead
+        _require(task["task_id"] == worker.task and task["room_id"] == self.room
+                 and task["title"].startswith(self.policy.prefix(worker.kind))
+                 and task["status"] == "open" and task["creator_member_id"] == self.lead
                  and worker.member in task["participant_member_ids"] and self._permitted(worker))
         return task
 

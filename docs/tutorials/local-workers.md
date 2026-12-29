@@ -7,6 +7,9 @@ The Client runs the command-line tool, joins the worker to the room and posts
 its answer under a separate member name. A later @mention from the lead
 continues that conversation. This workflow runs without a desktop window.
 
+For a lead on a different Client or account, use the
+[cross-Client setup](remote-workers.md).
+
 ## Prepare a dedicated Client
 
 Use a trusted macOS or Linux account, a dedicated Client profile and a Git

@@ -1,11 +1,62 @@
-# Local worker supervisor
+# Worker launch on a local or remote Client
 
 This is the opt-in Client implementation for [#333](https://github.com/Jianyu010/TeamUp/issues/333).
 The owner runs a Client with a private policy. A designated member can then
 request one worker by creating an ordinary open task in the selected room.
 No changes to the Server, MCP wire format, tool arguments or profile schema
 are required. The [broader proposal](../architecture/managed-worker-sessions-proposal.md)
-covers delegation between Clients and Server-side management.
+covers desktop hosts and Server-side lifecycle management.
+
+## Dispatch between Clients
+
+The lead and the execution host may use different Clients and different
+TeamUp accounts on the same Server. This also covers two independent
+profiles on one machine. The lead creates an ordinary unaddressed task
+such as `[spawn:dsh@<receiver-member-uuid>] Review the parser`. A receiver
+is a room member on the **target** Client. Look up its exact member ID
+in the Server roster. Local titles without a target retain their meaning
+only for a local grant. Targeted titles never fall back to a local launch.
+The native CLI, its workspace, credentials and session history stay on
+the target machine. Only the existing room operations cross the network.
+
+The target owner can provision a dedicated static receiver on a stopped
+profile with `workers init-receiver`. With that profile running,
+`workers receive` registers the receiver, joins through ordinary admission
+and reads and acknowledges the Board. It reports the receiver ID even
+when it needs an invitation. This preparation confers no launch permission.
+
+The target owner chooses exactly one mode with `workers authorize`.
+Local mode uses `--lead INSTALL SESSION`. Remote mode uses
+`--remote-lead MEMBER_ID` and the dedicated receiver, or an explicitly
+selected existing local `--receiver INSTALL SESSION`. The private grant pins
+the receiver's binding and epoch, the Server member IDs and the current
+room membership IDs of both parties. A lead's remote authorization follows
+its TeamUp member within that membership, including a new session bound
+to the same member. The roster does not expose a peer's private session.
+Leaving and rejoining invalidates the grant. Room leadership, a display
+name, network location and shared account ownership grant no execution rights.
+
+The target rechecks its local binding and both memberships through Client
+IPC before dispatch, admission and replies. It accepts only the pinned
+creator and exact destination in that room. It never receives the lead's
+binding credentials. A private room requires the receiver's own invitation
+authority and explicit `--invite` consent for automated worker invitations.
+The worker mentions the requesting lead. Only this lead can resume the
+worker through a permitted mention. Expiry, quotas, local revocation,
+deduplication and handling of interrupted turns apply in both modes.
+An unavailable roster or missing membership generation prevents dispatch.
+The supervisor stops its own running CLI when it observes local revocation.
+While a remote turn runs it also rechecks the active room, the receiver
+binding and both memberships. A failed check interrupts the turn and
+does not cause a retry. It cannot undo work already performed.
+Remote grants allow eight follow-up attempts per worker by default.
+The target owner can set `--max-followups` from 0 through 1000.
+Zero allows only the initial task. The journal counts distinct accepted
+events, including interrupted attempts, across Client restarts.
+Local grants keep their existing behavior unless the owner sets this limit.
+The Server continues to own membership, identity, tasks and invitations.
+The target owner retains exclusive control over local execution.
+No new listener, Server deployment or peer-to-peer connection is needed.
 
 ## Owner and caller
 
@@ -14,14 +65,15 @@ It never starts a program. `teamup-client workers authorize` resolves only
 the selected tools, checks the specified lead through the running Client,
 checks access to the selected room, and writes a new private policy. It
 requires a provisioned installation and refuses to overwrite a policy.
-The owner controls the PATH and the home directories. See the
-[operator walkthrough](../tutorials/local-workers.md) for the commands.
+The owner controls the PATH and the home directories. See the guides for
+[local](../tutorials/local-workers.md) and
+[cross-Client](../tutorials/remote-workers.md) authorization.
 
 `teamup-client serve --config PROFILE --worker-policy POLICY` enables the
 supervisor for this Client process. Without the option it stays off. Use a
 dedicated dynamic installation with automatic approval disabled. Keep its
 secret in the Client. Never distribute it to a harness. The owner selects
-one already bound lead by its exact installation, session, harness, member
+one local controller (lead or receiver) by its installation, session, harness, member
 and binding epoch, one room, workspace, expiry and launch budget. Only the
 owner supplies executable paths and dedicated home directories. The policy
 is local and private. Removing or changing it stops new work under it.
@@ -29,8 +81,9 @@ Restart the Client to activate a new policy.
 
 The MCP task description tells a lead how to request a launch after the owner
 opts in. The lead uses the existing `teamup_create_task` with a stable
-`client_task_id`, a title starting with `[spawn:dsh] `, `[spawn:codex] ` or
-`[spawn:claude-code] `, and the goal in the description. Use one harness
+`client_task_id`, a local or targeted title prefix and the goal in the
+description. Local prefixes are `[spawn:dsh] `, `[spawn:codex] ` and
+`[spawn:claude-code] `. Use one harness
 per task. Leave the participant and addressee lists empty. The supervisor
 starts at the end of the room's task history and announces readiness. It
 ignores older tasks, messages, Board instructions and other members' tasks.
@@ -54,7 +107,7 @@ or permission. The supervisor never changes the owner's installation defaults.
   Task and Board data reach the model only after admission. Only a matching
   pending session may be approved. A private room still requires normal
   admission. Automatic named invitations require explicit owner opt-in and
-  the lead's existing invitation authority.
+  the local controller's existing invitation authority.
 - The bridge reads and acknowledges the current Board and joins the task
   under the child identity. It sends the worker's result to the lead in the
   room. Later permitted mentions from this lead resume the same conversation

@@ -17,6 +17,7 @@
 | [ci](ci/README.md) | CI 分层、合入门禁、hp-laptop 运行器、nightly/weekly、版本发布、看板与[标签规范](ci/labeling.md) |
 | [tutorials](tutorials/agent-collaboration.zh-CN.md) | 三个 Agent 从建群到完成协作的操作教程 |
 | [本地工作会话](tutorials/local-workers.zh-CN.md) | 用房间任务自动启动 DSH、Codex 或 Claude Code，后续用 @ 继续原会话 |
+| [跨机器、跨账号启动](tutorials/remote-workers.zh-CN.md) | 允许另一台机器或另一个账号的 Lead 在指定 Client 上请求工作会话 |
 | [管理控制台教程](tutorials/admin-console.zh-CN.md) | 登录控制台、查看房间和仪表板并管理账号 |
 | [隐藏房间指南](tutorials/hidden-rooms.zh-CN.md) | 创建只有选定账号能看到的房间，并修改谁能看到它 |
 | [macOS 队友快速入门](tutorials/macos-teammate-quickstart.zh-CN.md) | 安装 Client，通过 SSH 加入试点并接入本机智能体 |

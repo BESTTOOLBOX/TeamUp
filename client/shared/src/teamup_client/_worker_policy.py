@@ -1,7 +1,8 @@
-"""Owner-only local launch policy. The profile and the Server schema stay unchanged."""
+"""Owner-only local and cross-Client worker grants."""
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from hashlib import sha256
@@ -10,9 +11,27 @@ from pathlib import Path
 from ._config import ConfigError, owner_key, read_config
 from ._local import LocalError, private_file
 from ._protocol import decode_json, is_integer, is_string, is_uuid
-from .ipc import call
+from .ipc import ClientError, call
 
 KINDS = {"codex", "claude-code", "dsh"}
+RECEIVER = "teamup-worker-receiver"
+
+
+def _generation(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
+
+
+def remote_memberships(roster, lead_id, receiver_id):
+    """Pin two actual room memberships, never display names or task claims."""
+    if not is_uuid(lead_id) or not is_uuid(receiver_id) or lead_id.lower() == receiver_id.lower():
+        raise ValueError("Select distinct lead and receiver members")
+    result = {"member_id": lead_id}
+    for member_id, field in ((lead_id, "membership_id"), (receiver_id, "receiver_membership_id")):
+        matches = [row for row in roster["members"] if row["member_id"] == member_id]
+        if len(matches) != 1 or not _generation(matches[0].get("membership_id")):
+            raise ValueError("Expected a current room membership")
+        result[field] = matches[0]["membership_id"]
+    return result
 
 
 def _read(path):
@@ -54,33 +73,52 @@ class Policy:
             raise ConfigError("Invalid, expired or inaccessible worker policy") from None
 
     def _load(self, config, spec):
-        if not isinstance(spec, dict) or set(spec) != {
-            "install", "room_id", "lead", "workspace", "expires_at", "quota", "invite", "harnesses"
-        }:
+        common = {"install", "room_id", "workspace", "expires_at", "quota", "invite", "harnesses"}
+        if not isinstance(spec, dict) or set(spec) - {"max_followups"} not in (
+            common | {"lead"}, common | {"receiver", "remote_lead"}
+        ):
             raise ValueError
         self.room = spec["room_id"]
         self.install = spec["install"]
         self.expires = spec["expires_at"]
         self.quota = spec["quota"]
         self.invite = spec["invite"]
-        self.lead = lead = spec["lead"]
+        self.remote = spec.get("remote_lead")
+        self.max_followups = spec.get("max_followups", 8 if self.remote else None)
+        if "max_followups" in spec and not is_integer(self.max_followups, 0, 1000):
+            raise ValueError
+        self.controller = controller = spec.get("receiver", spec.get("lead"))
         if not (
             is_uuid(self.room) and is_integer(self.expires, 1)
             and is_integer(self.quota, 1, 32) and type(self.invite) is bool
-            and isinstance(lead, dict) and set(lead) == {
+            and isinstance(controller, dict) and set(controller) == {
                 "harness_instance_id", "harness", "session_key", "member_id", "binding_epoch"
             }
-            and all(is_string(lead[key], 256) for key in ("harness_instance_id", "session_key", "harness"))
-            and is_uuid(lead["member_id"]) and is_integer(lead["binding_epoch"], 1)
-            and self.install != lead["harness_instance_id"] and owner_key(config)
+            and all(is_string(controller[key], 128) for key in ("harness_instance_id", "session_key"))
+            and (is_string(controller["harness"], 128) or (
+                self.remote is not None and controller["harness_instance_id"] == RECEIVER
+                and controller["harness"] is None
+            ))
+            and is_uuid(controller["member_id"]) and is_integer(controller["binding_epoch"], 1)
+            and self.install != controller["harness_instance_id"] and owner_key(config)
         ):
             raise ValueError
+        if "receiver" in spec and not (
+            isinstance(self.remote, dict)
+            and set(self.remote) == {"member_id", "membership_id", "receiver_membership_id"}
+            and is_uuid(self.remote["member_id"])
+            and self.remote["member_id"].lower() != controller["member_id"].lower()
+            and _generation(self.remote["membership_id"])
+            and _generation(self.remote["receiver_membership_id"])
+        ):
+            raise ValueError
+        self.lead_id = (self.remote or controller)["member_id"]
         self.worker_key = next(
             item.binding_key for item in config.installs
             if item.harness_instance_id == self.install and not item.auto_approve
         )
-        self.lead_key, self.lead_ref = _lead_access(
-            config, lead["harness_instance_id"], lead["session_key"], lead["harness"]
+        self.controller_key, self.controller_ref = _controller_access(
+            config, controller["harness_instance_id"], controller["session_key"], controller["harness"]
         )
         self.workspace = _directory(spec["workspace"])
         if any(p.resolve().is_relative_to(self.workspace) for p in (self.path, config.socket_path)):
@@ -102,12 +140,16 @@ class Policy:
             directories.append(home)
             self.harnesses[kind] = Harness(executable, home)
 
+    def prefix(self, kind):
+        target = "@" + self.controller["member_id"] if self.remote else ""
+        return f"[spawn:{kind}{target}] "
+
     def check(self):
         if time.time() >= self.expires or _read(self.path) != self.data:
             raise ValueError("Worker policy revoked")
 
 
-def _lead_access(config, instance, session, kind):
+def _controller_access(config, instance, session, kind):
     for item in config.bindings:
         if (item.harness_instance_id, item.session_key, item.harness) == (instance, session, kind):
             return item.binding_key, None
@@ -117,27 +159,77 @@ def _lead_access(config, instance, session, kind):
     raise ConfigError("Select an approved session with a known harness")
 
 
+def _receiver(config):
+    bindings = [b for b in config.bindings if b.harness_instance_id == RECEIVER and b.harness is None]
+    if len(bindings) != 1:
+        raise ConfigError("Provision a dedicated receiver with workers init-receiver")
+    return bindings[0]
+
+
+async def receive(args):
+    """Prepare an ordinary local room membership without starting a harness."""
+    if not is_uuid(args.room):
+        raise ConfigError("Select a room by UUID")
+    config = read_config(args.config, load_trust=False)
+    binding = _receiver(config)
+
+    async def request(method, **params):
+        return await call(config.socket_path, binding.binding_key, method, params)
+
+    member = await request("register", name=args.name,
+                           description="Receives targeted tasks under a local owner grant.")
+    member_id = member["member_id"]
+    try:
+        await request("join_room", room_id=args.room, client_request_id=f"receiver-{args.room}-{member_id}")
+    except ClientError as exc:
+        raise ConfigError(f"Receiver {member_id} could not join ({exc.code}). Check room admission.") from None
+    board = await request("get_board", room_id=args.room)
+    await request("ack_board", room_id=args.room, version=board["version"])
+    return {"receiver_member_id": member_id, "room_id": args.room, "board_version": board["version"]}
+
+
 async def authorize_workers(args, discovered):
     """Issue one grant from a live binding. No secret goes in the output file."""
     if os.name != "posix" or not is_uuid(args.room) or not 1 <= args.hours <= 168:
         raise ConfigError("Use a POSIX host, a room UUID and a lifetime of 1 to 168 hours")
     if not 1 <= args.quota <= 32:
         raise ConfigError("The worker limit must be between 1 and 32")
+    if args.max_followups is not None and not 0 <= args.max_followups <= 1000:
+        raise ConfigError("Choose a follow-up limit between 0 and 1000")
     config = read_config(args.config, load_trust=False)
     if not any(i.harness_instance_id == args.install and not i.auto_approve for i in config.installs):
         raise ConfigError("Create a dedicated installation with init-install and keep auto-approval off")
-    instance, session = args.lead
+    if args.receiver and not args.remote_lead:
+        raise ConfigError("--receiver requires --remote-lead")
+    if args.remote_lead is not None and not is_uuid(args.remote_lead):
+        raise ConfigError("--remote-lead must name a TeamUp member UUID")
+    selected = args.lead or args.receiver
+    instance, session = selected or (RECEIVER, _receiver(config).session_key)
     sessions = await call(config.socket_path, owner_key(config), "sessions", {})
     row = next((s for s in sessions["sessions"]
                 if (s["harness_instance_id"], s["session_key"]) == (instance, session)), None)
-    if instance == args.install or not row or not row["harness"]:
-        raise ConfigError("Choose a separate lead from teamup-client sessions")
-    key, ref = _lead_access(config, instance, session, row["harness"])
+    if instance == args.install or not row or (
+        not row["harness"] and not (args.remote_lead and instance == RECEIVER and row["static"])
+    ):
+        raise ConfigError("Choose a separate local controller from teamup-client sessions")
+    key, ref = _controller_access(config, instance, session, row["harness"])
     status = await call(config.socket_path, key, "binding_status", {}, ref)
     bound = status.get("bound_member")
     if status["state"] != "bound" or not bound:
-        raise ConfigError("Register the lead and bind it before authorizing workers")
+        raise ConfigError("Register and bind the local controller before authorizing workers")
     await call(config.socket_path, key, "list_tasks", {"room_id": args.room, "limit": 1}, ref)
+    controller = {**status["session"], "member_id": bound["member_id"],
+                  "binding_epoch": bound["binding_epoch"]}
+    authority = {"lead": controller}
+    if args.remote_lead:
+        roster = await call(config.socket_path, key, "list_room_members", {"room_id": args.room}, ref)
+        try:
+            remote = remote_memberships(roster, args.remote_lead.lower(), bound["member_id"])
+        except (ValueError, KeyError, TypeError):
+            raise ConfigError("Choose two distinct current members with membership IDs") from None
+        authority = {"receiver": controller, "remote_lead": remote, "max_followups": 8}
+    if args.max_followups is not None:
+        authority["max_followups"] = args.max_followups
     entries = {}
     for kind in args.allow:
         executable = discovered.get(kind)
@@ -148,8 +240,7 @@ async def authorize_workers(args, discovered):
         entries[kind] = {"home": str(home), "executable": executable}
     spec = {
         "install": args.install, "room_id": args.room, "workspace": str(args.workspace.absolute()),
-        "lead": {**status["session"], "member_id": bound["member_id"],
-                 "binding_epoch": bound["binding_epoch"]},
+        **authority,
         "expires_at": int(time.time()) + args.hours * 3600, "quota": args.quota,
         "invite": args.invite, "harnesses": entries,
     }

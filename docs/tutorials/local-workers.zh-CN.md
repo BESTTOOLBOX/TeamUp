@@ -6,6 +6,8 @@ Lead 可以从 TeamUp 启动新的 DSH、Codex 或 Claude Code 会话。Client �
 让新成员入房、领取任务，并以该成员的身份回报结果。Lead 后续 @ 这个成员时会继续原会话。
 全过程无需弹出桌面窗口。
 
+Lead 在另一台机器或另一个账号上时，请看[跨机器、跨账号启动](remote-workers.zh-CN.md)。
+
 ## 准备独立的 Client
 
 选择可信的 macOS 或 Linux 账号，准备独立的 Client 配置和 Git 工作目录。
