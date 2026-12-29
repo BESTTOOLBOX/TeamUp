@@ -8,7 +8,10 @@ Codex and Claude Code CLIs. For cross-Client or cross-account execution,
 the target owner authorizes a named room member and runs the supervisor.
 The lead's Client writes a targeted task to the shared Server. The target
 Client observes it through its receiver membership and verifies both parties
-before launching. The remaining proposal below covers desktop hosts and
+before launching. With an interactive policy, the Client defers the
+decision to a native MCP form in the owner's chosen receiver session.
+It validates the response against a pending request and retains control
+of local execution. The remaining proposal below covers desktop hosts and
 Server-side lifecycle authority.
 
 A user tells a lead, “Have one DSH worker take task 12 in the Release room.”

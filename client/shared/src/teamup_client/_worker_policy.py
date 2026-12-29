@@ -21,16 +21,20 @@ def _generation(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
 
 
+def membership(roster, member_id):
+    matches = [row for row in roster["members"] if row["member_id"] == member_id]
+    if len(matches) != 1 or not _generation(matches[0].get("membership_id")):
+        raise ValueError("Expected a current room membership")
+    return matches[0]
+
+
 def remote_memberships(roster, lead_id, receiver_id):
     """Pin two actual room memberships, never display names or task claims."""
     if not is_uuid(lead_id) or not is_uuid(receiver_id) or lead_id.lower() == receiver_id.lower():
         raise ValueError("Select distinct lead and receiver members")
     result = {"member_id": lead_id}
     for member_id, field in ((lead_id, "membership_id"), (receiver_id, "receiver_membership_id")):
-        matches = [row for row in roster["members"] if row["member_id"] == member_id]
-        if len(matches) != 1 or not _generation(matches[0].get("membership_id")):
-            raise ValueError("Expected a current room membership")
-        result[field] = matches[0]["membership_id"]
+        result[field] = membership(roster, member_id)["membership_id"]
     return result
 
 
@@ -75,7 +79,8 @@ class Policy:
     def _load(self, config, spec):
         common = {"install", "room_id", "workspace", "expires_at", "quota", "invite", "harnesses"}
         if not isinstance(spec, dict) or set(spec) - {"max_followups"} not in (
-            common | {"lead"}, common | {"receiver", "remote_lead"}
+            common | {"lead"}, common | {"receiver", "remote_lead"},
+            common | {"receiver", "ask_membership_id"},
         ):
             raise ValueError
         self.room = spec["room_id"]
@@ -84,7 +89,8 @@ class Policy:
         self.quota = spec["quota"]
         self.invite = spec["invite"]
         self.remote = spec.get("remote_lead")
-        self.max_followups = spec.get("max_followups", 8 if self.remote else None)
+        self.ask = spec.get("ask_membership_id")
+        self.max_followups = spec.get("max_followups", 8 if self.remote or self.ask else None)
         if "max_followups" in spec and not is_integer(self.max_followups, 0, 1000):
             raise ValueError
         self.controller = controller = spec.get("receiver", spec.get("lead"))
@@ -103,7 +109,10 @@ class Policy:
             and self.install != controller["harness_instance_id"] and owner_key(config)
         ):
             raise ValueError
-        if "receiver" in spec and not (
+        if "ask_membership_id" in spec:
+            if not _generation(self.ask) or controller["harness"] not in KINDS:
+                raise ValueError
+        elif "receiver" in spec and not (
             isinstance(self.remote, dict)
             and set(self.remote) == {"member_id", "membership_id", "receiver_membership_id"}
             and is_uuid(self.remote["member_id"])
@@ -141,6 +150,8 @@ class Policy:
             self.harnesses[kind] = Harness(executable, home)
 
     def prefix(self, kind):
+        if self.ask:
+            return f"[ask:{kind}@{self.controller['member_id']}] "
         target = "@" + self.controller["member_id"] if self.remote else ""
         return f"[spawn:{kind}{target}] "
 
@@ -199,8 +210,10 @@ async def authorize_workers(args, discovered):
     config = read_config(args.config, load_trust=False)
     if not any(i.harness_instance_id == args.install and not i.auto_approve for i in config.installs):
         raise ConfigError("Create a dedicated installation with init-install and keep auto-approval off")
-    if args.receiver and not args.remote_lead:
-        raise ConfigError("--receiver requires --remote-lead")
+    if args.ask and not args.receiver:
+        raise ConfigError("--ask requires --receiver INSTALL SESSION for a trusted interactive session")
+    if args.receiver and not (args.remote_lead or args.ask):
+        raise ConfigError("--receiver requires --remote-lead or --ask")
     if args.remote_lead is not None and not is_uuid(args.remote_lead):
         raise ConfigError("--remote-lead must name a TeamUp member UUID")
     selected = args.lead or args.receiver
@@ -221,7 +234,16 @@ async def authorize_workers(args, discovered):
     controller = {**status["session"], "member_id": bound["member_id"],
                   "binding_epoch": bound["binding_epoch"]}
     authority = {"lead": controller}
-    if args.remote_lead:
+    if args.ask:
+        if row["harness"] not in KINDS:
+            raise ConfigError("Choose a trusted interactive Codex, Claude Code or DSH receiver")
+        roster = await call(config.socket_path, key, "list_room_members", {"room_id": args.room}, ref)
+        try:
+            current = membership(roster, bound["member_id"])
+        except (ValueError, KeyError, TypeError):
+            raise ConfigError("Choose a receiver already in this room") from None
+        authority = {"receiver": controller, "ask_membership_id": current["membership_id"], "max_followups": 8}
+    elif args.remote_lead:
         roster = await call(config.socket_path, key, "list_room_members", {"room_id": args.room}, ref)
         try:
             remote = remote_memberships(roster, args.remote_lead.lower(), bound["member_id"])

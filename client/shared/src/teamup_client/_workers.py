@@ -5,13 +5,15 @@ import json
 import os
 import sqlite3
 import sys
-from contextlib import asynccontextmanager, closing
+import time
+from contextlib import ExitStack, asynccontextmanager, closing
 from dataclasses import dataclass
 
 from ._config import owner_key
 from ._local import LocalError, private_file
 from ._protocol import is_integer
-from ._worker_policy import Policy, remote_memberships
+from ._worker_approval import Approvals, Consent
+from ._worker_policy import Policy, membership, remote_memberships
 from .ipc import ClientError, call
 
 _FAILURES = (ClientError, LocalError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, RecursionError)
@@ -55,6 +57,7 @@ class Worker:
     session: str | None = None
     member: str | None = None
     epoch: int | None = None
+    consent: Consent | None = None
 
 
 class Supervisor:
@@ -71,6 +74,10 @@ class Supervisor:
         self.tasks = set()
         self.locks = {}
         self.enabled = False
+        self.approvals = None
+
+    def _lead(self, worker):
+        return worker.consent.requester if worker.consent else self.lead
 
     def owns(self, identity):
         return identity[0] == self.install_id and identity[1] in self.owned
@@ -84,7 +91,7 @@ class Supervisor:
     async def running(self, wake_allowed):
         path = self.socket.with_name(self.socket.name + ".workers.sqlite3")
         os.close(private_file(path, create=True))
-        with closing(sqlite3.connect(path, autocommit=True)) as db:
+        with closing(sqlite3.connect(path, autocommit=True)) as db, ExitStack() as stack:
             self.db = db
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS launches (
@@ -96,6 +103,9 @@ class Supervisor:
                 );
             """)
             self.wake_allowed = wake_allowed
+            if self.policy.ask:
+                self.approvals = Approvals(self.policy, db)
+                stack.enter_context(self.approvals.published(self.socket))
             self.enabled = True
             self._schedule(self._monitor_policy())
             self._schedule(self._watch())
@@ -107,19 +117,30 @@ class Supervisor:
                     task.cancel()
                 await asyncio.gather(*self.tasks, return_exceptions=True)
 
-    def _reserve(self, task, kind):
-        worker = Worker(task["task_id"], task["task_number"], kind)
-        # Single SQLite statement, including failed and interrupted reservations.
-        result = self.db.execute("""
-            INSERT INTO launches(task, grant_id, number, kind, state)
-            SELECT ?, ?, ?, ?, 'starting'
-            WHERE (SELECT count(*) FROM launches WHERE grant_id=?) < ?
-            ON CONFLICT(task) DO NOTHING
-        """, (worker.task, self.policy.digest, worker.number, kind, self.policy.digest, self.policy.quota))
+    def _reserve(self, task, kind, consent=None):
+        self.policy.check()
+        _require(self.enabled and bool(self.policy.ask) == (consent is not None))
+        worker = Worker(task["task_id"], task["task_number"], kind, consent=consent)
+        # Publish consent and the budget reservation together, before starting a CLI.
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            result = self.db.execute("""
+                INSERT INTO launches(task, grant_id, number, kind, state)
+                SELECT ?, ?, ?, ?, 'starting'
+                WHERE (SELECT count(*) FROM launches WHERE grant_id=?) < ?
+                ON CONFLICT(task) DO NOTHING
+            """, (worker.task, self.policy.digest, worker.number, kind, self.policy.digest, self.policy.quota))
+            if result.rowcount and consent:
+                self.approvals.save(worker.task, kind, consent)
+            self.db.execute("COMMIT")
+        finally:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
         if result.rowcount:
             self._schedule(self._launch(worker))
-        else:
-            _log("duplicate_or_quota", worker.number)
+            return True
+        _log("duplicate_or_quota", worker.number)
+        return False
 
     async def _restore(self):
         rows = self.db.execute("""
@@ -132,6 +153,8 @@ class Supervisor:
                 continue
             self.owned.add(worker.session)
             try:
+                if self.approvals:
+                    worker.consent = self.approvals.restore(worker.task, worker.kind)
                 await self._check_worker(worker)
             except (ValueError, ClientError) as exc:
                 if isinstance(exc, ClientError) and exc.code == "unavailable":
@@ -172,8 +195,17 @@ class Supervisor:
                     for task in page["tasks"]:
                         _require(task["task_number"] > cursor)
                         if ready and (kind := self._candidate(task)):
-                            await self._check_authority()
-                            self._reserve(task, kind)
+                            roster = await self._check_authority()
+                            if self.approvals:
+                                try:
+                                    consent = self.approvals.observe(task, kind, roster)
+                                except ValueError:
+                                    # An obsolete creator must not stall other requests.
+                                    consent = None
+                                if consent:
+                                    self._reserve(task, kind, consent)
+                            else:
+                                self._reserve(task, kind)
                         cursor = task["task_number"]
                     if not page.get("next_after"):
                         break
@@ -187,9 +219,15 @@ class Supervisor:
                 last_error = type(exc)
             await asyncio.sleep(2)
 
-    def _candidate(self, task):
+    def _candidate(self, task, requester=None):
+        creator = task["creator_member_id"]
+        if self.policy.ask:
+            if creator == self.policy.controller["member_id"] or (requester and creator != requester):
+                return None
+        elif creator != self.lead:
+            return None
         if (
-            task["room_id"] == self.room and task["creator_member_id"] == self.lead
+            task["room_id"] == self.room
             and task["status"] == "open" and not task["addressed_member_ids"]
             and not task["participant_member_ids"] and task["version"] == 1
             and not task.get("origin")
@@ -212,25 +250,59 @@ class Supervisor:
         self.policy.check()
         return await call(self.socket, self.owner, method, params)
 
-    async def _check_authority(self):
+    async def _check_authority(self, consent=None):
         local = self.policy.controller
         _binding(await self._controller("binding_status"), local["harness_instance_id"],
                  local["session_key"], local["harness"], local["member_id"], local["binding_epoch"])
-        if self.policy.remote:
+        if self.policy.remote or self.policy.ask:
             rooms = await self._controller("list_rooms")
             _require(any(room["room_id"] == self.room for room in rooms["rooms"]))
             roster = await self._controller("list_room_members", room_id=self.room)
-            _require(remote_memberships(roster, self.lead, local["member_id"]) == self.policy.remote)
+            if self.policy.ask:
+                _require(membership(roster, local["member_id"])["membership_id"] == self.policy.ask)
+                if consent:
+                    _require(membership(roster, consent.requester)["membership_id"] == consent.membership)
+            else:
+                _require(remote_memberships(roster, self.lead, local["member_id"]) == self.policy.remote)
+            return roster
+
+    async def review(self, identity, session, method, params):
+        try:
+            _require(self.enabled and self.approvals)
+            self.policy.check()
+            approvals = self.approvals
+            approvals.authenticate(identity, session, method, params)
+            task_id = params["task_id"]
+            if method == "worker_prompt":
+                item = await approvals.begin(task_id)
+                if item is None:
+                    return {"state": "already_reserved"}
+            else:
+                item = approvals.consume(task_id, params)
+                if params["decision"] == "deny":
+                    return {"state": "declined"}
+            consent = Consent(item.requester, item.membership, params.get("decision", ""))
+            roster = await self._check_authority(consent)
+            task = await self._controller("get_task", room_id=self.room, task_id=task_id)
+            self.policy.check()
+            _require(self.enabled and item.until > time.monotonic() and task["task_id"] == task_id
+                     and self._candidate(task, item.requester) == item.kind and approvals.remaining() > 0)
+            if method == "worker_prompt":
+                return approvals.describe(item, task, roster)
+            _require(self._reserve(task, item.kind, consent))
+            return {"state": "reserved"}
+        except _FAILURES:
+            raise ClientError("unauthorized", "Worker request is no longer eligible") from None
 
     async def _check_worker(self, worker):
-        await self._check_authority()
+        await self._check_authority(worker.consent)
         worker.epoch = _binding(await self._child(worker, "binding_status"), self.install_id,
                                 worker.session, worker.kind, worker.member, worker.epoch)
 
     async def _new_task(self, worker):
-        await self._check_authority()
+        await self._check_authority(worker.consent)
         task = await self._controller("get_task", room_id=self.room, task_id=worker.task)
-        _require(task["task_id"] == worker.task and self._candidate(task) == worker.kind)
+        _require(task["task_id"] == worker.task and self._candidate(task, self._lead(worker)) == worker.kind)
 
     async def _native(self, worker, prompt):
         self.policy.check()
@@ -240,7 +312,7 @@ class Supervisor:
             prompt, worker.session,
         ))
         try:
-            if self.policy.remote:
+            if self.policy.remote or worker.consent:
                 while not turn.done():
                     done, _ = await asyncio.wait({turn}, timeout=3)
                     if not done:
@@ -279,7 +351,7 @@ class Supervisor:
                  and pending[0]["state"] == "pending" and not pending[0]["static"])
         await self._new_task(worker)
         await self._owner("decide_session", **identity, state="approved")
-        await self._check_authority()
+        await self._check_authority(worker.consent)
         member = await self._child(
             worker, "register", name=f"{worker.kind} worker {worker.number}",
             description=f"Local worker for task #{worker.number}.",
@@ -288,7 +360,7 @@ class Supervisor:
         await self._check_worker(worker)
         self.db.execute("UPDATE launches SET member=?, epoch=? WHERE task=?",
                         (worker.member, worker.epoch, worker.task))
-        await self._owner("set_wake", **identity, rooms=[self.room], senders=[self.lead])
+        await self._owner("set_wake", **identity, rooms=[self.room], senders=[self._lead(worker)])
 
     async def _admit(self, worker):
         await self._new_task(worker)
@@ -337,7 +409,7 @@ class Supervisor:
     def _permitted(self, worker):
         return self.enabled and self.wake_allowed(
             (self.install_id, worker.session),
-            {"kind": "mention", "room_id": self.room, "sender_member_id": self.lead},
+            {"kind": "mention", "room_id": self.room, "sender_member_id": self._lead(worker)},
         )
 
     async def __call__(self, address, token, text, *, permitted=None):
@@ -350,7 +422,7 @@ class Supervisor:
         worker = self.active.get(session)
         if kind != "mention" or not worker or not self._permitted(worker):
             return False
-        limit = self.policy.max_followups
+        limit = 0 if worker.consent and worker.consent.scope == "once" else self.policy.max_followups
         result = self.db.execute("""
             INSERT INTO replies(task, event, state)
             SELECT ?, ?, 'queued'
@@ -385,11 +457,11 @@ class Supervisor:
         notices = await self._child(worker, "notifications", after=event - 1, limit=1)
         notice, = notices["notifications"]
         _require(notice["event_id"] == event and notice["room_id"] == self.room
-                 and notice["sender_member_id"] == self.lead and notice.get("kind", "mention") == "mention")
+                 and notice["sender_member_id"] == self._lead(worker) and notice.get("kind", "mention") == "mention")
         number = notice["message_id"]
         page = await self._child(worker, "read_messages", room_id=self.room, after=number - 1, limit=1)
         message, = page["messages"]
-        _require(message["message_id"] == number and message["sender_member_id"] == self.lead)
+        _require(message["message_id"] == number and message["sender_member_id"] == self._lead(worker))
         return message["text"]
 
     async def _current(self, worker):
@@ -397,7 +469,7 @@ class Supervisor:
         task = await self._child(worker, "get_task", room_id=self.room, task_id=worker.task)
         _require(task["task_id"] == worker.task and task["room_id"] == self.room
                  and task["title"].startswith(self.policy.prefix(worker.kind))
-                 and task["status"] == "open" and task["creator_member_id"] == self.lead
+                 and task["status"] == "open" and task["creator_member_id"] == self._lead(worker)
                  and worker.member in task["participant_member_ids"] and self._permitted(worker))
         return task
 
@@ -421,7 +493,7 @@ class Supervisor:
         key = f"wake-{event}" if event else f"worker-{worker.task}"
         receipt = await self._child(
             worker, "send_message", room_id=self.room, client_message_id=key,
-            text=f"#{worker.number} {answer[:7800]}", mention_member_id=self.lead,
+            text=f"#{worker.number} {answer[:7800]}", mention_member_id=self._lead(worker),
             **({"wake_event_id": event} if event else {}),
         )
         _require(receipt["sender_member_id"] == worker.member and receipt["client_message_id"] == key)

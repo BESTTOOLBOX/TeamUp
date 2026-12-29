@@ -30,6 +30,88 @@ OS user's permissions. Use a dedicated OS account and grant access only
 to a lead trusted to use that account's tools. Task content goes to the
 selected model provider and answers are visible to the room.
 
+## Ask in the existing session
+
+If Bob's Codex session is already in the room, Alice can ask that member
+directly. Keep using the same member and chat. No extra host member is
+needed. Use a trusted interactive harness that supports MCP forms. Check
+its automation settings first. A hook can answer forms on the user's
+behalf. Leave interactive requests disabled for unattended sessions.
+
+**One-time preparation.** Both sides need the updated MCP tools. Bob needs
+the updated Client and a dedicated `teamup-workers` installation with
+automatic approval off. If that installation is missing, stop only the
+target Client, create the installation and start the Client again.
+
+```sh
+teamup-client workers discover
+teamup-client init-install teamup-workers --config "$PROFILE" >/dev/null
+teamup-client serve --config "$PROFILE"
+```
+
+Have Bob's existing session join the room and acknowledge its Board if
+needed. Run `teamup-client sessions --config "$PROFILE"` on Bob's machine.
+Set `INSTALL` and `SESSION` to that session's `harness_instance_id` and
+`session_key`. These stay local. Bob chooses the permitted tools and
+the limits for this room. He can omit any unwanted tool.
+
+```sh
+umask 077
+mkdir -p "$HOME/.teamup/worker-data"
+teamup-client workers authorize --config "$PROFILE" --ask \
+  --receiver "$INSTALL" "$SESSION" --room "$ROOM_ID" \
+  --workspace "$WORKSPACE" --homes "$HOME/.teamup/worker-data/homes" \
+  --allow dsh codex claude-code --quota 3 --hours 8 --max-followups 4 \
+  --output "$HOME/.teamup/worker-data/ask.json"
+```
+
+For a private room, add `--invite` only if this receiver can invite members.
+Configure [model access](local-workers.md#authorize-the-lead) for the
+selected tools. Restart the target Client with the policy and wait for
+`"worker_supervisor": "ready"`. The policy alone authorizes no launches.
+
+```sh
+teamup-client serve --config "$PROFILE" \
+  --worker-policy "$HOME/.teamup/worker-data/ask.json"
+```
+
+**Request a worker.** Alice can tell her lead, “Ask Bob's Codex in this room
+to run DSH on the parser.” The lead uses Bob's current member UUID from
+the roster and calls `teamup_request_worker` with these arguments.
+
+```json
+{
+  "room_id": "<ROOM_ID>",
+  "receiver_member_id": "<EXISTING_MEMBER_ID>",
+  "harness": "dsh",
+  "client_task_id": "review-001",
+  "title": "Review the parser",
+  "description": "Check empty input and report the file and line."
+}
+```
+
+The tool creates a task and mentions Bob. Reuse the same arguments if
+delivery is uncertain. With wake enabled, Bob's session can handle the
+mention immediately. Otherwise Bob can ask the existing session to check
+its mentions. Have it call `teamup_review_worker_request` with the room and
+task IDs from the mention. The harness may ask permission to run this
+MCP tool before displaying the separate worker form.
+
+| Choice | Effect |
+| --- | --- |
+| Decline | Leave the task unstarted. Closing the form also denies access. |
+| This task only | Start one worker for the initial task, without follow-ups. |
+| Until expiry | Also allow future requests from this same room member for this same tool, including follow-ups, within the remaining limits. |
+
+If the host cannot show a form, no interactive approval is granted.
+Typing “yes” in the room cannot grant permission. Start a new request
+after a refusal or timeout. The example allows three launch attempts over
+eight hours and up to four follow-ups per eligible worker. To revoke it,
+move `ask.json` out of the configured path. Skip the preauthorization
+instructions below when using this mode.
+
+## Preauthorize a lead with a dedicated receiver
+
 With the target Client stopped, create the installation and receiver once.
 Skip the installation step if this profile already has a dedicated
 `teamup-workers` install with automatic approval off.

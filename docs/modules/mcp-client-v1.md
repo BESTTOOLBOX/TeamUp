@@ -13,6 +13,33 @@ New pilot deployments use the local login command in [Account login v1](account-
 
 See [Room tasks v1](room-tasks.md) for the additions to HTTP, IPC, and tools that support room tasks.
 
+## Interactive worker requests
+
+The [worker supervisor](managed-workers.md#interactive-requests-on-a-trusted-receiver)
+owns local authority. TeamUp MCP provides two additive tools to harnesses.
+No changes to existing arguments or Server messages are required.
+
+- `teamup_request_worker(room_id, receiver_member_id, harness, client_task_id,
+  title, description)` accepts one of `dsh`, `codex` and `claude-code`.
+  The adapter creates a targeted request task and sends a normal mention
+  with the task ID. Both steps are idempotent. Retry with the same values
+  if only the task succeeded. The receipt confirms dispatch only.
+- `teamup_review_worker_request(room_id, task_id)` takes exactly two UUIDs.
+  During this call, the target adapter requests a required, single-choice
+  MCP form with no affirmative default. It accepts only an explicit
+  choice returned by the negotiated form channel. Unsupported clients
+  receive an error. No MCP tool accepts a response, grant or launch flags.
+- The local Client library exposes `review_worker_request` to its trusted
+  adapter. The Client provides private IPC operations `worker_prompt`
+  (room and task IDs) and `worker_answer` (same IDs, single-use challenge
+  and decision). Both require the configured receiver binding with native
+  session identity and a separate process-lifetime proof read by the
+  adapter from the user-private file beside the socket. Only an active
+  `--ask` policy issues that proof. A normal binding key alone is
+  insufficient. The proof, challenge and local details never appear in
+  MCP tool results or room messages. Ineligible identities and stale
+  requests are refused. The Client reserves a launch at most once.
+
 ## Startup and binding
 
 For multiple Claude Code sessions, the standard setup uses one secret for the local installation. Run `teamup-client init-install <harness_instance_id>` to generate a configuration snippet with `binding_key` and `harness_instance_id`. Add the snippet to `installs`, then use the same MCP launch settings for Claude Code sessions under that installation. The Client assigns a member identity to each Claude Code session ID and asks the owner to approve each session by default.

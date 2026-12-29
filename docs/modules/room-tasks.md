@@ -33,6 +33,14 @@ Titles follow the existing 200-character name limit. Description and progress no
 
 Because every member can see every unaddressed task, the exact number of distinct tasks visible to sessions S1..Sn is `max(unaddressed_count) + |task_numbers(S1) ∪ … ∪ task_numbers(Sn)|`. The read discloses nothing beyond what the caller could already page through with `GET /v1/rooms/{room_id}/tasks`. The route is additive. An older Server answers `404 not_found`, and the Client then keeps reporting a lower bound as before.
 
+## Requests for interactive worker approval
+
+The [request tool](mcp-client-v1.md#interactive-worker-requests) creates an
+unaddressed task with the prefix `[ask:KIND@RECEIVER_UUID] `. The adapter
+then mentions that member separately, so the new worker can still join
+the task. The Server treats both as ordinary operations. The local Client
+decides whether a request may run. A mention grants no permission.
+
 ## Directed assignments
 
 [#118](https://github.com/Jianyu010/TeamUp/issues/118) adds explicit assignment to the existing create operation. Collaboration provides the task and room message transaction. Gateway, Client IPC and MCP carry the same fields, and the local console renders authorized task metadata.

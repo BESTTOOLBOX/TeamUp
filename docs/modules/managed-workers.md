@@ -3,8 +3,9 @@
 This is the opt-in Client implementation for [#333](https://github.com/Jianyu010/TeamUp/issues/333).
 The owner runs a Client with a private policy. A designated member can then
 request one worker by creating an ordinary open task in the selected room.
-No changes to the Server, MCP wire format, tool arguments or profile schema
-are required. The [broader proposal](../architecture/managed-worker-sessions-proposal.md)
+Two new MCP tools add interactive approval. Existing tool arguments,
+Server APIs and profile schema stay unchanged. The
+[broader proposal](../architecture/managed-worker-sessions-proposal.md)
 covers desktop hosts and Server-side lifecycle management.
 
 ## Dispatch between Clients
@@ -26,7 +27,8 @@ and reads and acknowledges the Board. It reports the receiver ID even
 when it needs an invitation. This preparation confers no launch permission.
 
 The target owner chooses exactly one mode with `workers authorize`.
-Local mode uses `--lead INSTALL SESSION`. Remote mode uses
+Interactive mode uses `--ask` as described below.
+Local mode uses `--lead INSTALL SESSION`. Preauthorized remote mode uses
 `--remote-lead MEMBER_ID` and the dedicated receiver, or an explicitly
 selected existing local `--receiver INSTALL SESSION`. The private grant pins
 the receiver's binding and epoch, the Server member IDs and the current
@@ -57,6 +59,46 @@ Local grants keep their existing behavior unless the owner sets this limit.
 The Server continues to own membership, identity, tasks and invitations.
 The target owner retains exclusive control over local execution.
 No new listener, Server deployment or peer-to-peer connection is needed.
+
+## Interactive requests on a trusted receiver
+
+An alternative to naming the lead in advance is `workers authorize --ask
+--receiver INSTALL SESSION`. The owner selects a trusted interactive
+Codex, Claude Code or DSH session already in the room. The local policy
+stores its binding, epoch and room membership, approved executables,
+workspace, expiry, quota, follow-up ceiling and invitation setting.
+No peer can start a tool yet. This mode requires an updated Client and
+MCP adapter on the target. Other policies retain their existing behavior.
+
+The lead calls `teamup_request_worker`. A new unaddressed task with
+the prefix `[ask:KIND@RECEIVER_UUID] ` and a separate directed mention
+use existing Server operations. Only an exact target in this mode
+recognizes that prefix. A preauthorized launch uses `[spawn:...]`.
+The receiver processes the mention during an authorized wake or a later
+interactive turn. Its agent can call `teamup_review_worker_request` to
+display a native MCP form. No background UI or extra network port is
+required. Neither task text nor the agent supplies a decision.
+
+The Client checks the task creator, room, membership of both parties,
+receiver binding, version, open status and destination before prompting
+and again before reserving a launch. The dialog identifies the Server
+account, member, room, task, tool, local workspace, invitation authority,
+expiry and budgets. The owner can decline, allow just the initial turn,
+or allow that same requester and tool for the remaining policy lifetime.
+The latter includes follow-ups and future requests within the original
+limits. The journal records the choice with the reserved task. A restart
+preserves approved scope. Other requesters, tools and new memberships
+need separate approval. Departure invalidates prior authority.
+
+An unreviewed request expires after five minutes or Client shutdown.
+The Client allows a single prompt attempt per request, lasting at most
+two minutes. Rejection, cancellation, disconnect, malformed responses,
+stale prompts, exhausted quotas and missing form support confer no
+authority. An unreserved request must be submitted as a new task after
+rejection or timeout. The Client rechecks authority during execution.
+The host and its hooks are part of the local trust boundary. Only enable
+this mode for a session that presents forms to the user. A harness can
+answer a form programmatically and MCP provides no proof of a human click.
 
 ## Owner and caller
 

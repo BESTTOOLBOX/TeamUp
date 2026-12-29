@@ -1,15 +1,20 @@
 """Policy and identity rejection tests for the optional local worker supervisor."""
 
+import asyncio
 import json
 import os
+import sqlite3
 import time
+from contextlib import closing
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from teamup_client._config import Binding, ConfigError, Install
+from teamup_client._worker_approval import Approvals
 from teamup_client._worker_policy import Policy, remote_memberships
 from teamup_client._workers import _binding
+from teamup_client.ipc import ClientError
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX worker policies")
 
@@ -125,3 +130,56 @@ def test_remote_grant_pins_exact_receiver_and_both_memberships(grant):
         path.write_text(json.dumps(invalid))
         with pytest.raises(ConfigError):
             Policy(config, path)
+
+
+def test_interactive_policy_cannot_be_a_silent_grant(grant):
+    config, path, spec = grant
+    receiver = spec.pop("lead")
+    spec.update(receiver=receiver, ask_membership_id=uuid4().hex)
+    path.write_text(json.dumps(spec))
+    policy = Policy(config, path)
+    assert policy.prefix("codex") == f"[ask:codex@{receiver['member_id']}] "
+    assert policy.max_followups == 8 and policy.remote is None
+    for changes in ({"lead": receiver}, {"ask_membership_id": None}, {"remote_lead": {}},
+                    {"receiver": {**receiver, "harness": None}}):
+        path.write_text(json.dumps({**spec, **changes}))
+        with pytest.raises(ConfigError):
+            Policy(config, path)
+
+
+def test_prompt_expiry_replay_and_proof_rotation(grant):
+    config, path, _ = grant
+    policy = Policy(config, path)
+    requester, key = str(uuid4()), str(uuid4())
+    task = {"task_id": key, "creator_member_id": requester}
+    roster = {"members": [{"member_id": requester, "membership_id": uuid4().hex}]}
+    proof = config.socket_path.with_name("client.sock.worker-prompts")
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE launches(grant_id TEXT)")
+        old, new = Approvals(policy, db), Approvals(policy, db)
+        with old.published(config.socket_path):
+            assert proof.read_text() == old.proof
+            assert proof.stat().st_mode & 0o077 == 0
+            old.observe(task, "codex", roster)
+            item = asyncio.run(old.begin(key))
+            item.until = time.monotonic() - 1
+            params = {"challenge": item.challenge, "decision": "allow"}
+            with pytest.raises(ClientError):
+                old.consume(key, params)
+            assert key not in old.pending and old.remaining() == 1
+        assert not proof.exists()
+        with new.published(config.socket_path):
+            assert old.proof != proof.read_text() == new.proof
+            new.observe(task, "codex", roster)
+            replacement = asyncio.run(new.begin(key))
+            with pytest.raises(ClientError):
+                new.consume(key, params)
+            params["challenge"] = replacement.challenge
+            assert new.consume(key, params) is replacement
+            with pytest.raises(ClientError):
+                new.consume(key, params)
+        proof.touch(mode=0o600)
+        proof.write_text("unrelated file")
+        with pytest.raises(ValueError), new.published(config.socket_path):
+            pytest.fail("unexpected overwrite")
+        assert proof.read_text() == "unrelated file"

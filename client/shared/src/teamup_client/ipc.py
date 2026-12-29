@@ -1,13 +1,21 @@
 """The public asynchronous TeamUp Client IPC entry point."""
 
 import asyncio
+import os
 from contextlib import asynccontextmanager, suppress
 from os import PathLike
 from os.path import expanduser
 from pathlib import Path
 
-from ._local import LocalError, open_endpoint, require_socket_path
-from ._protocol import REQUEST_LIMIT, RESPONSE_LIMIT, decode_json, frame
+from ._local import LocalError, open_endpoint, private_file, require_socket_path
+from ._protocol import (
+    REQUEST_LIMIT,
+    RESPONSE_LIMIT,
+    decode_json,
+    frame,
+    is_secret,
+    is_uuid,
+)
 
 HANDOFF_REFUSAL_REASONS = frozenset(
     {
@@ -138,6 +146,32 @@ async def call(
         raise ClientError("unavailable", TIMED_OUT) from None
     except (OSError, LocalError, ValueError, RecursionError):
         raise ClientError("unavailable", "TeamUp Client is unavailable") from None
+
+
+async def review_worker_request(socket_path, binding_key, session, room_id, task_id, ask):
+    """Trusted local adapter only. Never return the prompt or proof to a tool."""
+    if not session or not is_uuid(room_id) or not is_uuid(task_id):
+        raise ClientError("invalid_request", "Use the configured native receiver for this room and task")
+    path = Path(socket_path)
+    try:
+        with os.fdopen(private_file(path.with_name(path.name + ".worker-prompts")), "rb") as stream:
+            proof = stream.read(44).decode("ascii")
+        if not is_secret(proof):
+            raise ValueError
+    except (OSError, LocalError, ValueError):
+        raise ClientError("unavailable", "Enable interactive requests on the receiving Client first") from None
+    params = {"room_id": room_id, "task_id": task_id, "proof": proof}
+    prompt = await call(path, binding_key, "worker_prompt", params, session)
+    if prompt.get("state") == "already_reserved":
+        return {"state": "already_reserved"}
+    challenge = prompt.pop("challenge")
+    decision = await ask(prompt)
+    if decision not in ("once", "allow"):
+        decision = "deny"
+    result = await call(path, binding_key, "worker_answer", {
+        **params, "challenge": challenge, "decision": decision,
+    }, session)
+    return {"state": result["state"]}
 
 
 @asynccontextmanager

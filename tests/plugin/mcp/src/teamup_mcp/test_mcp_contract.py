@@ -215,6 +215,8 @@ def test_stdio_passes_approved_binding_and_surfaces_ipc_error():
                 "teamup_read_messages",
                 "teamup_search_room",
                 "teamup_create_task",
+                "teamup_request_worker",
+                "teamup_review_worker_request",
                 "teamup_list_tasks",
                 "teamup_get_task",
                 "teamup_join_task",

@@ -104,6 +104,7 @@ def build_coordinator(
     coordinator = Coordinator(
         bindings, delivery, inbox, lifecycle, upstream, notices, open_console=open_console,
         sender=NativeSender, watcher=partial(NativeWatcher, upstream), inbox_reader=NativeInbox,
+        review_worker=workers.review if workers is not None else None,
     )
     bindings.set_lifecycle_callbacks(
         start_session=coordinator.start_session, stop_session=coordinator.stop_session,
@@ -754,6 +755,7 @@ def main(argv=None):
     source = grant.add_mutually_exclusive_group(required=True)
     source.add_argument("--lead", nargs=2, metavar=("INSTALL", "SESSION"))
     source.add_argument("--remote-lead", metavar="MEMBER_ID", help="Authorize a specific remote room member")
+    source.add_argument("--ask", action="store_true", help="Ask a trusted interactive receiver by MCP form")
     grant.add_argument("--receiver", nargs=2, metavar=("INSTALL", "SESSION"),
                        help="Use this local binding instead of the dedicated receiver")
     grant.add_argument("--room", required=True)

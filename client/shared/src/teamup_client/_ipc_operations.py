@@ -335,11 +335,12 @@ def _uuids(value):
 
 IDENTITY = {"harness_instance_id": SESSION_KEY, "session_key": SESSION_KEY}
 # All agent operations except Client-internal helpers are published as MCP tools.
-# A cross-component contract test checks this against the actual plugin catalog.
+# The two composite adapter tools also need per-call identification. Never
+# expose the private prompt and answer operations as agent tools.
 MCP_TOOL_NAMES = frozenset(
     f"teamup_{method}"
     for method in OPERATIONS.keys() - {"register_session", "turn_settled", "mention_status"}
-)
+) | {"teamup_request_worker", "teamup_review_worker_request"}
 
 
 TICKET_FIELDS = {

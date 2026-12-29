@@ -17,13 +17,84 @@
 两个独立的 Personal Server 看不到对方的房间。双方都无需向对方开放入站端口。
 只需要在目标机器上准备将要启动的工具和对应的模型凭据。
 
-## 在目标机器上准备接收成员
+## 准备目标机器
 
 以下命令由小周在构建机上执行。将 `PROFILE` 设为已登录的专用 Client 配置文件路径，
 `ROOM_ID` 设为共享房间的 UUID，`WORKSPACE` 设为可信的本地 Git 工作目录。
 配置文件、主目录和凭据要放在工作目录之外。工具拥有目标操作系统用户的权限，
 建议使用独立的系统账号，只授权给可以信任其使用该账号工具的 Lead。
 任务内容会发给模型服务，回复会对整个房间公开。
+
+## 在已入房的会话里确认
+
+如果小周的 Codex 已经在房间里，小林就能把申请直接发给这个成员。
+小周在原对话中做选择，无需另建接收成员。请使用支持 MCP 表单的可信交互式客户端。
+先检查本机的自动化设置，有些钩子能代替用户回答表单。无人值守会话请勿开启此功能。
+
+**首次准备。** 双方都要更新 TeamUp MCP 插件。小周还要更新 Client，准备一个关闭自动审批的
+`teamup-workers` 安装项。如果还没有，只停止接收申请的 Client，创建安装项后再启动。
+
+```sh
+teamup-client workers discover
+teamup-client init-install teamup-workers --config "$PROFILE" >/dev/null
+teamup-client serve --config "$PROFILE"
+```
+
+小周的原会话需要已入房并确认看板。在小周的电脑上执行
+`teamup-client sessions --config "$PROFILE"`，将该会话的
+`harness_instance_id` 和 `session_key` 分别填入 `INSTALL` 和 `SESSION`。
+这两个值留在小周本机。小周自行选定这个房间可申请的工具和使用上限，删去不需要的工具即可。
+
+```sh
+umask 077
+mkdir -p "$HOME/.teamup/worker-data"
+teamup-client workers authorize --config "$PROFILE" --ask \
+  --receiver "$INSTALL" "$SESSION" --room "$ROOM_ID" \
+  --workspace "$WORKSPACE" --homes "$HOME/.teamup/worker-data/homes" \
+  --allow dsh codex claude-code --quota 3 --hours 8 --max-followups 4 \
+  --output "$HOME/.teamup/worker-data/ask.json"
+```
+
+私密房里，只有接收申请的成员具备邀请权限时才加上 `--invite`。
+按[本机工具登录说明](local-workers.zh-CN.md#授权给-lead)配置各工具的模型凭据。
+用生成的文件重启这个 Client，等到输出 `"worker_supervisor": "ready"`。
+此时其他成员可以提出申请，启动仍需小周同意。
+
+```sh
+teamup-client serve --config "$PROFILE" \
+  --worker-policy "$HOME/.teamup/worker-data/ask.json"
+```
+
+**发起申请。** 小林可以对自己的 Lead 说「请房间里小周的 Codex 帮我拉起 DSH，检查解析器」。
+Lead 从名册中找到小周当前的成员 ID，替换下方占位符，调用 `teamup_request_worker`。
+
+```json
+{
+  "room_id": "<ROOM_ID>",
+  "receiver_member_id": "<EXISTING_MEMBER_ID>",
+  "harness": "dsh",
+  "client_task_id": "review-001",
+  "title": "Review the parser",
+  "description": "Check empty input and report the file and line."
+}
+```
+
+工具会创建任务并 @ 小周。如果投递结果不确定，重试时沿用原参数。原会话已开启唤醒时，
+可以直接处理这条提及。没开启时，可以让原会话查看提及。收到请求的 Agent 用提及里的房间 ID 和
+任务 ID 调用 `teamup_review_worker_request`。有些客户端会先询问是否允许调用这个 MCP 工具，
+随后才显示工作会话的授权选项。
+
+| 选项 | 效果 |
+| --- | --- |
+| 拒绝 | 不启动。关闭表单也不授权。 |
+| 仅本次 | 只执行当前任务的首轮，不能追问。 |
+| 授权期内允许 | 这个成员在本房间可继续申请同一种工具，允许在限额内追问。 |
+
+客户端不支持表单时，申请不会获得授权。在房间里打字回复“同意”也不会生效。
+拒绝或超时后需要新建申请。示例中八小时内最多尝试启动三次，允许追问时每个会话最多四次。
+移走 `ask.json` 即可撤权。使用此模式可以跳过下方的预授权步骤。
+
+## 用专用接收成员预先授权
 
 停止目标 Client 后，创建一次工作会话安装项和接收成员绑定。
 如果该配置已有独立的 `teamup-workers` 安装项且自动审批关闭，可以跳过创建安装项的步骤。
