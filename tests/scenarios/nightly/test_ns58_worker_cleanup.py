@@ -129,6 +129,10 @@ def test_worker_cleanup(ws):
             # This is the last check, so a failure in any earlier step is an
             # ordinary failure; when the fix lands this assertion passes and
             # fails the test until the xfail is removed (strict xfail semantics).
+            # Why not @pytest.mark.xfail(strict=True): a marker covers the whole
+            # test, while the README asks to mark only the known-bug assertion.
+            # A second test would reuse the reserved ID NS-58, which the nightly
+            # report rejects; the manual strict form below covers this check alone.
             if alive(killed_pid) or group_alive(killed_pid):
                 pytest.xfail(
                     "#970: a SIGKILLed Client leaves the managed worker CLI running"
